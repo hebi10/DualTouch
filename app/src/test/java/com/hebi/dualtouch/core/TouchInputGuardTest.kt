@@ -60,6 +60,15 @@ class TouchInputGuardTest {
         assertFalse(generation.valid(token))
     }
 
+    @Test fun onlyAnEligibleSessionReachingItsDeadlineCanExpire() {
+        val deadline = 21_000L
+        assertEquals(DispatchPermission.ALLOWED, DispatchPermission.resolve(true, deadline, deadline - 1))
+        assertEquals(DispatchPermission.EXPIRED, DispatchPermission.resolve(true, deadline, deadline))
+        assertEquals(DispatchPermission.EXPIRED, DispatchPermission.resolve(true, deadline, deadline + 1))
+        assertEquals(DispatchPermission.BLOCKED, DispatchPermission.resolve(false, deadline, deadline))
+        assertEquals(DispatchPermission.BLOCKED, DispatchPermission.resolve(true, 0L, deadline))
+    }
+
     @Test fun timeBudgetAndFrameworkExceptionsFailClosed() {
         var clock = 0
         val result = inspectInputTree(

@@ -32,6 +32,7 @@ import com.hebi.dualtouch.core.MAX_INPUT_NODES_PER_WINDOW
 import com.hebi.dualtouch.core.CalibrationOffset
 import com.hebi.dualtouch.core.InputInspection
 import com.hebi.dualtouch.core.DispatchGeneration
+import com.hebi.dualtouch.core.DispatchPermission
 import com.hebi.dualtouch.core.GestureFlight
 import com.hebi.dualtouch.core.TapStart
 import com.hebi.dualtouch.core.ThumbUiState
@@ -648,15 +649,12 @@ class TouchMirrorService : AccessibilityService() {
                 return
             }
         }
-        val token = dispatchGeneration.current()
-        if (!canDispatch(token)) {
-            stop("실행 시간이 지났거나 입력 조건이 바뀌어 중지했습니다.")
-            return
-        }
         if (!inspection.canReach(original)) {
             stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
             return
         }
+        val token = dispatchGeneration.current()
+        if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
 
         if (original.window == target) {
             replayGesture(original, null, token)
@@ -693,11 +691,26 @@ class TouchMirrorService : AccessibilityService() {
         replayGesture(original, checkedReplica, token)
     }
 
-    private fun canDispatch(token: Long): Boolean =
-        dispatchGeneration.valid(token) && armed && !gestureFlight.pending && !captureFaulted &&
-            SystemClock.uptimeMillis() < inputDeadline && environmentAllowsInput() &&
-            (mode != MirrorMode.THUMB ||
-                (thumbRunning && !menuPaused && overlay?.isCalibrating != true))
+    private fun dispatchPermission(token: Long): DispatchPermission {
+        val eligible = dispatchGeneration.valid(token) && armed && !gestureFlight.pending && !captureFaulted &&
+            (mode != MirrorMode.THUMB || (thumbRunning && !menuPaused && overlay?.isCalibrating != true)) &&
+            environmentAllowsInput()
+        return DispatchPermission.resolve(eligible, inputDeadline, SystemClock.uptimeMillis())
+    }
+
+    private fun canDispatch(token: Long): Boolean = dispatchPermission(token) == DispatchPermission.ALLOWED
+
+    private fun allowDispatch(token: Long, onBlocked: () -> Unit): Boolean = when (dispatchPermission(token)) {
+        DispatchPermission.ALLOWED -> true
+        DispatchPermission.BLOCKED -> {
+            if (dispatchGeneration.valid(token)) onBlocked()
+            false
+        }
+        DispatchPermission.EXPIRED -> {
+            expireInputSession()
+            false
+        }
+    }
 
     private fun checkedTarget(tap: WindowTap, token: Long): AccessibilityWindowInfo? {
         if (!canDispatch(token)) return null
@@ -733,10 +746,9 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun replayReplica(replica: WindowTap, token: Long) {
-        if (!canDispatch(token)) {
+        if (!allowDispatch(token) {
             stop("원래 탭 이후 입력 상태가 바뀌어 자동 탭을 생략했습니다.")
-            return
-        }
+        }) return
         val inspection = inspectWindows()
         val issue = activePairIssue(inspection.assessment)
         when {
@@ -751,15 +763,22 @@ class TouchMirrorService : AccessibilityService() {
         token: Long,
         result: (Boolean) -> Unit,
     ) {
-        if (capturing || !canDispatch(token)) {
+        if (capturing) {
             result(false)
             return
         }
-        val description = GestureDescription.Builder()
-        points.forEach { point ->
-            val path = Path().apply { moveTo(point.x, point.y) }
-            description.addStroke(GestureDescription.StrokeDescription(path, 0L, STROKE_MS))
+        val description = try {
+            val builder = GestureDescription.Builder()
+            points.forEach { point ->
+                val path = Path().apply { moveTo(point.x, point.y) }
+                builder.addStroke(GestureDescription.StrokeDescription(path, 0L, STROKE_MS))
+            }
+            builder.build()
+        } catch (_: RuntimeException) {
+            result(false)
+            return
         }
+        if (!allowDispatch(token) { result(false) }) return
         val flightId = gestureFlight.begin() ?: run {
             result(false)
             return
@@ -779,7 +798,7 @@ class TouchMirrorService : AccessibilityService() {
         handler.postDelayed(watchdog, GESTURE_CALLBACK_TIMEOUT_MS)
         val accepted = try {
             dispatchGesture(
-                description.build(),
+                description,
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
                     override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
