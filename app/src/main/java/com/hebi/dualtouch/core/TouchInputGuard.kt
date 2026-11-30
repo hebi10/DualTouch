@@ -2,6 +2,20 @@ package com.hebi.dualtouch.core
 
 import kotlin.math.abs
 
+internal enum class DispatchPermission {
+    ALLOWED,
+    BLOCKED,
+    EXPIRED;
+
+    companion object {
+        fun resolve(eligible: Boolean, deadline: Long, now: Long): DispatchPermission = when {
+            !eligible || deadline <= 0L -> BLOCKED
+            now >= deadline -> EXPIRED
+            else -> ALLOWED
+        }
+    }
+}
+
 internal data class TapStart(
     val point: TapPoint,
     val downTime: Long,

@@ -181,22 +181,22 @@ object WindowSafetyPolicy {
 
     fun message(issue: SafetyIssue): String = when (issue) {
         SafetyIssue.NONE -> "두 테스트 창을 확인했습니다."
-        SafetyIssue.MISSING_PAIR -> "앱 창 두 개를 확인할 수 없습니다. Android 분할 화면에 일반 앱 두 개를 열어 주세요."
+        SafetyIssue.MISSING_PAIR -> "앱 창 두 개를 확인할 수 없습니다. Android에서 좌우 또는 상하로 두 앱 창을 열어 주세요."
         SafetyIssue.EXTRA_APPLICATION_WINDOWS -> "추가 앱 창이 감지되었습니다. 팝업 창을 닫고 분할 앱 두 개만 남겨 주세요."
         SafetyIssue.NOT_SPLIT_LAYOUT -> "시스템 분할선이 없고 두 창이 화면을 채우지 않습니다. 팝업 대신 Android 분할 화면으로 열어 주세요."
         SafetyIssue.SPLIT_DIVIDER_MISMATCH -> "Android가 보고한 분할선이 두 앱 사이에 없거나 여러 개입니다. 분할 화면을 다시 설정해 주세요."
         SafetyIssue.PICTURE_IN_PICTURE -> "작은 동영상 창(PiP)을 닫고 다시 검색해 주세요."
         SafetyIssue.OTHER_APPLICATION -> "Test Left와 Test Right 두 창만 열어주세요."
         SafetyIssue.DIFFERENT_DISPLAY -> "두 앱이 같은 디스플레이에 있어야 합니다."
-        SafetyIssue.UNSUPPORTED_DISPLAY -> "기본 디스플레이의 좌우 분할 화면만 지원합니다."
+        SafetyIssue.UNSUPPORTED_DISPLAY -> "기본 화면에서 좌우 또는 상하로 분할한 앱 창만 지원합니다."
         SafetyIssue.NO_FOCUSED_TARGET -> "대상 창에 포커스가 없어 입력을 중지합니다."
-        SafetyIssue.KEYBOARD -> "키보드 입력 중에는 터치 복제를 중지합니다."
+        SafetyIssue.KEYBOARD -> "키보드가 열려 있습니다. 닫은 뒤 다시 시도해 주세요."
         SafetyIssue.ACCESSIBILITY_OVERLAY -> "다른 접근성 오버레이가 있어 중지합니다."
         SafetyIssue.COVERED_BY_SYSTEM -> "시스템 팝업이 표시되어 입력을 중지합니다."
         SafetyIssue.BLOCKING_WINDOW_CONTROL -> "창 조절 버튼이 앱 영역을 덮고 있습니다. 닫은 뒤 다시 시도해 주세요."
         SafetyIssue.UNKNOWN_WINDOW -> "알 수 없는 창이 감지되어 입력을 중지합니다."
         SafetyIssue.UNAPPROVED_PAIR -> "먼저 분할 화면의 앱 두 개를 직접 연결해 주세요."
-        SafetyIssue.PAIR_CHANGED -> "연결한 앱 창이 변경되어 다시 선택해야 합니다."
+        SafetyIssue.PAIR_CHANGED -> "연결한 앱이나 창 위치·크기가 바뀌었습니다. 현재 분할 화면에서 앱 두 개를 다시 연결해 주세요."
         SafetyIssue.PROTECTED_APP -> "시스템·보안·금융 앱은 연결할 수 없습니다."
         SafetyIssue.SENSITIVE_INPUT -> "선택한 창에서 비밀번호나 활성 입력 칸이 감지되어 중지합니다."
         SafetyIssue.INPUT_INSPECTION_INCOMPLETE -> "앱 화면 일부를 확인할 수 없습니다. 화면이 열린 뒤 다시 검색해 주세요."
@@ -205,7 +205,7 @@ object WindowSafetyPolicy {
         SafetyIssue.INPUT_FINISHING -> "Android가 이전 터치를 처리 중입니다. 잠시 뒤 다시 실행해 주세요."
         SafetyIssue.INPUT_RECOVERY_REQUIRED -> "이전 터치의 종료를 확인하지 못했습니다. 시스템 접근성 서비스를 껐다 켜고 다시 연결해 주세요."
         SafetyIssue.CAPTURE_UNAVAILABLE -> "접근성 입력을 준비할 수 없습니다. 서비스 권한·화면 잠금·다른 접근성 기능을 확인해 주세요."
-        SafetyIssue.INPUT_INSPECTION_TIMEOUT -> "화면 구조 검사 시간이 초과되었습니다. 안전을 위해 입력을 중지합니다."
+        SafetyIssue.INPUT_INSPECTION_TIMEOUT -> "화면 구조 검사 시간이 초과되었습니다. 화면이 안정되면 다시 검색해 주세요."
     }
 }
 
