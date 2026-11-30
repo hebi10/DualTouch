@@ -12,6 +12,7 @@ import android.content.res.Configuration
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.Region
+import android.graphics.RegionIterator
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -1055,6 +1056,24 @@ class TouchMirrorService : AccessibilityService() {
         return read(0)
     }
 
+    private fun readWindowControlRegion(window: AccessibilityWindowInfo, deadline: Long): List<ScreenRect>? {
+        if (SystemClock.uptimeMillis() >= deadline) return null
+        return try {
+            val region = Region()
+            window.getRegionInScreen(region)
+            val iterator = RegionIterator(region)
+            val rect = Rect()
+            val parts = mutableListOf<ScreenRect>()
+            while (iterator.next(rect)) {
+                if (SystemClock.uptimeMillis() >= deadline) return null
+                parts.add(ScreenRect(rect.left, rect.top, rect.right, rect.bottom))
+            }
+            parts
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
+
     private fun observeWindows(deadline: Long, timing: InspectionTiming?, readInputTrees: Boolean): List<ReadWindow> {
         return timing.measure(InspectionPhase.WINDOWS) { windows }.map { window ->
             val bounds = Rect()
@@ -1112,6 +1131,9 @@ class TouchMirrorService : AccessibilityService() {
                 inputInspection = input,
                 zOrder = window.layer,
                 pictureInPicture = window.isInPictureInPictureMode,
+                windowControlRegion = if (layer == WindowLayer.WINDOW_CONTROL) {
+                    readWindowControlRegion(window, deadline)
+                } else null,
             ))
         }
     }

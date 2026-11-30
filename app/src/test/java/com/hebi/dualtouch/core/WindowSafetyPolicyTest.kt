@@ -6,6 +6,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WindowSafetyPolicyTest {
+    @Test fun tapInGapBetweenControlRegionsIsReachable() {
+        val app = ObservedWindow(
+            WindowLayer.APPLICATION, "com.example.target", ScreenRect(0, 0, 400, 500), windowId = 3,
+        )
+        val target = WindowSnapshot("com.example.target", app.bounds, windowId = app.windowId)
+        val bounds = ScreenRect(0, 0, 240, 200)
+        val control = ObservedWindow(
+            WindowLayer.WINDOW_CONTROL, null, bounds, zOrder = 1,
+            windowControlRegion = listOf(ScreenRect(0, 0, 20, 200), ScreenRect(220, 0, 240, 200)),
+        )
+        val gapTap = WindowTap(target, TapPoint(120f, 100f))
+
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(gapTap, listOf(app, control)))
+        assertFalse(WindowSafetyPolicy.isTapUnobstructed(
+            gapTap.copy(point = TapPoint(10f, 100f)), listOf(app, control),
+        ))
+        assertFalse(WindowSafetyPolicy.isTapUnobstructed(
+            gapTap, listOf(app, control.copy(windowControlRegion = null)),
+        ))
+        assertFalse(WindowSafetyPolicy.isTapUnobstructed(
+            gapTap, listOf(app, control.copy(windowControlRegion = listOf(ScreenRect(0, 0, 20, 200)))),
+        ))
+        assertFalse(WindowSafetyPolicy.isTapUnobstructed(
+            gapTap, listOf(app, control.copy(bounds = ScreenRect(0, 0, 20, 200))),
+        ))
+    }
+
     private val leftBounds = ScreenRect(0, 44, 500, 1120)
     private val rightBounds = ScreenRect(520, 44, 1020, 1120)
     private val workArea = SplitWorkArea(
