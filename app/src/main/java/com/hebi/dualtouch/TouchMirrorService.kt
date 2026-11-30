@@ -80,18 +80,7 @@ class TouchMirrorService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val contentRefresh = Runnable { checkActiveWindows() }
     private val readyTimeout = Runnable { stop("테스트 창 준비 시간이 초과되었습니다.") }
-    private val activeTimeout = Runnable {
-        if (mode == MirrorMode.THUMB) {
-            thumbRunning = false
-            dispatchGeneration.invalidate()
-            dispatching = false
-            inputDeadline = 0L
-            if (setCapture(false)) statusText = "20초 자동 중지 · Thumb는 표시 중"
-            tapStart = null
-        } else {
-            stop("20초 실험 시간이 끝났습니다.")
-        }
-    }
+    private val activeTimeout = Runnable(::expireInputSession)
 
     private var armed = false
     private var capturing = false
@@ -111,6 +100,7 @@ class TouchMirrorService : AccessibilityService() {
     private var sourceSide = TouchSide.LEFT
     private var approvedAppPair: AppPairApproval? = null
     private var thumbRunning = false
+    private var thumbRunExpired = false
     private var menuPaused = false
     private val dispatchGeneration = DispatchGeneration()
     private var receiverRegistered = false
@@ -142,6 +132,27 @@ class TouchMirrorService : AccessibilityService() {
         handler.postAtTime(activeTimeout, inputDeadline)
     }
 
+    private fun expireInputSession() {
+        if (mode != MirrorMode.THUMB) {
+            stop("20초 실험 시간이 끝났습니다.")
+            return
+        }
+        handler.removeCallbacks(activeTimeout)
+        dispatchGeneration.invalidate()
+        thumbRunning = false
+        thumbRunExpired = true
+        dispatching = false
+        inputDeadline = 0L
+        tapStart = null
+        if (!setCapture(false)) return
+        if (!environmentAllowsInput()) {
+            stop("잠금·화면 꺼짐·동의 철회·터치 탐색 상태로 입력 중지")
+            return
+        }
+        // Keep only the previous approval. A manual start still checks the current windows.
+        statusText = "20초 실행 시간이 끝나 입력을 중지했습니다."
+    }
+
     private fun setThumbRunning(enabled: Boolean): SafetyIssue {
         if (mode != MirrorMode.THUMB || !armed) return SafetyIssue.UNAPPROVED_PAIR
         if (captureFaulted) return SafetyIssue.CAPTURE_UNAVAILABLE
@@ -157,6 +168,7 @@ class TouchMirrorService : AccessibilityService() {
         dispatchGeneration.invalidate()
         dispatching = false
         thumbRunning = enabled
+        thumbRunExpired = false
         handler.removeCallbacks(activeTimeout)
         if (enabled) {
             // The start request runs after the menu has been removed. The
@@ -218,6 +230,7 @@ class TouchMirrorService : AccessibilityService() {
         dispatchGeneration.invalidate()
         dispatching = false
         thumbRunning = false
+        thumbRunExpired = false
         tapStart = null
         if (!setCapture(false)) return SafetyIssue.CAPTURE_UNAVAILABLE
         inputDeadline = 0L
@@ -291,6 +304,7 @@ class TouchMirrorService : AccessibilityService() {
         issue = lastThumbIssue,
         deadline = inputDeadline,
         now = SystemClock.uptimeMillis(),
+        runExpired = thumbRunExpired,
     )
 
     val isArmed: Boolean get() = armed
@@ -437,6 +451,7 @@ class TouchMirrorService : AccessibilityService() {
         approvedAppPair = null
         dispatching = false
         thumbRunning = false
+        thumbRunExpired = false
         menuPaused = false
         overlay?.hide()
         overlay = null
@@ -492,6 +507,7 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun holdThumbInput(issue: SafetyIssue) {
         thumbRunning = false
+        thumbRunExpired = false
         dispatchGeneration.invalidate()
         dispatching = false
         handler.removeCallbacks(activeTimeout)
@@ -557,7 +573,7 @@ class TouchMirrorService : AccessibilityService() {
     override fun onMotionEvent(event: MotionEvent) {
         if (!armed || !capturing || dispatching || gestureFlight.pending) return
         if (SystemClock.uptimeMillis() >= inputDeadline) {
-            stop("입력 시간이 만료되어 중지했습니다.")
+            expireInputSession()
             return
         }
         if (event.pointerCount != 1 || !event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
@@ -822,7 +838,7 @@ class TouchMirrorService : AccessibilityService() {
             return
         }
         if ((thumbRunning || (mode != MirrorMode.THUMB && activeStarted)) && SystemClock.uptimeMillis() >= inputDeadline) {
-            stop("20초 실행 시간이 만료되었습니다.")
+            expireInputSession()
             return
         }
         if (!environmentAllowsInput()) {
@@ -847,7 +863,7 @@ class TouchMirrorService : AccessibilityService() {
 
             if (activeStarted && activeWindowPair != pair) {
                 if (thumbRunning) {
-                    stop("분할 창 위치·크기 변경으로 터치 입력 중지")
+                    stop(WindowSafetyPolicy.message(SafetyIssue.PAIR_CHANGED))
                     return
                 }
                 overlay?.cancelCalibration()
@@ -869,7 +885,8 @@ class TouchMirrorService : AccessibilityService() {
                     }
                     "실행 중: $direction · 20초 제한"
                 }
-                else -> "Thumb 대기 · 메뉴에서 실행·중지 / 좌·우 / 영점"
+                thumbRunExpired -> thumbUiState().description
+                else -> "Thumb 대기 · 메뉴에서 실행·중지 / 앱 연결 / 영점"
             }
             return
         }

@@ -216,10 +216,11 @@ class MainActivity : Activity() {
         val side = service?.connectedSourceSide ?: TouchSide.LEFT
         val phase = service?.phase
         val display = if (floating) service?.displayedThumbState else null
+        val stoppedWithRetry = display?.canRetry == true
         val status = when {
             !permission -> "접근성 권한 필요"
             !floating -> "플로팅 표시 대기"
-            display?.label == "오류" -> "입력 중지"
+            display?.label == "오류" || stoppedWithRetry -> "입력 중지"
             display?.label == "보정" -> "영점 조절 중"
             pair == null -> "분할 앱 연결 필요"
             phase == InteractionPhase.ACTIVE -> "실행 중"
@@ -229,13 +230,15 @@ class MainActivity : Activity() {
         val statusColor = when {
             !permission -> palette.warning
             display?.label == "오류" -> palette.danger
+            stoppedWithRetry -> palette.warning
             pair == null && floating -> palette.warning
             pair != null -> palette.success
             else -> palette.text
         }
         updateText(statusLabel, status)
         val statusIcon = when {
-            !permission || display?.label == "오류" || pair == null && floating -> LineIcon.WARNING_BADGE
+            !permission || display?.label == "오류" || stoppedWithRetry || pair == null && floating ->
+                LineIcon.WARNING_BADGE
             pair != null && display?.label != "보정" && phase != InteractionPhase.PAUSED -> LineIcon.CHECK_BADGE
             else -> LineIcon.INFO
         }
@@ -245,7 +248,8 @@ class MainActivity : Activity() {
             statusLabel?.setCompoundDrawablesRelativeWithIntrinsicBounds(UiKit.icon(this, statusIcon, statusColor, 32), null, null, null)
         }
         updateText(stateDetail, when {
-            !permission || !floating -> "터치 실행 중지"
+            !permission -> "터치 실행 중지"
+            !floating -> service?.statusText ?: "터치 실행 중지"
             else -> display?.description ?: "터치 실행 중지"
         })
         updateStatusRow(permissionStatus, if (permission) "연결됨" else "설정 필요", if (permission) palette.success else palette.warning)
@@ -706,7 +710,7 @@ class MainActivity : Activity() {
             "영점 조절 후 실행" to "직접점은 두 점을 함께, 자동점은 자동점만 이동합니다. 가로·세로 기준선 위치(20~80%)를 조절하고 저장하세요. 보정은 현재 연결과 방향에만 적용됩니다. 실제 분할 방향을 바꾼 뒤에는 앱을 다시 연결해야 합니다."
         ))
         addLayoutExamples()
-        addBody("배치 지원은 실제 창 조건과 기기에 따라 다릅니다. 같은 앱 두 창은 앱과 OS가 허용할 때만 가능합니다.", secondary = true)
+        addBody("좌우·상하 분할에서 실제 창을 확인합니다. 서로 크기가 다른 두 창도 Android 분할 조건에 맞으면 연결할 수 있습니다. 같은 앱 두 창은 앱과 OS가 허용할 때만 가능합니다.", secondary = true)
         card("긴급 중지",
             "최대 20초 후 자동 중지됩니다. Thumb의 중지 또는 볼륨 아래 버튼으로 새 입력을 중단할 수 있습니다. 스크롤·길게 누르기·여러 손가락 입력은 지원하지 않습니다. 화면 구성이 바뀌면 다시 연결하세요.")
         addAction("홈에서 플로팅 표시", top = 20) { go(Page.HOME) }

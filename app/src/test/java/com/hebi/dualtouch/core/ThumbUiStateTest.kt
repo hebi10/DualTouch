@@ -7,8 +7,8 @@ class ThumbUiStateTest {
     private fun state(connected: Boolean = true, running: Boolean = true,
                       processing: Boolean = false, paused: Boolean = false,
                       calibrating: Boolean = false, issue: SafetyIssue? = null,
-                      now: Long = 1000L) =
-        ThumbUiState.resolve(connected, running, processing, paused, calibrating, issue, 21000L, now)
+                      now: Long = 1000L, deadline: Long = 21000L, runExpired: Boolean = false) =
+        ThumbUiState.resolve(connected, running, processing, paused, calibrating, issue, deadline, now, runExpired)
 
     @Test fun countdownUsesDeadlineAndNeverDisplaysNegativeTime() {
         assertEquals(20, ThumbUiState.remainingSeconds(21000L, 1000L))
@@ -22,6 +22,38 @@ class ThumbUiStateTest {
         assertEquals("대기", state(running = false).label)
         assertEquals("20초", state().label)
         assertEquals("대기", state(now = 21000L).label)
+    }
+
+    @Test fun countdownExpiryOffersManualRestartInsteadOfGenericReadyState() {
+        val expired = state(now = 21000L)
+        assertTrue(expired.description.contains("20초 실행 시간이 끝났습니다"))
+        assertTrue(expired.description.contains("Thumb에서 실행"))
+        assertTrue(expired.canRetry)
+        assertTrue(homeNextStep(true, true, true, InteractionPhase.READY, expired).contains("Thumb에서 실행"))
+        val processingAtDeadline = state(processing = true, now = 21000L)
+        assertTrue(processingAtDeadline.description.contains("종료 대기"))
+        assertFalse(processingAtDeadline.canRetry)
+    }
+
+    @Test fun expiredSessionStaysStoppedAfterTheDeadlineIsCleared() {
+        val expired = state(running = false, deadline = 0L, runExpired = true)
+        assertEquals("대기", expired.label)
+        assertTrue(expired.description.contains("20초 실행 시간이 끝났습니다"))
+        val processing = state(running = false, processing = true, deadline = 0L, runExpired = true)
+        assertTrue(processing.description.contains("종료 대기"))
+        assertFalse(processing.canRetry)
+        val disconnected = state(connected = false, running = false, deadline = 0L, runExpired = true)
+        assertEquals("연결", disconnected.label)
+        assertFalse(disconnected.canRetry)
+    }
+
+    @Test fun changedPairGuidesReconnectionAndDisplayMessageIncludesBothSplitOrientations() {
+        val changed = state(connected = false, running = false, issue = SafetyIssue.PAIR_CHANGED)
+        assertTrue(changed.description.contains("다시 연결"))
+        assertFalse(changed.canRetry)
+        val display = WindowSafetyPolicy.message(SafetyIssue.UNSUPPORTED_DISPLAY)
+        assertTrue(display.contains("좌우"))
+        assertTrue(display.contains("상하"))
     }
 
     @Test fun indicatesPausedProcessingCalibrationAndSafetyError() {
