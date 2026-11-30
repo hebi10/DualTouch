@@ -5,6 +5,8 @@ import kotlin.math.min
 
 internal fun SafetyIssue.canRetrySamePair(): Boolean = when (this) {
     SafetyIssue.KEYBOARD,
+    SafetyIssue.BLOCKING_WINDOW_CONTROL,
+    SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE,
     SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
     SafetyIssue.INPUT_INSPECTION_LIMIT,
     SafetyIssue.INPUT_INSPECTION_TIMEOUT -> true
@@ -102,6 +104,9 @@ object AppPairPolicy {
             }) {
             return SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
         }
+        if (apps.any { it.packageName.equals(controllerPackage, ignoreCase = true) }) {
+            return SafetyAssessment(null, SafetyIssue.CONTROLLER_AS_TARGET)
+        }
         if (apps.any { app ->
                 app.packageName?.takeIf { it.isNotBlank() }?.let {
                     isProtectedPackage(it, controllerPackage)
@@ -149,13 +154,6 @@ object AppPairPolicy {
         }) {
             return SafetyAssessment(null, SafetyIssue.ACCESSIBILITY_OVERLAY)
         }
-        if (windows.any {
-            it.layer == WindowLayer.WINDOW_CONTROL && it.displayId == first.displayId &&
-                (!it.bounds.isValid || it.bounds.overlaps(pair.left.bounds) ||
-                    it.bounds.overlaps(pair.right.bounds))
-        }) {
-            return SafetyAssessment(null, SafetyIssue.BLOCKING_WINDOW_CONTROL)
-        }
         if (windows.any { it.layer == WindowLayer.OTHER }) {
             return SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW)
         }
@@ -163,6 +161,14 @@ object AppPairPolicy {
             covers(it.bounds, pair.left.bounds) || covers(it.bounds, pair.right.bounds)
         ) }) {
             return SafetyAssessment(null, SafetyIssue.COVERED_BY_SYSTEM)
+        }
+        for (window in windows) {
+            if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != first.displayId) continue
+            val region = window.verifiedWindowControlRegion
+                ?: return SafetyAssessment(null, SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE)
+            if (region.any { it.overlaps(pair.left.bounds) || it.overlaps(pair.right.bounds) }) {
+                return SafetyAssessment(null, SafetyIssue.BLOCKING_WINDOW_CONTROL)
+            }
         }
         return SafetyAssessment(pair, SafetyIssue.NONE)
     }

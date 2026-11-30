@@ -36,6 +36,10 @@ internal data class ThumbUiState(
         private fun retryDescription(issue: SafetyIssue): String {
             val guidance = when (issue) {
                 SafetyIssue.KEYBOARD -> "키보드를 닫고 Thumb에서 실행하세요."
+                SafetyIssue.BLOCKING_WINDOW_CONTROL ->
+                    "조절 메뉴가 열려 있으면 닫고 Thumb에서 실행하세요."
+                SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE ->
+                    "분할 앱의 입력 영역을 확인하지 못했습니다. 화면이 안정되면 Thumb에서 실행하세요."
                 SafetyIssue.INPUT_INSPECTION_INCOMPLETE ->
                     "앱 화면 일부를 확인할 수 없습니다. 화면이 안정되면 Thumb에서 실행하세요."
                 SafetyIssue.INPUT_INSPECTION_LIMIT ->

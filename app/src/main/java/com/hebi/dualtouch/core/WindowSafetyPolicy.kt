@@ -29,7 +29,20 @@ data class ObservedWindow(
     val inputInspection: InputInspection = InputInspection.CLEAR,
     val zOrder: Int = 0,
     val pictureInPicture: Boolean = false,
-)
+    val windowControlRegion: List<ScreenRect>? = null,
+) {
+    // Only a complete region matching the observed bounds can be used for a window control.
+    internal val verifiedWindowControlRegion: List<ScreenRect>? = windowControlRegion?.takeIf { rects ->
+        layer == WindowLayer.WINDOW_CONTROL && bounds.isValid &&
+            rects.isNotEmpty() && rects.all { it.isValid } &&
+            ScreenRect(
+                rects.minOf { it.left },
+                rects.minOf { it.top },
+                rects.maxOf { it.right },
+                rects.maxOf { it.bottom },
+            ) == bounds
+    }
+}
 
 enum class SafetyIssue {
     NONE,
@@ -46,10 +59,12 @@ enum class SafetyIssue {
     ACCESSIBILITY_OVERLAY,
     COVERED_BY_SYSTEM,
     BLOCKING_WINDOW_CONTROL,
+    WINDOW_CONTROL_AREA_UNAVAILABLE,
     UNKNOWN_WINDOW,
     UNAPPROVED_PAIR,
     PAIR_CHANGED,
     PROTECTED_APP,
+    CONTROLLER_AS_TARGET,
     SENSITIVE_INPUT,
     INPUT_INSPECTION_INCOMPLETE,
     INPUT_INSPECTION_LIMIT,
@@ -173,9 +188,15 @@ object WindowSafetyPolicy {
                 it.bounds == tap.window.bounds
         } ?: return false
         val (x, y) = tap.point
-        return target.bounds.contains(x, y) && windows.none {
-            it !== target && it.displayId == target.displayId && it.zOrder >= target.zOrder &&
-                (!it.bounds.isValid || it.bounds.contains(x, y))
+        return target.bounds.contains(x, y) && windows.none { window ->
+            if (window === target || window.displayId != target.displayId || window.zOrder < target.zOrder) {
+                return@none false
+            }
+            if (window.layer == WindowLayer.WINDOW_CONTROL) {
+                val region = window.verifiedWindowControlRegion ?: return@none true
+                return@none region.any { it.contains(x, y) }
+            }
+            !window.bounds.isValid || window.bounds.contains(x, y)
         }
     }
 
@@ -193,11 +214,16 @@ object WindowSafetyPolicy {
         SafetyIssue.KEYBOARD -> "키보드가 열려 있습니다. 닫은 뒤 다시 시도해 주세요."
         SafetyIssue.ACCESSIBILITY_OVERLAY -> "다른 접근성 오버레이가 있어 중지합니다."
         SafetyIssue.COVERED_BY_SYSTEM -> "시스템 팝업이 표시되어 입력을 중지합니다."
-        SafetyIssue.BLOCKING_WINDOW_CONTROL -> "창 조절 버튼이 앱 영역을 덮고 있습니다. 닫은 뒤 다시 시도해 주세요."
+        SafetyIssue.BLOCKING_WINDOW_CONTROL ->
+            "시스템 창 조절 영역이 앱과 겹칩니다. 조절 메뉴가 열려 있으면 닫고 다시 검색해 주세요."
+        SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE ->
+            "분할 앱의 입력 영역을 확인하지 못했습니다. 화면이 안정되면 다시 검색해 주세요."
         SafetyIssue.UNKNOWN_WINDOW -> "알 수 없는 창이 감지되어 입력을 중지합니다."
         SafetyIssue.UNAPPROVED_PAIR -> "먼저 분할 화면의 앱 두 개를 직접 연결해 주세요."
         SafetyIssue.PAIR_CHANGED -> "연결한 앱이나 창 위치·크기가 바뀌었습니다. 현재 분할 화면에서 앱 두 개를 다시 연결해 주세요."
         SafetyIssue.PROTECTED_APP -> "시스템·보안·금융 앱은 연결할 수 없습니다."
+        SafetyIssue.CONTROLLER_AS_TARGET ->
+            "DualTouch 화면 대신 터치를 동기화할 다른 앱을 열어 주세요. DualTouch는 플로팅 버튼으로 조작합니다."
         SafetyIssue.SENSITIVE_INPUT -> "선택한 창에서 비밀번호나 활성 입력 칸이 감지되어 중지합니다."
         SafetyIssue.INPUT_INSPECTION_INCOMPLETE -> "앱 화면 일부를 확인할 수 없습니다. 화면이 열린 뒤 다시 검색해 주세요."
         SafetyIssue.INPUT_INSPECTION_LIMIT -> "이 화면에는 확인할 항목이 너무 많습니다. 간단한 화면에서 다시 검색해 주세요."

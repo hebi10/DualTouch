@@ -71,6 +71,16 @@ class AppPairPolicyTest {
         assertTrue(AppPairPolicy.isProtectedPackage(owner, owner))
     }
 
+    @Test fun rejectsDualTouchAsTargetWithItsOwnReason() {
+        val youtube = window("com.google.android.youtube", 17, left, true)
+        val ownActivity = window(owner, 29, right, false)
+        val result = select(listOf(youtube, ownActivity))
+
+        assertFalse(result.allowed)
+        assertEquals(SafetyIssue.CONTROLLER_AS_TARGET, result.issue)
+        assertTrue(select(listOf(youtube, pair()[1])).allowed)
+    }
+
     @Test fun revokesApprovalWhenBoundsChangeWithoutChangingWindowId() {
         val candidates = pair()
         val approval = AppPairApproval.fromPair(select(candidates).pair!!)
@@ -222,13 +232,65 @@ class AppPairPolicyTest {
     }
 
     @Test fun neverAllowsWindowControlsToOverlapEitherTarget() {
-        val control = ObservedWindow(WindowLayer.WINDOW_CONTROL, null,
-            ScreenRect(100, 0, 200, 48))
+        val outsideApp = ScreenRect(100, 0, 200, 48)
+        val control = ObservedWindow(
+            WindowLayer.WINDOW_CONTROL, null, outsideApp, windowControlRegion = listOf(outsideApp),
+        )
         assertTrue(select(pair() + control).allowed)
+        val inconsistent = control.copy(windowControlRegion = listOf(ScreenRect(100, 0, 200, 80)))
+        for (unverified in listOf(control.copy(windowControlRegion = null), inconsistent)) {
+            assertEquals(SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE, select(pair() + unverified).issue)
+        }
+        val overApp = ScreenRect(100, 0, 200, 80)
         assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL, select(
-            pair() + control.copy(bounds = ScreenRect(100, 0, 200, 80))).issue)
+            pair() + control.copy(bounds = overApp, windowControlRegion = listOf(overApp))).issue)
+        for (region in listOf(null, emptyList(), listOf(ScreenRect(100, 0, 200, 48)))) {
+            assertEquals(SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE, select(
+                pair() + control.copy(bounds = overApp, windowControlRegion = region)).issue)
+        }
+        assertEquals(SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE, select(
+            pair() + control.copy(bounds = ScreenRect(0, 0, 0, 0))).issue)
         assertEquals(SafetyIssue.UNKNOWN_WINDOW, select(
             pair() + control.copy(layer = WindowLayer.OTHER)).issue)
+    }
+
+    @Test fun acceptsVerticalSplitWhenOnlyTheControlBoundingBoxOverlaps() {
+        val upper = window("com.example.browser", 17, ScreenRect(0, 48, 1020, 550), true)
+        val lower = window("com.google.android.youtube", 29, ScreenRect(0, 570, 1020, 1100), false)
+        val divider = ObservedWindow(WindowLayer.SPLIT_DIVIDER, null, ScreenRect(450, 550, 570, 570))
+        val control = ObservedWindow(
+            WindowLayer.WINDOW_CONTROL, null, ScreenRect(460, 12, 560, 565),
+            windowControlRegion = listOf(ScreenRect(460, 12, 560, 42), ScreenRect(480, 554, 540, 565)),
+        )
+
+        val result = select(listOf(upper, lower, divider, control))
+
+        assertTrue(result.allowed)
+        assertEquals(SplitOrientation.VERTICAL, result.pair?.orientation)
+    }
+
+    @Test fun pausesForAControlOverAnApprovedPairAndRequiresNewApprovalIfItChanges() {
+        val (first, second) = pair()
+        val approval = AppPairApproval.fromPair(select(pair()).pair!!)
+        val controlBounds = ScreenRect(120, 40, 200, 80)
+        val control = ObservedWindow(
+            WindowLayer.WINDOW_CONTROL, null, controlBounds,
+            windowControlRegion = listOf(controlBounds),
+        )
+
+        val suspended = verify(listOf(first, second, control), approval)
+        assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL, suspended.issue)
+        assertFalse(suspended.allowed)
+        assertTrue(suspended.issue.canRetrySamePair())
+        assertTrue(verify(listOf(first, second), approval).allowed)
+        val unknown = ObservedWindow(WindowLayer.OTHER, null, controlBounds)
+        val covering = ObservedWindow(WindowLayer.SYSTEM, null, left)
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, verify(listOf(first, second, control, unknown), approval).issue)
+        assertEquals(SafetyIssue.COVERED_BY_SYSTEM, verify(listOf(first, second, control, covering), approval).issue)
+        assertEquals(
+            SafetyIssue.PAIR_CHANGED,
+            verify(listOf(first, second.copy(windowId = 30), control), approval).issue,
+        )
     }
 
     @Test fun treatsOwnOverlayAsAllowedButUnknownSystemDialogAsUnsafe() {
@@ -286,7 +348,7 @@ class AppPairPolicyTest {
     @Test fun displayedApprovalCannotBeAppliedAfterControllerReplacesOneWindow() {
         val apps = pair()
         val approval = AppPairApproval.fromPair(select(apps).pair!!)
-        assertEquals(SafetyIssue.PROTECTED_APP,
+        assertEquals(SafetyIssue.CONTROLLER_AS_TARGET,
             verify(listOf(apps.first(), apps.last().copy(packageName = owner)), approval).issue)
         assertEquals(SafetyIssue.PAIR_CHANGED,
             verify(listOf(apps.first(), apps.last().copy(windowId = 42)), approval).issue)
@@ -318,7 +380,7 @@ class AppPairPolicyTest {
         val (first, second) = pair()
         val timedOut = second.copy(packageName = null,
             inputInspection = InputInspection.TIME_BUDGET_EXCEEDED)
-        val protected = select(listOf(first.copy(packageName = owner), timedOut))
+        val protected = select(listOf(first.copy(packageName = "com.android.settings"), timedOut))
         assertEquals(SafetyIssue.PROTECTED_APP, protected.issue)
         assertFalse(protected.allowed)
         val sensitive = select(listOf(first.copy(inputInspection = InputInspection.SENSITIVE), timedOut))
