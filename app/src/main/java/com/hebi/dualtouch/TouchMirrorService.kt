@@ -263,6 +263,20 @@ class TouchMirrorService : AccessibilityService() {
         return setThumbRunning(false)
     }
 
+    private fun finishCalibrationDismissal(allowRetry: Boolean): Boolean {
+        if (!armed || !menuPaused || thumbRunning) return false
+        val token = dispatchGeneration.current()
+        if (!checkCaptureConditions(token)) return false
+        val layout = inspectCalibrationLayout()
+        if (!checkCaptureConditions(token)) return false
+        // Android may briefly omit a window while our panel is being removed.
+        // Keep capture off and accept only a fresh match of the existing approval.
+        if (allowRetry && layout.issue == SafetyIssue.MISSING_PAIR) return true
+        menuPaused = false
+        refreshCapture(layout)
+        return false
+    }
+
     private fun setMenuVisible(visible: Boolean) {
         if (!visible && !menuPaused) return
         menuPaused = visible
@@ -389,6 +403,7 @@ class TouchMirrorService : AccessibilityService() {
             onCalibrationSaved = ::saveCalibration,
             onCalibrationReset = ::resetCalibration,
             onMenuVisibilityChanged = ::setMenuVisible,
+            onCalibrationDismissed = ::finishCalibrationDismissal,
         )
         if (overlay?.show(activeWindowPair) == true) return true
         overlay?.hide()
@@ -886,7 +901,7 @@ class TouchMirrorService : AccessibilityService() {
         return node.takeIf { it.isClickable && it.isEnabled && it.isVisibleToUser }
     }
 
-    private fun refreshCapture() {
+    private fun refreshCapture(settledLayout: SafetyAssessment? = null) {
         if (!armed || dispatching) return
         if (gestureFlight.pending) {
             setCapture(false)
@@ -897,7 +912,7 @@ class TouchMirrorService : AccessibilityService() {
         // Calibration already stopped input. Verify the current windows once the
         // overlay's existing dismissal pause finishes, outside transient snapshots.
         if (!thumbRunning && menuPaused && overlay?.isClosingCalibration == true) return
-        val assessment = if (mode == MirrorMode.THUMB && !thumbRunning) {
+        val assessment = settledLayout ?: if (mode == MirrorMode.THUMB && !thumbRunning) {
             inspectCalibrationLayout()
         } else {
             inspectWindows().assessment

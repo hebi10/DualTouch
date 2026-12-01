@@ -64,6 +64,7 @@ internal class ThumbOverlayController(
     private val onCalibrationSaved: (WindowPair, TouchSide, CalibrationOffset) -> Boolean,
     private val onCalibrationReset: (WindowPair, TouchSide) -> Boolean,
     private val onMenuVisibilityChanged: (Boolean) -> Unit,
+    private val onCalibrationDismissed: (allowRetry: Boolean) -> Boolean,
 ) {
     private data class Marker(
         val view: TextView,
@@ -290,7 +291,7 @@ internal class ThumbOverlayController(
     }
 
     private fun toggleMenu() {
-        if (calibrating) return
+        if (calibrating || isClosingCalibration) return
         if (menu == null) openMenu() else closeMenu()
     }
 
@@ -1020,19 +1021,27 @@ internal class ThumbOverlayController(
         closeMenu(notifyVisibility = false)
         val selectedThumb = thumb ?: return
         selectedThumb.view.visibility = View.VISIBLE
-        updateThumbState()
-        // Calibration has stopped the run. Keep modal pause until the removed
-        // windows settle, then inspect the current split before showing it as ready.
+        // Finish while the modal pause is still in place. A transient missing
+        // window can request one more layout read before this pause is lifted.
         val finish = object : Runnable {
+            private var allowRetry = true
+
             override fun run() {
+                if (pendingCalibrationExit !== this || thumb !== selectedThumb || calibrating ||
+                    menu != null || pendingPairConfirmation != null || pendingRunRequest != null) return
+                val retry = onCalibrationDismissed(allowRetry)
                 if (pendingCalibrationExit !== this) return
-                pendingCalibrationExit = null
-                if (thumb !== selectedThumb || calibrating || menu != null ||
-                    pendingPairConfirmation != null || pendingRunRequest != null) return
-                onMenuVisibilityChanged(false)
+                if (retry) {
+                    allowRetry = false
+                    displayHandler.postDelayed(this, 300L)
+                } else {
+                    pendingCalibrationExit = null
+                    updateThumbState()
+                }
             }
         }
         pendingCalibrationExit = finish
+        updateThumbState()
         displayHandler.postDelayed(finish, 300L)
     }
 
