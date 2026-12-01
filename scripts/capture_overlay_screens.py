@@ -21,10 +21,13 @@ SDK_SETUP = "com.google.android.googlesdksetup"
 COMMON = {"DES-06-thumb-ready.png", "DES-07-thumb-menu.png", "DES-08-pair-selection.png"}
 SCENARIO_CAPTURE = {"countdown": "DES-09-thumb-running.png", "calibration": "DES-10-calibration.png"}
 IDLE_SCENARIOS = {"home-return", "vertical-idle"}
-assert SCENARIO in set(SCENARIO_CAPTURE) | IDLE_SCENARIOS
+VERTICAL_TOUCH = "vertical-touch"
+assert SCENARIO in set(SCENARIO_CAPTURE) | IDLE_SCENARIOS | {VERTICAL_TOUCH}
 EXPECTED = COMMON | ({SCENARIO_CAPTURE[SCENARIO]} if SCENARIO in SCENARIO_CAPTURE else set())
 if SCENARIO == "vertical-idle":
     EXPECTED |= {"DES-10-calibration.png"}
+if SCENARIO == VERTICAL_TOUCH:
+    EXPECTED = set()
 HOME_EVIDENCE = {"QA-home-after-window-change.png", "QA-home-after-hide.png"}
 ALLOWED = EXPECTED | {"QA-stopped.png", "diagnostic-failure.png",
                       "diagnostic-countdown.png", "diagnostic-calibration.png",
@@ -123,9 +126,49 @@ def send_hardware_volume_down():
     return evidence
 
 
+def send_guest_touch():
+    evidence = {"scenario": SCENARIO, "source_commit": SOURCE,
+                "method": "emulator_grpc_send_touch", "press_ok": False, "release_ok": False}
+    try:
+        serial = adb("get-serialno", timeout=3).decode().strip()
+        assert re.fullmatch(r"emulator-\d+", serial), "Disposable emulator required"
+        physical = re.fullmatch(r"Physical size: (\d+)x(\d+)", shell_text("wm", "size"))
+        assert physical, "Native panel size required without a guest size override"
+        width, height = map(int, physical.groups())
+        assert height > width, "Natural portrait emulator panel required"
+        request = json.loads(read_private("touch-request.json").decode("utf-8"))
+        assert request["source_commit"] == SOURCE and request["scenario"] == SCENARIO
+        x, y = request["x"], request["y"]
+        assert type(x) is int and type(y) is int and 0 < x < width and 0 < y < height
+        proto_dir = Path(os.environ["ANDROID_SDK_ROOT"]) / "emulator" / "lib"
+
+        def event(pressure):
+            payload = json.dumps({"display": 0, "touches": [
+                {"x": x, "y": y, "identifier": 0, "pressure": pressure}
+            ]})
+            command = ["grpcurl", "-plaintext", "-max-time", "2", "-import-path", str(proto_dir),
+                       "-proto", "emulator_controller.proto", "-d", payload, "127.0.0.1:8556",
+                       "android.emulation.control.EmulatorController/sendTouch"]
+            return subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=3, check=False).returncode == 0
+
+        try:
+            evidence["press_ok"] = event(512)
+            time.sleep(0.075)
+        finally:
+            # A lost reply may still leave the virtual finger pressed.
+            evidence["release_ok"] = event(0)
+    except Exception as error:
+        evidence["transport_error"] = type(error).__name__
+    finally:
+        (OUT / "guest-touch-command.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+    return evidence
+
+
 def execute_scenario():
     stream = OUT / "instrumentation.txt"
-    marker = f"INSTRUMENTATION_STATUS: dualtouch_stop_ready={SOURCE}:{SCENARIO}".encode()
+    marker_name = "dualtouch_touch_ready" if SCENARIO == VERTICAL_TOUCH else "dualtouch_stop_ready"
+    marker = f"INSTRUMENTATION_STATUS: {marker_name}={SOURCE}:{SCENARIO}".encode()
     baseline = stop_evidence()
     requested = False
     command = None
@@ -140,10 +183,12 @@ def execute_scenario():
             while process.poll() is None:
                 if not requested and marker in stream.read_bytes().splitlines():
                     requested = True
-                    assert SCENARIO in SCENARIO_CAPTURE, "Unexpected hardware stop in idle home scenario"
-                    # A transport failure is still a failed stop test, but must
-                    # not kill instrumentation before it saves its evidence.
-                    command = send_hardware_volume_down()
+                    if SCENARIO == VERTICAL_TOUCH:
+                        command = send_guest_touch()
+                    else:
+                        assert SCENARIO in SCENARIO_CAPTURE, "Unexpected hardware stop in idle home scenario"
+                        # Let instrumentation save its evidence after transport failure.
+                        command = send_hardware_volume_down()
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Instrumentation scenario exceeded host deadline")
                 time.sleep(0.2)
@@ -174,6 +219,8 @@ def collect():
     report["final_report_available"] = final_report
     report["host_capture_verified"] = False
     report["host_scenario_verified"] = False
+    if SCENARIO == VERTICAL_TOUCH:
+        report["emulator_touch_mirroring_verified"] = False
     (OUT / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     verified = set()
     for capture in report["captures"]:
@@ -204,9 +251,31 @@ def collect():
         assert "QA-vertical-markers-uncovered.png" in captured, "Folded panel evidence missing"
         assert any(item.get("vertical_marker_panel_uncovered") is True for item in observations), "Actual reference markers remain covered"
         assert any(item.get("vertical_calibration_panel_reexpanded") is True for item in observations), "Calibration controls not restored"
-    report["host_capture_verified"] = True
+        assert any(item.get("horizontal_calibration_nudge_verified") is True
+                   for item in observations), "Accessible horizontal calibration nudge not verified"
+    report["host_capture_verified"] = SCENARIO != VERTICAL_TOUCH
     (OUT / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     return report
+
+
+def verify_vertical_touch(report, command, requested, callbacks):
+    assert requested and command and command["press_ok"] and command["release_ok"], "Guest touchscreen tap failed"
+    assert not callbacks, "Unexpected emergency-stop callback during focused touch trial"
+    assert report["android_api"] == 36, "Focused touch trial requires API 36"
+    observations = report["observations"]
+    assert any(item.get("actual_vertical_bounds_verified") is True and
+               item.get("split_orientation") == "vertical" for item in observations), "Actual upper/lower split missing"
+    assert any(item.get("approval_outcome") == "ready" for item in observations), "Successful probe pair approval missing"
+    assert any(item.get("approved_direction") == "upper_to_lower" for item in observations), "Upper-to-lower approval missing"
+    proofs = [item for item in observations if item.get("vertical_touch_verified") is True]
+    assert len(proofs) == 1, "Expected one completed probe counter trial"
+    proof = proofs[0]
+    assert {proof["upper_package"], proof["lower_package"]} == {
+        "com.hebi.dualtouch.probeleft", "com.hebi.dualtouch.proberight"
+    }, "Unexpected probe counter packages"
+    for side in ("upper", "lower"):
+        assert proof[f"{side}_center_before"] == 0 and proof[f"{side}_center_after"] == 1, "Expected exactly one click per probe"
+    assert proof["duplicate_observation_ms"] >= 1500 and proof["session_expired"] is True, "Duplicate observation or expiry missing"
 
 
 failure = None
@@ -227,7 +296,7 @@ try:
     if SCENARIO == "vertical-idle":
         adb("shell", "wm", "size", "1080x2160")
         adb("shell", "wm", "density", "420")
-    else:
+    elif SCENARIO != VERTICAL_TOUCH:
         adb("shell", "wm", "size", "1680x1440")
         adb("shell", "wm", "density", "320")
     adb("shell", "cmd", "uimode", "night", "no")
@@ -240,7 +309,7 @@ try:
     assert current[:len(baseline)] == baseline, "Stop diagnostic sequence changed"
     callbacks = current[len(baseline):]
     (OUT / "hardware-stop-callbacks.json").write_text(json.dumps({
-        "scenario": SCENARIO, "source_commit": SOURCE, "requested": requested,
+        "scenario": SCENARIO, "source_commit": SOURCE, "requested": requested and SCENARIO != VERTICAL_TOUCH,
         "callbacks": callbacks
     }, indent=2), encoding="utf-8")
     # Copy all verified screenshots before evaluating the stop result.
@@ -248,6 +317,9 @@ try:
     assert code == 0 and b"INSTRUMENTATION_CODE: -1" in stdout, "Instrumentation did not finish successfully"
     if SCENARIO in IDLE_SCENARIOS:
         assert not requested and not callbacks, "Idle scenario must not request or simulate a hardware stop"
+    elif SCENARIO == VERTICAL_TOUCH:
+        verify_vertical_touch(report, command, requested, callbacks)
+        report["emulator_touch_mirroring_verified"] = True
     else:
         assert requested, "No hardware stop request was observed"
         assert command and command["press_ok"] and command["release_ok"], "Emulator hardware-button command failed"
@@ -256,10 +328,14 @@ try:
     (OUT / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 except Exception as error:
     failure = str(error)
-    (OUT / "host-failure.json").write_text(json.dumps({
+    failure_report = {
         "source_commit": SOURCE, "scenario": SCENARIO, "error": failure, "physical_foldable_verified": False,
         "touch_mirroring_verified": False,
-    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    }
+    if SCENARIO == VERTICAL_TOUCH:
+        failure_report["emulator_touch_mirroring_verified"] = False
+    (OUT / "host-failure.json").write_text(json.dumps(
+        failure_report, ensure_ascii=False, indent=2), encoding="utf-8")
     # Keep a failure report without reclassifying a blocked state as a design capture.
     if is_emulator and not (OUT / "report.json").exists():
         try:
