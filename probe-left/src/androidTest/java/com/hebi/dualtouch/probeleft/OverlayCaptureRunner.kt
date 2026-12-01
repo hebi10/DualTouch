@@ -967,6 +967,9 @@ class OverlayCaptureRunner : Instrumentation() {
             .put("source_commit", source).put("scenario", scenario)
             .put("x", x).put("y", y))
         sendStatus(1, Bundle().apply { putString("dualtouch_touch_ready", "$source:$scenario") })
+        // Give the guest touch and the product's direct, replica, and completion
+        // inspections a window without competing UiAutomation tree reads.
+        SystemClock.sleep(1800)
 
         fun readCounts(): Pair<Int, Int> {
             check(probeWindows() == windows) { "Approved split moved during verification" }
@@ -986,18 +989,21 @@ class OverlayCaptureRunner : Instrumentation() {
             check(readCounts() == expected) { "Probe counts did not remain at one" }
         } while (SystemClock.uptimeMillis() < observationEnd)
 
+        val proof = JSONObject().put("vertical_touch_verified", true)
+            .put("upper_package", upper.key).put("lower_package", lower.key)
+            .put("upper_center_before", 0).put("lower_center_before", 0)
+            .put("upper_center_after", expected.first).put("lower_center_after", expected.second)
+            .put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
+            .put("session_expired", false)
+        observations.put(proof)
+
         stage = "vertical touch session expiry"
         awaitNode("20-second session expiry", 23000) {
             it.pkg == APP && it.text == "대기" &&
                 it.description.startsWith("DualTouch 플로팅 버튼. 20초 실행 시간이 끝났습니다.")
         }
         check(readCounts() == expected) { "Probe counts changed before session expiry" }
-        observations.put(JSONObject().put("vertical_touch_verified", true)
-            .put("upper_package", upper.key).put("lower_package", lower.key)
-            .put("upper_center_before", 0).put("lower_center_before", 0)
-            .put("upper_center_after", expected.first).put("lower_center_after", expected.second)
-            .put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
-            .put("session_expired", true))
+        proof.put("session_expired", true)
     }
 
     private fun capturesContains(filename: String): Boolean =

@@ -251,6 +251,8 @@ def collect():
         assert "QA-vertical-markers-uncovered.png" in captured, "Folded panel evidence missing"
         assert any(item.get("vertical_marker_panel_uncovered") is True for item in observations), "Actual reference markers remain covered"
         assert any(item.get("vertical_calibration_panel_reexpanded") is True for item in observations), "Calibration controls not restored"
+        assert any(item.get("horizontal_calibration_nudge_verified") is True
+                   for item in observations), "Accessible horizontal calibration nudge not verified"
     report["host_capture_verified"] = SCENARIO != VERTICAL_TOUCH
     (OUT / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     return report

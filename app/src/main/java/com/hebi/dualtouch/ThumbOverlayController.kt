@@ -105,6 +105,7 @@ internal class ThumbOverlayController(
     private val guideSegments = mutableListOf<GuideSegment>()
 
     val isCalibrating: Boolean get() = calibrating
+    val isClosingCalibration: Boolean get() = pendingCalibrationExit != null
     val isMenuOpen: Boolean get() = menu != null
 
     fun show(pair: WindowPair?): Boolean {
@@ -1020,9 +1021,8 @@ internal class ThumbOverlayController(
         val selectedThumb = thumb ?: return
         selectedThumb.view.visibility = View.VISIBLE
         updateThumbState()
-        // Calibration has stopped the run. Keep modal pause until its windows
-        // settle, then use the normal fresh safety inspection. All independent
-        // window-change and emergency-stop checks remain active throughout.
+        // Calibration has stopped the run. Keep modal pause until the removed
+        // windows settle, then inspect the current split before showing it as ready.
         val finish = object : Runnable {
             override fun run() {
                 if (pendingCalibrationExit !== this) return

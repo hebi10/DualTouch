@@ -305,7 +305,7 @@ class TouchMirrorService : AccessibilityService() {
         running = thumbRunning,
         processing = dispatching || gestureFlight.pending,
         paused = menuPaused || !capturing,
-        calibrating = overlay?.isCalibrating == true,
+        calibrating = overlay?.let { it.isCalibrating || it.isClosingCalibration } == true,
         issue = when {
             captureFaulted -> SafetyIssue.CAPTURE_UNAVAILABLE
             gestureFlight.expired -> SafetyIssue.INPUT_RECOVERY_REQUIRED
@@ -894,6 +894,9 @@ class TouchMirrorService : AccessibilityService() {
         }
         val token = dispatchGeneration.current()
         if (!checkCaptureConditions(token)) return
+        // Calibration already stopped input. Verify the current windows once the
+        // overlay's existing dismissal pause finishes, outside transient snapshots.
+        if (!thumbRunning && menuPaused && overlay?.isClosingCalibration == true) return
         val assessment = if (mode == MirrorMode.THUMB && !thumbRunning) {
             inspectCalibrationLayout()
         } else {
