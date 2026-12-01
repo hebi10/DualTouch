@@ -988,6 +988,7 @@ class OverlayCaptureRunner : Instrumentation() {
 
         stage = "vertical touch input"
         startCountdown()
+        val countdownObservedAt = SystemClock.uptimeMillis()
         check(probeWindows() == windows) { "Approved split moved after arming" }
         val ready = visibleNodes()
         check(probeCenterCount(ready, upper.key) == 0 && probeCenterCount(ready, lower.key) == 0) {
@@ -1001,9 +1002,9 @@ class OverlayCaptureRunner : Instrumentation() {
             .put("source_commit", source).put("scenario", scenario)
             .put("x", x).put("y", y))
         sendStatus(1, Bundle().apply { putString("dualtouch_touch_ready", "$source:$scenario") })
-        // Give the guest touch and the product's direct, replica, and completion
-        // inspections a window without competing UiAutomation tree reads.
-        SystemClock.sleep(1800)
+        // Leave the guest touch and the direct, replica, completion and
+        // coalesced content inspections free of competing UiAutomation reads.
+        SystemClock.sleep(4500)
 
         fun readCounts(): Pair<Int, Int> {
             check(probeWindows() == windows) { "Approved split moved during verification" }
@@ -1032,10 +1033,15 @@ class OverlayCaptureRunner : Instrumentation() {
         observations.put(proof)
 
         stage = "vertical touch session expiry"
-        awaitNode("20-second session expiry", 23000) {
-            it.pkg == APP && it.text == "대기" &&
-                it.description.startsWith("DualTouch 플로팅 버튼. 20초 실행 시간이 끝났습니다.")
+        // Allow the actual timer to reach its deadline without a loop of app
+        // and overlay accessibility-tree reads throughout the active session.
+        val expirySampleAt = countdownObservedAt + 20_750
+        SystemClock.sleep((expirySampleAt - SystemClock.uptimeMillis()).coerceAtLeast(0))
+        val terminal = awaitNode("20-second session expiry", 5000) {
+            it.isBlockedThumb() || (it.pkg == APP && it.text == "대기" &&
+                it.description.startsWith("DualTouch 플로팅 버튼. 20초 실행 시간이 끝났습니다."))
         }
+        check(!terminal.isBlockedThumb()) { "Session paused before expiry: ${terminal.description}" }
         check(readCounts() == expected) { "Probe counts changed before session expiry" }
         proof.put("session_expired", true)
     }
