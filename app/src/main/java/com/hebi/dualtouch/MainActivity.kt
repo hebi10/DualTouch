@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import com.hebi.dualtouch.core.SplitOrientation
 import com.hebi.dualtouch.core.TouchSide
+import com.hebi.dualtouch.core.InputRecovery
 import com.hebi.dualtouch.core.InteractionPhase
 import com.hebi.dualtouch.core.homeNextStep
 import com.hebi.dualtouch.core.WindowPair
@@ -32,6 +33,14 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
     private enum class Page { INTRO, HOME, GUIDE, CONFIRM, ADVANCED, HELP }
+
+    private enum class HomeAction(val title: String) {
+        PERMISSION("접근성 권한 설정"),
+        SETTINGS("시스템 접근성 설정"),
+        WAIT("이전 터치 종료 대기"),
+        SHOW("플로팅 표시"),
+        HIDE("플로팅 숨기기"),
+    }
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val updateStatus = object : Runnable {
@@ -54,12 +63,10 @@ class MainActivity : Activity() {
     private var floatingStatus: TextView? = null
     private var pairStatus: TextView? = null
     private var nextStepStatus: TextView? = null
-    private var floatingButton: Button? = null
-    private var permissionButton: Button? = null
+    private var homeActionButton: Button? = null
     private var stateDetail: TextView? = null
     private var pairDetails: LinearLayout? = null
     private var displayedPairKey: Pair<WindowPair, TouchSide>? = null
-    private var lastPermissionState: Boolean? = null
     private var lastStatusIcon: Pair<LineIcon, Int>? = null
     private var chosenMode: MirrorMode = MirrorMode.DUAL_STROKE
 
@@ -119,12 +126,10 @@ class MainActivity : Activity() {
         floatingStatus = null
         pairStatus = null
         nextStepStatus = null
-        floatingButton = null
-        permissionButton = null
+        homeActionButton = null
         stateDetail = null
         pairDetails = null
         displayedPairKey = null
-        lastPermissionState = null
         lastStatusIcon = null
 
         when (page) {
@@ -215,10 +220,14 @@ class MainActivity : Activity() {
         val pair = if (floating) service?.connectedPair else null
         val side = service?.connectedSourceSide ?: TouchSide.LEFT
         val phase = service?.phase
-        val display = if (floating) service?.displayedThumbState else null
-        val stoppedWithRetry = display?.canRetry == true
+        val display = service?.displayedThumbState
+        val recovery = display?.recovery
+        val stoppedWithRetry = recovery == InputRecovery.RETRY_SAME_PAIR
         val status = when {
             !permission -> "접근성 권한 필요"
+            recovery == InputRecovery.ACCESSIBILITY_SETTINGS -> "접근성 상태 확인 필요"
+            recovery == InputRecovery.WAIT_FOR_ANDROID -> "이전 터치 처리 중"
+            recovery == InputRecovery.RECONNECT_PAIR -> "분할 앱 다시 연결 필요"
             !floating -> "플로팅 표시 대기"
             display?.label == "오류" || stoppedWithRetry -> "입력 중지"
             display?.label == "보정" -> "영점 조절 중"
@@ -249,8 +258,8 @@ class MainActivity : Activity() {
         }
         updateText(stateDetail, when {
             !permission -> "터치 실행 중지"
-            !floating -> service?.statusText ?: "터치 실행 중지"
-            else -> display?.description ?: "터치 실행 중지"
+            floating || recovery != null -> display?.description ?: "터치 실행 중지"
+            else -> service?.statusText ?: "터치 실행 중지"
         })
         updateStatusRow(permissionStatus, if (permission) "연결됨" else "설정 필요", if (permission) palette.success else palette.warning)
         updateStatusRow(floatingStatus, if (floating) "표시 중" else "대기", if (floating) palette.success else palette.secondary)
@@ -285,21 +294,20 @@ class MainActivity : Activity() {
             }
         }
         updateText(nextStepStatus, homeNextStep(permission, floating, pair != null, phase, display))
-        nextStepStatus?.visibility = if (permission) View.VISIBLE else View.GONE
-        updateText(floatingButton, floatingButtonLabel())
-        if (lastPermissionState != permission) {
-            lastPermissionState = permission
-            permissionButton?.visibility = if (permission) View.GONE else View.VISIBLE
-            floatingButton?.let { UiKit.styleAction(it, palette, primary = permission) }
-        }
+        nextStepStatus?.visibility =
+            if (permission && recovery != InputRecovery.ACCESSIBILITY_SETTINGS) View.VISIBLE else View.GONE
+        val action = primaryHomeAction(permission, floating, recovery)
+        updateText(homeActionButton, action.title)
+        homeActionButton?.isEnabled = action != HomeAction.WAIT
     }
 
-    private fun floatingButtonLabel(): String =
-        if (TouchMirrorService.current?.isFloatingVisible == true) {
-            "플로팅 숨기기"
-        } else {
-            "플로팅 표시"
-        }
+    private fun primaryHomeAction(permission: Boolean, floating: Boolean, recovery: InputRecovery?): HomeAction = when {
+        !permission -> HomeAction.PERMISSION
+        recovery == InputRecovery.ACCESSIBILITY_SETTINGS -> HomeAction.SETTINGS
+        recovery == InputRecovery.WAIT_FOR_ANDROID -> HomeAction.WAIT
+        floating -> HomeAction.HIDE
+        else -> HomeAction.SHOW
+    }
 
     private fun intro() {
         if (viewport.widthCategory == WidthCategory.COMPACT) {
@@ -317,9 +325,9 @@ class MainActivity : Activity() {
         addSteps(
             listOf(
                 "접근성 권한 설정" to "고지 확인 후 Android 설정에서 직접 허용",
-                "플로팅 표시" to "홈에서 화면 조절점(Thumb) 표시",
-                "두 앱 분할 및 연결" to "동기화할 두 앱을 열고 Thumb에서 방향을 승인",
-                "Thumb에서 실행" to "한 손가락의 짧은 탭 지원 · 최대 20초",
+                "플로팅 표시" to "홈에서 플로팅 버튼 표시",
+                "두 앱 분할 및 연결" to "동기화할 두 앱을 열고 플로팅 버튼에서 방향을 승인",
+                "플로팅 버튼에서 실행" to "한 손가락의 짧은 탭 지원 · 최대 20초",
             ),
             compact = true,
         )
@@ -421,27 +429,26 @@ class MainActivity : Activity() {
         UiKit.add(root, stateCard, topDp = 10)
         val readiness = UiKit.column(this).apply { background = UiKit.shape(palette.background, palette.line) }
         permissionStatus = statusRow(readiness, "접근성 권한", LineIcon.ACCESSIBILITY)
-        floatingStatus = statusRow(readiness, "플로팅 컨트롤", LineIcon.FLOATING)
+        floatingStatus = statusRow(readiness, "플로팅 버튼", LineIcon.FLOATING)
         pairStatus = statusRow(readiness, "분할 앱 연결", LineIcon.SPLIT)
         UiKit.add(root, readiness, topDp = 12)
 
-        permissionButton = addAction("접근성 권한 설정", top = 16) { requestAccessibilitySettings() }
-        floatingButton = addAction(floatingButtonLabel(), top = 8) {
-            val currentService = TouchMirrorService.current
-            when {
-                !settings.accessibilityDisclosureAccepted || currentService == null -> requestAccessibilitySettings()
-                currentService.isFloatingVisible -> {
-                    currentService.hideFloatingControl()
-                    refreshHomeStatus()
-                }
-                else -> {
-                    val shown = currentService.showFloatingControl()
-                    refreshHomeStatus()
-                    if (!shown) Toast.makeText(this, "Thumb를 표시할 수 없습니다. 접근성 설정을 확인하세요.", Toast.LENGTH_LONG).show()
-                }
+        homeActionButton = addAction("", top = 16) {
+            val service = TouchMirrorService.current
+            val action = primaryHomeAction(
+                settings.accessibilityDisclosureAccepted && service != null,
+                service?.isFloatingVisible == true,
+                service?.displayedThumbState?.recovery,
+            )
+            when (action) {
+                HomeAction.PERMISSION -> requestAccessibilitySettings()
+                HomeAction.SETTINGS -> openAccessibilitySettings()
+                HomeAction.WAIT -> Unit
+                HomeAction.HIDE -> service?.hideFloatingControl()
+                HomeAction.SHOW -> service?.showFloatingControl()
             }
+            refreshHomeStatus()
         }
-        addAction("표시 설정", false, top = 8) { openDisplaySettings() }
         nextStepStatus = UiKit.text(this, palette, "", 13f, secondary = true)
         UiKit.add(root, requireNotNull(nextStepStatus), topDp = 12)
 
@@ -459,7 +466,7 @@ class MainActivity : Activity() {
         }
         UiKit.add(root, links, topDp = if (viewport.useTwoPanes) 10 else 12)
         if (viewport.useTwoPanes) {
-            card("사용 준비", "실제 앱 두 개를 Android 분할 화면으로 열고 Thumb에서 앱과 방향을 승인하세요. 영점은 현재 연결과 방향에만 적용됩니다.")
+            card("사용 준비", "실제 앱 두 개를 Android 분할 화면으로 열고 플로팅 버튼에서 앱과 방향을 승인하세요. 자동 탭 위치가 어긋날 때 영점 조절을 사용하세요.")
         }
         card("안전한 사용", "한 손가락 짧은 탭만 지원합니다. 최대 20초 후 자동 중지, 볼륨 아래 긴급 중지. 연속 입력이 누락될 수 있으며 원래 터치가 취소될 수 있습니다. 결제·송금·삭제 등 민감한 작업에는 사용하지 마세요.", top = 16)
         root = pageRoot
@@ -489,7 +496,7 @@ class MainActivity : Activity() {
             disclosure.append("\n").append(body)
         }
         disclosureSection("사용 목적",
-            "DualTouch는 연결한 두 앱에 터치를 전달하고 플로팅 Thumb를 표시하기 위해 접근성 서비스를 사용합니다.")
+            "DualTouch는 연결한 두 앱에 터치를 전달하고 플로팅 버튼을 표시하기 위해 접근성 서비스를 사용합니다.")
         disclosureSection("일시적으로 확인하는 정보",
             "선택한 앱의 패키지명, 창 식별자·위치·포커스, 터치 좌표·시간, 비밀번호 칸과 편집 영역 등 화면 구조를 기기에서 일시 확인합니다. " +
                 "이 정보는 저장하거나 외부로 보내지 않습니다.")
@@ -701,18 +708,18 @@ class MainActivity : Activity() {
 
     private fun guide() {
         header("실제 분할 앱 연결", "Android에서 두 앱을 분할한 뒤 연결하세요.")
-        addBody("먼저 접근성 서비스 목적에 동의하고 Android 설정에서 활성화한 뒤 홈에서 Thumb를 표시하세요.", secondary = true)
+        addBody("먼저 접근성 서비스 목적에 동의하고 Android 설정에서 활성화한 뒤 홈에서 플로팅 버튼을 표시하세요.", secondary = true)
         section("연결 순서", 20)
         addSteps(listOf(
             "최근 앱에서 분할 화면 열기" to "최근 앱에서 첫 번째 앱 아이콘을 눌러 분할 화면 열기를 선택합니다.",
-            "두 번째 앱 선택" to "두 칸에는 동기화할 앱을 하나씩 엽니다. DualTouch는 플로팅 Thumb로 조작합니다. 삼성 기기의 Edge 패널도 이용할 수 있으며, 메뉴 이름은 기기마다 다릅니다.",
-            "앱 연결 및 방향 승인" to "Thumb의 '좌/우 선택 · 앱 연결'에서 앱 이름과 패키지를 확인하고 직접 터치할 방향을 승인합니다. 감지 실패 시 이유를 확인하고 다시 검색하세요.",
-            "영점 조절 후 실행" to "직접점은 두 점을 함께, 자동점은 자동점만 이동합니다. 가로·세로 기준선 위치(20~80%)를 조절하고 저장하세요. 보정은 현재 연결과 방향에만 적용됩니다. 실제 분할 방향을 바꾼 뒤에는 앱을 다시 연결해야 합니다."
+            "두 번째 앱 선택" to "두 칸에는 동기화할 앱을 하나씩 엽니다. DualTouch는 플로팅 버튼으로 조작합니다. 삼성 기기의 Edge 패널도 이용할 수 있으며, 메뉴 이름은 기기마다 다릅니다.",
+            "앱 연결 및 방향 승인" to "플로팅 버튼의 '좌/우 선택 · 앱 연결'에서 앱 이름과 패키지를 확인하고 직접 터치할 방향을 승인합니다. 감지 실패 시 이유를 확인하고 다시 검색하세요.",
+            "실행 및 필요할 때 영점 조절" to "연결한 뒤 바로 실행할 수 있습니다. 자동 탭 위치가 어긋나면 영점 조절에서 자동점을 미세 이동하고 저장하세요. 보정은 현재 연결과 방향에 적용됩니다. 실제 분할 방향을 바꾸면 다시 연결하세요."
         ))
         addLayoutExamples()
         addBody("좌우·상하 분할에서 실제 창을 확인합니다. 서로 크기가 다른 두 창도 Android 분할 조건에 맞으면 연결할 수 있습니다. 같은 앱 두 창은 앱과 OS가 허용할 때만 가능합니다.", secondary = true)
         card("긴급 중지",
-            "최대 20초 후 자동 중지됩니다. Thumb의 중지 또는 볼륨 아래 버튼으로 새 입력을 중단할 수 있습니다. 스크롤·길게 누르기·여러 손가락 입력은 지원하지 않습니다. 화면 구성이 바뀌면 다시 연결하세요.")
+            "최대 20초 후 자동 중지됩니다. 플로팅 버튼의 중지 또는 볼륨 아래 버튼으로 새 입력을 중단할 수 있습니다. 스크롤·길게 누르기·여러 손가락 입력은 지원하지 않습니다. 화면 구성이 바뀌면 다시 연결하세요.")
         addAction("홈에서 플로팅 표시", top = 20) { go(Page.HOME) }
     }
 
@@ -746,7 +753,7 @@ class MainActivity : Activity() {
     }
 
     private fun advanced() {
-        header("추가 입력 방식", "Thumb 외 Android 접근성 입력 경로를 비교하는 기술 실험입니다.")
+        header("추가 입력 방식", "플로팅 버튼 외 Android 접근성 입력 경로를 비교하는 기술 실험입니다.")
         card("개발 실험 · 미검증",
             "일반 사용자 화면에는 진입점이 없습니다. 전용 Test Left / Test Right 두 창에만 한정하며 실제 작동을 보장하지 않습니다.")
         section("입력 방식 선택", 18)
@@ -772,7 +779,7 @@ class MainActivity : Activity() {
         }
         group.background = UiKit.shape(palette.background, palette.line)
         UiKit.add(root, group, topDp = 14)
-        card("기본 Thumb와 구분",
+        card("기본 플로팅 버튼과 구분",
             "다음 방식은 실제 터치 이벤트를 가로챌 수 있습니다. 사용자가 명시적으로 선택한 경우에만 실행합니다.")
         addAction("실험 진행", top = 20) { go(Page.CONFIRM) }
     }
@@ -786,7 +793,7 @@ class MainActivity : Activity() {
         card("플로팅이 보이지 않을 때",
             "접근성 서비스가 활성인지 확인하고, 홈에서 '플로팅 표시'를 선택하세요.")
         card("두 창을 인식하지 못할 때",
-            "실제 앱 두 개를 분할로 열고 Thumb의 앱 연결 메뉴에서 두 창과 방향을 승인하세요. " +
+            "실제 앱 두 개를 분할로 열고 플로팅 버튼의 앱 연결 메뉴에서 두 창과 방향을 승인하세요. " +
                 "키보드·시스템·보안 UI나 창 변경이 감지되면 입력이 중단됩니다.")
         card("이전 터치 처리 종료를 확인할 수 없을 때",
             "새 입력을 실행하지 마세요. Android 접근성 설정에서 서비스를 끈 뒤 필요한 경우 다시 허용하고 두 창을 다시 승인하세요.")

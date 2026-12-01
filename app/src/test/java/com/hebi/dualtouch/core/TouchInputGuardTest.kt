@@ -27,14 +27,18 @@ class TouchInputGuardTest {
 
     @Test fun expiryDoesNotUnlockAnotherInputBeforeAndroidCompletes() {
         val flight = GestureFlight()
+        assertNull(flight.blockingIssue)
         val first = flight.begin()!!
+        assertEquals(SafetyIssue.INPUT_FINISHING, flight.blockingIssue)
         assertTrue(flight.expire(first))
         assertTrue(flight.expired)
+        assertEquals(SafetyIssue.INPUT_RECOVERY_REQUIRED, flight.blockingIssue)
         assertTrue(flight.pending)
         assertNull(flight.begin())
         assertFalse(flight.expire(first))
         assertTrue(flight.complete(first))
         assertFalse(flight.expired)
+        assertNull(flight.blockingIssue)
         assertNotNull(flight.begin())
     }
 

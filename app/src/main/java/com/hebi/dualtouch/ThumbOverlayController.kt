@@ -1,6 +1,8 @@
 package com.hebi.dualtouch
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -8,8 +10,10 @@ import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.TypedValue
 import android.widget.Toast
+import com.hebi.dualtouch.core.InputRecovery
 import com.hebi.dualtouch.core.ThumbUiState
 import java.util.Locale
 import android.view.Gravity
@@ -81,6 +85,7 @@ internal class ThumbOverlayController(
     private var menuStateLabel: TextView? = null
     private var menuRunButton: Button? = null
     private var menuRunStarts = false
+    private var menuPairActions = emptyList<Button>()
     private val displayTick = object : Runnable {
         override fun run() {
             if (thumb == null) return
@@ -147,7 +152,7 @@ internal class ThumbOverlayController(
         thumb?.view?.let { view ->
             if (view.text.toString() != state.label) view.text = state.label
             val action = if (calibrating) "영점 편집 중에는 메뉴가 잠깁니다." else "누르면 메뉴를 엽니다."
-            val description = "DualTouch Thumb. ${state.description}. $action"
+            val description = "DualTouch 플로팅 버튼. ${state.description}. $action"
             if (view.contentDescription?.toString() != description) view.contentDescription = description
         }
         menuStateLabel?.let { label ->
@@ -164,13 +169,23 @@ internal class ThumbOverlayController(
             }
         }
         menuRunButton?.let { button ->
+            val needsSettings = state.recovery == InputRecovery.ACCESSIBILITY_SETTINGS
+            val waiting = state.recovery == InputRecovery.WAIT_FOR_ANDROID
             val unchanged = menuRunStarts == !runningProvider()
-            val label = if (!unchanged) "상태 변경 · 메뉴 다시 열기" else if (menuRunStarts) "실행" else "중지"
-            if (button.text.toString() != label) button.text = label
-            if (button.isEnabled != unchanged) {
-                button.isEnabled = unchanged
-                UiKit.styleAction(button, palette, primary = unchanged, danger = unchanged && !menuRunStarts)
+            val enabled = needsSettings || (!waiting && unchanged)
+            val label = when {
+                needsSettings -> "시스템 접근성 설정"
+                waiting -> "이전 터치 종료 대기"
+                !unchanged -> "상태 변경 · 메뉴 다시 열기"
+                menuRunStarts -> "실행"
+                else -> "중지"
             }
+            if (button.text.toString() != label) button.text = label
+            if (button.isEnabled != enabled) {
+                button.isEnabled = enabled
+                UiKit.styleAction(button, palette, primary = enabled, danger = enabled && !menuRunStarts)
+            }
+            menuPairActions.forEach { it.isEnabled = !needsSettings && !waiting }
         }
     }
 
@@ -299,8 +314,12 @@ internal class ThumbOverlayController(
         menuRunButton = UiKit.action(context, palette, if (requestedStart) "실행" else "중지", primary = true).apply {
             UiKit.styleAction(this, palette, primary = true, danger = !requestedStart)
             setOnClickListener {
-                if (requestedStart != !runningProvider()) {
+                val recovery = stateProvider().recovery
+                if (recovery == InputRecovery.ACCESSIBILITY_SETTINGS) {
                     closeMenu()
+                    openInputRecoverySettings()
+                } else if (recovery == InputRecovery.WAIT_FOR_ANDROID || requestedStart != !runningProvider()) {
+                    updateThumbState()
                 } else if (requestedStart) {
                     requestRunAfterMenuRemoval()
                 } else {
@@ -313,10 +332,11 @@ internal class ThumbOverlayController(
                 }
             }
         }.also { UiKit.add(column, it, topDp = 4) }
-        addButton(column, "좌/우 선택 · 앱 연결") {
-            openPairSelection()
-        }
-        addButton(column, "영점 조절") { beginCalibration() }
+        menuPairActions = listOf(
+            addButton(column, "좌/우 선택 · 앱 연결") { openPairSelection() },
+            addButton(column, "영점 조절") { beginCalibration() },
+        )
+        updateThumbState()
 
         val position = IntArray(2)
         thumb?.view?.getLocationOnScreen(position)
@@ -324,7 +344,18 @@ internal class ThumbOverlayController(
         if (!showMenu(column, 242, preferredX, position[1])) {
             menuStateLabel = null
             menuRunButton = null
+            menuPairActions = emptyList()
             onMenuVisibilityChanged(false)
+        }
+    }
+
+    private fun openInputRecoverySettings() {
+        try {
+            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "시스템 설정에서 DualTouch 접근성 서비스를 확인해 주세요.", Toast.LENGTH_LONG).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(context, "시스템 설정에서 DualTouch 접근성 서비스를 확인해 주세요.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -393,7 +424,15 @@ internal class ThumbOverlayController(
                 confirmPair(TouchSide.RIGHT, approval)
             }
         }
-        if (safeWindowBounds().width() >= dp(300) && context.resources.configuration.fontScale <= 1.3f) {
+        if (issue == SafetyIssue.INPUT_RECOVERY_REQUIRED || issue == SafetyIssue.CAPTURE_UNAVAILABLE) {
+            addButton(column, "시스템 접근성 설정") {
+                closeMenu()
+                openInputRecoverySettings()
+            }
+            addButton(column, "닫기") { closeMenu() }
+        } else if (issue == SafetyIssue.INPUT_FINISHING) {
+            addButton(column, "닫기") { closeMenu() }
+        } else if (safeWindowBounds().width() >= dp(300) && context.resources.configuration.fontScale <= 1.3f) {
             val actions = UiKit.panePair(context, 8, 0.5f)
             addButton(actions.primary, "다시 검색") { openPairSelection() }
             addButton(actions.secondary, "닫기") { closeMenu() }
@@ -511,9 +550,11 @@ internal class ThumbOverlayController(
         val side = sideProvider()
         val saved = calibrationSavedProvider(pair, side)
         var feedback: TextView? = null
-        fun showFeedback(message: String) { feedback?.text = message }
-        fun offsetText(offset: CalibrationOffset): String = String.format(Locale.KOREA,
-            "보정값: 가로 %+.1f%% · 세로 %+.1f%%", offset.dx * 100f, offset.dy * 100f)
+        fun offsetText(): String = String.format(Locale.KOREA,
+            "보정값: 가로 %+.1f%% · 세로 %+.1f%%", draftOffset.dx * 100f, draftOffset.dy * 100f)
+        fun showFeedback(message: String? = null) {
+            feedback?.text = if (message == null) offsetText() else offsetText() + "\n" + message
+        }
         // Never notify an input-resume transition between two modal overlays.
         calibrating = true
         closeMenu(notifyVisibility = false)
@@ -579,30 +620,34 @@ internal class ThumbOverlayController(
                 }
                 moveCenter(marker, proposed.first)
                 white?.let { moveCenter(it, proposed.second) }
-                showFeedback(offsetText(draftOffset))
+                showFeedback()
             }, onTap = {})
         }
+        fun moveAutomatic(request: (Marker) -> TapPoint) {
+            if (!calibrating) return
+            val current = pairProvider().pair
+            if (current != pair || side != sideProvider()) {
+                endCalibration()
+                return
+            }
+            val direct = red?.let(::center) ?: return
+            val automatic = white ?: return
+            val requested = request(automatic)
+            val offset = ThumbReferenceMotion.moveAutomaticOnly(
+                current.source(side).bounds, current.target(side).bounds,
+                direct, requested, safeInsetPx(),
+            ) ?: run {
+                showFeedback("자동점이 안전 영역 또는 허용 보정 범위를 벗어났습니다.")
+                return
+            }
+            draftOffset = offset
+            moveCenter(automatic, requested)
+            showFeedback()
+        }
+
         white?.let { marker ->
             configureDrag(marker.view, marker.layout, onMove = { x, y ->
-                val current = pairProvider().pair
-                if (current != pair || side != sideProvider()) {
-                    endCalibration()
-                    return@configureDrag
-                }
-                val redPoint = red?.let { center(it) } ?: return@configureDrag
-                val requestedWhite = TapPoint(
-                    x + marker.view.width / 2f,
-                    y + marker.view.height / 2f)
-                val offset = ThumbReferenceMotion.moveAutomaticOnly(
-                    current.source(side).bounds,
-                    current.target(side).bounds,
-                    redPoint, requestedWhite, safeInsetPx()) ?: run {
-                    showFeedback("자동점이 안전 영역 또는 허용 보정 범위를 벗어났습니다.")
-                    return@configureDrag
-                }
-                draftOffset = offset
-                moveCenter(marker, requestedWhite)
-                showFeedback(offsetText(draftOffset))
+                moveAutomatic { TapPoint(x + it.view.width / 2f, y + it.view.height / 2f) }
             }, onTap = {})
         }
 
@@ -708,12 +753,8 @@ internal class ThumbOverlayController(
             setTextColor(palette.text)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         })
-        val calibrationStatus = UiKit.text(context, palette,
-            (if (saved) "저장된 영점 있음" else "미보정 · 기본값") + "\n" + offsetText(draftOffset), 13f, true).apply {
-            setPadding(dp(4), dp(8), dp(4), dp(8))
-        }
-        feedback = calibrationStatus
-        column.addView(calibrationStatus)
+        UiKit.add(column, UiKit.text(context, palette,
+            if (saved) "저장된 영점 있음" else "미보정 · 기본값", 13f, secondary = true))
         val guideNotice = TextView(context).apply {
             text = "기준선은 표시용입니다. 실제 분할 경계는 이동하지 않습니다."
             textSize = 12f
@@ -753,7 +794,7 @@ internal class ThumbOverlayController(
                 positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
                 axisButton.text = "가로/세로 기준선 변경 · " + axisLabel()
                 guideNotice.text = "기준선 방향 변경됨. 영점 저장 시 반영됩니다."
-                showFeedback(offsetText(draftOffset))
+                showFeedback()
             } else {
                 guideNotice.text = "보정 범위 또는 창 위치가 유효하지 않습니다."
             }
@@ -786,6 +827,29 @@ internal class ThumbOverlayController(
                 guideNotice.text = "중앙 기준선 50%로 이동했습니다."
             }
         }
+        UiKit.add(column, UiKit.text(context, palette, "자동점 미세 이동", 14f, true), topDp = 12)
+        val calibrationStatus = UiKit.text(context, palette, offsetText(), 13f).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        feedback = calibrationStatus
+        UiKit.add(column, calibrationStatus, topDp = 4)
+        val nudge = dp(2).toFloat()
+        fun addNudge(parent: LinearLayout, direction: String, dx: Float, dy: Float) {
+            addButton(parent, direction) {
+                moveAutomatic { marker ->
+                    val position = center(marker)
+                    TapPoint(position.x + dx, position.y + dy)
+                }
+            }.contentDescription = "자동점 미세 이동, $direction"
+        }
+        val horizontal = UiKit.panePair(context, 8, 0.5f)
+        addNudge(horizontal.primary, "왼쪽", -nudge, 0f)
+        addNudge(horizontal.secondary, "오른쪽", nudge, 0f)
+        UiKit.add(column, horizontal.row)
+        val vertical = UiKit.panePair(context, 8, 0.5f)
+        addNudge(vertical.primary, "위", 0f, -nudge)
+        addNudge(vertical.secondary, "아래", 0f, nudge)
+        UiKit.add(column, vertical.row)
         addButton(column, "영점 저장", primary = true) {
             val current = pairProvider().pair
             val redPoint = red?.let(::center)
@@ -1006,6 +1070,7 @@ internal class ThumbOverlayController(
         val target = menu ?: return
         menuStateLabel = null
         menuRunButton = null
+        menuPairActions = emptyList()
         menu = null
         safeRemove(target)
         if (notifyVisibility) onMenuVisibilityChanged(false)
@@ -1090,10 +1155,12 @@ internal class ThumbOverlayController(
         }
     }
 
-    private fun addButton(parent: LinearLayout, label: String, primary: Boolean = false, action: () -> Unit) {
-        UiKit.add(parent, UiKit.action(context, palette, label, primary = primary).apply {
+    private fun addButton(parent: LinearLayout, label: String, primary: Boolean = false, action: () -> Unit): Button {
+        val button = UiKit.action(context, palette, label, primary = primary).apply {
             setOnClickListener { action() }
-        }, topDp = 4)
+        }
+        UiKit.add(parent, button, topDp = 4)
+        return button
     }
 
     private fun safeWindowBounds(): Rect {

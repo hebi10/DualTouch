@@ -74,7 +74,7 @@ class SettingsActivity : Activity() {
         redrawPreview()
         val previewScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            contentDescription = "Thumb와 기준점 미리보기. 크기가 크면 가로로 움직여 확인합니다."
+            contentDescription = "플로팅 버튼과 기준점 미리보기. 크기가 크면 가로로 움직여 확인합니다."
             isFillViewport = true
             addView(previewRow)
         }

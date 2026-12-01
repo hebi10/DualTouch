@@ -27,12 +27,30 @@ class ThumbUiStateTest {
     @Test fun countdownExpiryOffersManualRestartInsteadOfGenericReadyState() {
         val expired = state(now = 21000L)
         assertTrue(expired.description.contains("20초 실행 시간이 끝났습니다"))
-        assertTrue(expired.description.contains("Thumb에서 실행"))
+        assertTrue(expired.description.contains("플로팅 버튼에서 실행"))
         assertTrue(expired.canRetry)
-        assertTrue(homeNextStep(true, true, true, InteractionPhase.READY, expired).contains("Thumb에서 실행"))
+        assertTrue(homeNextStep(true, true, true, InteractionPhase.READY, expired).contains("플로팅 버튼에서 실행"))
         val processingAtDeadline = state(processing = true, now = 21000L)
         assertTrue(processingAtDeadline.description.contains("종료 대기"))
         assertFalse(processingAtDeadline.canRetry)
+    }
+
+    @Test fun recoveryFromMissingAndroidCallbackOverridesWaitingAndHiddenControl() {
+        val recovery = state(connected = false, running = false, processing = true,
+            issue = SafetyIssue.INPUT_RECOVERY_REQUIRED)
+        assertEquals(InputRecovery.ACCESSIBILITY_SETTINGS, recovery.recovery)
+        assertTrue(homeNextStep(true, false, false, InteractionPhase.OFF, recovery).contains("껐다 켜고"))
+        assertFalse(recovery.canRetry)
+
+        val waiting = state(connected = false, running = false, processing = true)
+        assertEquals(InputRecovery.WAIT_FOR_ANDROID, waiting.recovery)
+        assertTrue(homeNextStep(true, false, false, InteractionPhase.OFF, waiting).contains("기다려"))
+
+        val changed = state(connected = false, running = false, issue = SafetyIssue.PAIR_CHANGED)
+        assertEquals(InputRecovery.RECONNECT_PAIR, changed.recovery)
+        assertTrue(homeNextStep(true, false, false, InteractionPhase.OFF, changed).contains("다시 연결"))
+        assertEquals(InputRecovery.RETRY_SAME_PAIR,
+            state(running = false, issue = SafetyIssue.KEYBOARD).recovery)
     }
 
     @Test fun expiredSessionStaysStoppedAfterTheDeadlineIsCleared() {
@@ -72,10 +90,10 @@ class ThumbUiStateTest {
         for (retry in listOf(keyboard, incomplete, limit, timeout)) {
             assertEquals("대기", retry.label)
             assertTrue(retry.canRetry)
-            assertTrue(retry.description.contains("Thumb에서 실행"))
+            assertTrue(retry.description.contains("플로팅 버튼에서 실행"))
             assertFalse(retry.description.contains("다시 연결"))
             assertTrue(homeNextStep(true, true, true, InteractionPhase.PAUSED, retry)
-                .contains("Thumb에서 실행"))
+                .contains("플로팅 버튼에서 실행"))
         }
         assertTrue(keyboard.description.contains("키보드를 닫고"))
         assertTrue(incomplete.description.contains("앱 화면 일부"))
@@ -125,11 +143,11 @@ class ThumbUiStateTest {
     @Test fun homeGuidancePrioritizesPermissionAndRealConnection() {
         assertEquals("접근성 권한을 설정해 주세요.",
             homeNextStep(false, true, true, InteractionPhase.ACTIVE, state()))
-        assertEquals("플로팅 표시를 눌러 Thumb를 열어 주세요.",
+        assertEquals("플로팅 표시를 눌러 플로팅 버튼을 열어 주세요.",
             homeNextStep(true, false, false, InteractionPhase.OFF, null))
-        assertEquals("두 앱을 분할한 뒤 Thumb에서 연결하세요.",
+        assertEquals("두 앱을 분할한 뒤 플로팅 버튼에서 연결하세요.",
             homeNextStep(true, true, false, InteractionPhase.WAITING, state(connected = false, running = false)))
-        assertEquals("Thumb에서 실행 또는 영점 조절을 선택하세요.",
+        assertEquals("플로팅 버튼에서 실행하세요. 자동 탭 위치를 조정하려면 영점 조절을 선택하세요.",
             homeNextStep(true, true, true, InteractionPhase.READY, state(running = false)))
     }
 }

@@ -148,7 +148,7 @@ class TouchMirrorService : AccessibilityService() {
         tapStart = null
         if (!setCapture(false)) return
         if (!environmentAllowsInput()) {
-            stop("잠금·화면 꺼짐·동의 철회·터치 탐색 상태로 입력 중지")
+            recordEnvironmentStop()
             return
         }
         // Keep only the previous approval. A manual start still checks the current windows.
@@ -159,9 +159,12 @@ class TouchMirrorService : AccessibilityService() {
         if (mode != MirrorMode.THUMB || !armed) return SafetyIssue.UNAPPROVED_PAIR
         if (captureFaulted) return SafetyIssue.CAPTURE_UNAVAILABLE
         if (enabled) {
-            if (gestureFlight.pending) return if (gestureFlight.expired) SafetyIssue.INPUT_RECOVERY_REQUIRED else SafetyIssue.INPUT_FINISHING
-            if (!environmentAllowsInput()) return SafetyIssue.CAPTURE_UNAVAILABLE
-            val issue = activePairIssue(inspectWindows().assessment)
+            gestureFlight.blockingIssue?.let { return it }
+            val token = dispatchGeneration.current()
+            if (!checkCaptureConditions(token)) return SafetyIssue.CAPTURE_UNAVAILABLE
+            val assessment = inspectWindows().assessment
+            if (!checkCaptureConditions(token)) return SafetyIssue.CAPTURE_UNAVAILABLE
+            val issue = activePairIssue(assessment)
             if (issue != null) {
                 holdThumbInput(issue)
                 return issue
@@ -186,7 +189,7 @@ class TouchMirrorService : AccessibilityService() {
             inputDeadline = 0L
             if (!setCapture(false)) return SafetyIssue.CAPTURE_UNAVAILABLE
             tapStart = null
-            statusText = "입력 중지 · Thumb는 계속 표시"
+            statusText = "입력 중지 · 플로팅 버튼은 계속 표시"
         }
         return SafetyIssue.NONE
     }
@@ -195,13 +198,17 @@ class TouchMirrorService : AccessibilityService() {
         // A stale menu action must never toggle or extend a running session.
         if (enabled == thumbRunning) return SafetyIssue.NONE
         val issue = setThumbRunning(enabled)
-        if (issue != SafetyIssue.INPUT_FINISHING) {
+        if (gestureFlight.blockingIssue != issue && issue != SafetyIssue.CAPTURE_UNAVAILABLE) {
             lastThumbIssue = issue.takeUnless { it == SafetyIssue.NONE }
         }
         return issue
     }
 
     private fun candidateAppPair(): SafetyAssessment {
+        gestureFlight.blockingIssue?.let { return SafetyAssessment(null, it) }
+        if (captureFaulted || !environmentAllowsInput()) {
+            return SafetyAssessment(null, SafetyIssue.CAPTURE_UNAVAILABLE)
+        }
         val environment = readWindowEnvironment()
             ?: return SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
         val assessment = AppPairPolicy.select(
@@ -213,7 +220,7 @@ class TouchMirrorService : AccessibilityService() {
     private fun connectVisibleApps(side: TouchSide, displayedPair: AppPairApproval): SafetyIssue {
         if (!armed || mode != MirrorMode.THUMB) return SafetyIssue.UNAPPROVED_PAIR
         if (captureFaulted || !environmentAllowsInput()) return SafetyIssue.CAPTURE_UNAVAILABLE
-        if (gestureFlight.pending) return if (gestureFlight.expired) SafetyIssue.INPUT_RECOVERY_REQUIRED else SafetyIssue.INPUT_FINISHING
+        gestureFlight.blockingIssue?.let { return it }
         val environment = readWindowEnvironment()
             ?: return SafetyIssue.INPUT_INSPECTION_INCOMPLETE
         val assessment = WindowSafetyPolicy.enforceReadDeadline(
@@ -245,19 +252,15 @@ class TouchMirrorService : AccessibilityService() {
         sourceSide = side
         calibrationPrefs.edit().putString("source_side", side.name).apply()
         val arrangement = if (pair.orientation == SplitOrientation.HORIZONTAL) "좌·우" else "상·하"
-        statusText = "$arrangement 연결 완료: ${pair.left.packageName} / ${pair.right.packageName}. Thumb에서 실행하세요."
+        statusText = "$arrangement 연결 완료: ${pair.left.packageName} / ${pair.right.packageName}. 플로팅 버튼에서 실행하세요."
         return SafetyIssue.NONE
     }
 
     private fun prepareCalibration(): SafetyIssue {
         if (!armed || mode != MirrorMode.THUMB) return SafetyIssue.UNAPPROVED_PAIR
         if (captureFaulted || !environmentAllowsInput()) return SafetyIssue.CAPTURE_UNAVAILABLE
-        val stopped = setThumbRunning(false)
-        if (stopped != SafetyIssue.NONE) return stopped
-        if (!setCapture(false)) return SafetyIssue.CAPTURE_UNAVAILABLE
-        if (gestureFlight.pending) return if (gestureFlight.expired)
-            SafetyIssue.INPUT_RECOVERY_REQUIRED else SafetyIssue.INPUT_FINISHING
-        return SafetyIssue.NONE
+        gestureFlight.blockingIssue?.let { return it }
+        return setThumbRunning(false)
     }
 
     private fun setMenuVisible(visible: Boolean) {
@@ -303,7 +306,12 @@ class TouchMirrorService : AccessibilityService() {
         processing = dispatching || gestureFlight.pending,
         paused = menuPaused || !capturing,
         calibrating = overlay?.isCalibrating == true,
-        issue = lastThumbIssue,
+        issue = when {
+            captureFaulted -> SafetyIssue.CAPTURE_UNAVAILABLE
+            gestureFlight.expired -> SafetyIssue.INPUT_RECOVERY_REQUIRED
+            lastThumbIssue == SafetyIssue.TOUCH_EXPLORATION_ENABLED && touchExplorationEnabled() == false -> null
+            else -> lastThumbIssue
+        },
         deadline = inputDeadline,
         now = SystemClock.uptimeMillis(),
         runExpired = thumbRunExpired,
@@ -328,10 +336,15 @@ class TouchMirrorService : AccessibilityService() {
             return false
         }
         if (isFloatingVisible) return true
+        if (gestureFlight.pending) return false
+        if (!environmentAllowsInput()) {
+            recordEnvironmentStop()
+            return false
+        }
+        if (lastThumbIssue == SafetyIssue.TOUCH_EXPLORATION_ENABLED) lastThumbIssue = null
         if (armed) stop("이전 기술 실험 종료")
         dispatchGeneration.invalidate()
         mode = MirrorMode.THUMB
-        lastThumbIssue = null
         sourceSide = runCatching {
             TouchSide.valueOf(
                 calibrationPrefs.getString("source_side", TouchSide.LEFT.name)
@@ -351,12 +364,12 @@ class TouchMirrorService : AccessibilityService() {
         handler.removeCallbacks(readyTimeout)
         val shown = ensureThumbOverlay()
         if (!shown) {
-            stop("플로팅 Thumb 생성 실패")
+            stop("플로팅 버튼을 열 수 없습니다. 접근성 설정을 확인해 주세요.")
             return false
         }
-        statusText = "플로팅 표시됨 · Thumb를 눌러 실행·중지 / 좌·우 / 영점 조절"
+        statusText = "플로팅 표시됨 · 플로팅 버튼을 눌러 실행·중지 / 좌·우 / 영점 조절"
         refreshCapture()
-        return true
+        return isFloatingVisible
     }
 
     private fun ensureThumbOverlay(): Boolean {
@@ -455,14 +468,16 @@ class TouchMirrorService : AccessibilityService() {
         thumbRunning = false
         thumbRunExpired = false
         menuPaused = false
-        overlay?.hide()
+        val previousOverlay = overlay
         overlay = null
         tapStart = null
         handler.removeCallbacks(contentRefresh)
         handler.removeCallbacks(readyTimeout)
         handler.removeCallbacks(activeTimeout)
         inputDeadline = 0L
+        lastThumbIssue = null
         if (setCapture(false)) statusText = "OFF: $message"
+        previousOverlay?.hide()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -482,12 +497,11 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun checkActiveWindows() {
         if (!armed) return
-        if (!environmentAllowsInput()) {
-            stop("잠금·화면 꺼짐·동의 철회·터치 탐색 상태로 입력 중지")
-            return
-        }
         if (dispatching) {
-            activePairIssue(inspectWindows().assessment)?.let(::stopForInspection)
+            val token = dispatchGeneration.current()
+            if (!checkCaptureConditions(token)) return
+            val assessment = inspectWindows().assessment
+            if (checkCaptureConditions(token)) activePairIssue(assessment)?.let(::stopForInspection)
         } else {
             refreshCapture()
         }
@@ -504,6 +518,17 @@ class TouchMirrorService : AccessibilityService() {
             holdThumbInput(issue)
         } else {
             stop(WindowSafetyPolicy.message(issue))
+            if (!captureFaulted && mode == MirrorMode.THUMB) lastThumbIssue = issue
+        }
+    }
+
+    private fun recordEnvironmentStop() {
+        if (touchExplorationEnabled() == true) {
+            val issue = SafetyIssue.TOUCH_EXPLORATION_ENABLED
+            stop(WindowSafetyPolicy.message(issue))
+            if (!captureFaulted) lastThumbIssue = issue
+        } else {
+            stop("잠금·화면 꺼짐·동의 철회 상태로 입력 중지")
         }
     }
 
@@ -524,7 +549,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         if (!setCapture(false)) return
         overlay?.cancelCalibration()
-        statusText = "Thumb 대기: " + WindowSafetyPolicy.message(issue)
+        statusText = "플로팅 버튼 대기: " + WindowSafetyPolicy.message(issue)
     }
 
     override fun onInterrupt() {
@@ -533,7 +558,7 @@ class TouchMirrorService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (armed) stop("회전·폴드·창 환경 변경으로 터치 중지")
+        if (armed) stopForInspection(SafetyIssue.PAIR_CHANGED)
     }
 
     override fun onUnbind(intent: Intent): Boolean {
@@ -626,9 +651,11 @@ class TouchMirrorService : AccessibilityService() {
     private fun handleTap(down: TapPoint, touch: TapPoint) {
         // Inspect after releasing Android's touch capture. This same-thread
         // snapshot is used only for the first gesture, never for its callback.
+        val token = dispatchGeneration.current()
         if (!setCapture(false)) return
         handler.removeCallbacks(contentRefresh)
         val inspection = inspectWindows()
+        if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
         val issue = activePairIssue(inspection.assessment)
         if (issue != null) {
             stopForInspection(issue)
@@ -650,12 +677,12 @@ class TouchMirrorService : AccessibilityService() {
                 return
             }
         }
-        if (!inspection.canReach(original)) {
+        val reachable = inspection.canReach(original)
+        if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
+        if (!reachable) {
             stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
             return
         }
-        val token = dispatchGeneration.current()
-        if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
 
         if (original.window == target) {
             replayGesture(original, null, token)
@@ -677,12 +704,13 @@ class TouchMirrorService : AccessibilityService() {
         val checkedReplica = requireNotNull(replica)
         if (mode == MirrorMode.NODE_CLICK) {
             val first = checkedTarget(original, token)?.getRoot(0)
-            val directClicked = first != null && canDispatch(token) &&
-                clickNodeAt(first, touch.x.toInt(), touch.y.toInt())
+            val directClicked = first != null && clickNodeAt(first, touch.x.toInt(), touch.y.toInt(), token)
             val targetWindow = if (directClicked) checkedTarget(checkedReplica, token) else null
             val second = targetWindow?.getRoot(0)
             val (x, y) = checkedReplica.point
-            if (second == null || !canDispatch(token) || !clickNodeAt(second, x.toInt(), y.toInt())) {
+            val replicaClicked = second != null && clickNodeAt(second, x.toInt(), y.toInt(), token)
+            if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
+            if (!replicaClicked) {
                 stop("양쪽 노드 클릭을 완료할 수 없어 중지했습니다.")
             } else {
                 refreshCapture()
@@ -752,9 +780,11 @@ class TouchMirrorService : AccessibilityService() {
         }) return
         val inspection = inspectWindows()
         val issue = activePairIssue(inspection.assessment)
+        val reachable = issue == null && inspection.canReach(replica)
+        if (!allowDispatch(token) { stop("원래 탭 이후 입력 상태가 바뀌어 자동 탭을 생략했습니다.") }) return
         when {
             issue != null -> stopForInspection(issue)
-            !inspection.canReach(replica) -> stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
+            !reachable -> stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
             else -> dispatchPoints(listOf(replica.point), token) { completeDispatch(it, token) }
         }
     }
@@ -785,14 +815,20 @@ class TouchMirrorService : AccessibilityService() {
             return
         }
         fun finish(success: Boolean) {
+            val recovering = gestureFlight.expired
             if (!gestureFlight.complete(flightId)) return
             clearGestureWatchdog()
-            if (dispatchGeneration.valid(token)) result(success)
+            if (dispatchGeneration.valid(token)) {
+                result(success)
+            } else if (recovering && !armed &&
+                statusText == "OFF: " + WindowSafetyPolicy.message(SafetyIssue.INPUT_RECOVERY_REQUIRED)) {
+                statusText = "OFF: 이전 터치 처리가 끝났습니다. 앱을 다시 연결해 주세요."
+            }
             // A stopped session never schedules its remaining tap or restarts capture here.
         }
         val watchdog = Runnable {
-            if (gestureFlight.expire(flightId)) {
-                stop("Android 터치 완료 응답이 없습니다. 접근성 서비스를 껐다 켠 뒤 다시 실행해 주세요.")
+            if (gestureFlight.expire(flightId) && dispatchGeneration.valid(token)) {
+                stop(WindowSafetyPolicy.message(SafetyIssue.INPUT_RECOVERY_REQUIRED))
             }
         }
         gestureWatchdog = watchdog
@@ -827,10 +863,9 @@ class TouchMirrorService : AccessibilityService() {
         }
     }
 
-    private fun clickNodeAt(node: AccessibilityNodeInfo, x: Int, y: Int): Boolean {
-        return findClickableNode(node, x, y, 0)?.performAction(
-            AccessibilityNodeInfo.ACTION_CLICK
-        ) ?: false
+    private fun clickNodeAt(node: AccessibilityNodeInfo, x: Int, y: Int, token: Long): Boolean {
+        val clickable = findClickableNode(node, x, y, 0) ?: return false
+        return canDispatch(token) && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     private fun findClickableNode(
@@ -857,23 +892,18 @@ class TouchMirrorService : AccessibilityService() {
             setCapture(false)
             return
         }
-        if ((thumbRunning || (mode != MirrorMode.THUMB && activeStarted)) && SystemClock.uptimeMillis() >= inputDeadline) {
-            expireInputSession()
-            return
-        }
-        if (!environmentAllowsInput()) {
-            stop("잠금·화면 꺼짐·동의 철회·터치 탐색 상태로 입력 중지")
-            return
-        }
+        val token = dispatchGeneration.current()
+        if (!checkCaptureConditions(token)) return
         val assessment = if (mode == MirrorMode.THUMB && !thumbRunning) {
             inspectCalibrationLayout()
         } else {
             inspectWindows().assessment
         }
+        if (!checkCaptureConditions(token)) return
         val pair = assessment.pair
         if (mode == MirrorMode.THUMB) {
             if (!ensureThumbOverlay()) {
-                stop("플로팅 Thumb 생성 실패")
+                stop("플로팅 버튼을 열 수 없습니다. 접근성 설정을 확인해 주세요.")
                 return
             }
             if (!assessment.allowed || pair == null) {
@@ -883,7 +913,7 @@ class TouchMirrorService : AccessibilityService() {
 
             if (activeStarted && activeWindowPair != pair) {
                 if (thumbRunning) {
-                    stop(WindowSafetyPolicy.message(SafetyIssue.PAIR_CHANGED))
+                    stopForInspection(SafetyIssue.PAIR_CHANGED)
                     return
                 }
                 overlay?.cancelCalibration()
@@ -906,7 +936,7 @@ class TouchMirrorService : AccessibilityService() {
                     "실행 중: $direction · 20초 제한"
                 }
                 thumbRunExpired -> thumbUiState().description
-                else -> "Thumb 대기 · 메뉴에서 실행·중지 / 앱 연결 / 영점"
+                else -> "플로팅 버튼 대기 · 메뉴에서 실행·중지 / 앱 연결 / 영점"
             }
             return
         }
@@ -1142,7 +1172,10 @@ class TouchMirrorService : AccessibilityService() {
         AppearanceSettings(this).accessibilityDisclosureAccepted &&
             getSystemService(PowerManager::class.java)?.isInteractive == true &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false &&
-            getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == false
+            touchExplorationEnabled() == false
+
+    private fun touchExplorationEnabled(): Boolean? =
+        getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled
 
     private fun inspectWindows(): WindowInspection {
         if (mode == MirrorMode.THUMB && approvedAppPair == null) {
@@ -1173,12 +1206,29 @@ class TouchMirrorService : AccessibilityService() {
         return WindowSafetyPolicy.enforceReadDeadline(assessment, environment.expired)
     }
 
+    private fun checkCaptureConditions(token: Long): Boolean {
+        if (!dispatchGeneration.valid(token) || !armed || captureFaulted) return false
+        if (!environmentAllowsInput()) {
+            recordEnvironmentStop()
+            return false
+        }
+        if ((thumbRunning || (mode != MirrorMode.THUMB && activeStarted)) && SystemClock.uptimeMillis() >= inputDeadline) {
+            expireInputSession()
+            return false
+        }
+        return true
+    }
+
     private fun setCapture(enabled: Boolean): Boolean {
         if (captureFaulted) return false
+        if (enabled && (gestureFlight.pending || !checkCaptureConditions(dispatchGeneration.current()))) return false
         if (capturing == enabled) return true
-        if (enabled && (gestureFlight.pending || !armed)) return false
         return try {
             val info = checkNotNull(serviceInfo)
+            if (enabled && SystemClock.uptimeMillis() >= inputDeadline) {
+                expireInputSession()
+                return false
+            }
             info.setMotionEventSources(if (enabled) InputDevice.SOURCE_TOUCHSCREEN else 0)
             serviceInfo = info
             capturing = enabled
@@ -1194,10 +1244,10 @@ class TouchMirrorService : AccessibilityService() {
     private fun failCapture() {
         captureFaulted = true
         capturing = false
+        // If the framework still owns touch capture, request a service shutdown before removing the UI.
+        try { disableSelf() } catch (_: RuntimeException) { /* User can disable it in Settings. */ }
         stop("접근성 입력 상태를 변경할 수 없습니다.")
         statusText = "OFF: 접근성 입력 오류. 시스템 설정에서 서비스를 다시 활성화해 주세요."
-        // If the framework still owns touch capture, disabling the service releases it.
-        try { disableSelf() } catch (_: RuntimeException) { /* User can disable it in Settings. */ }
     }
 
     override fun onDestroy() {

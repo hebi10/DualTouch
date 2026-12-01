@@ -72,6 +72,7 @@ enum class SafetyIssue {
     INPUT_FINISHING,
     INPUT_RECOVERY_REQUIRED,
     CAPTURE_UNAVAILABLE,
+    TOUCH_EXPLORATION_ENABLED,
     INPUT_INSPECTION_TIMEOUT,
 }
 
@@ -230,6 +231,7 @@ object WindowSafetyPolicy {
         SafetyIssue.TAP_OBSTRUCTED -> "터치 위치가 다른 창에 가려졌거나 앱의 입력 영역을 벗어났습니다."
         SafetyIssue.INPUT_FINISHING -> "Android가 이전 터치를 처리 중입니다. 잠시 뒤 다시 실행해 주세요."
         SafetyIssue.INPUT_RECOVERY_REQUIRED -> "이전 터치의 종료를 확인하지 못했습니다. 시스템 접근성 서비스를 껐다 켜고 다시 연결해 주세요."
+        SafetyIssue.TOUCH_EXPLORATION_ENABLED -> "화면 읽기 서비스의 터치 탐색이 켜져 있습니다. 필요하면 시스템 접근성 설정에서 터치 탐색 상태를 확인해 주세요."
         SafetyIssue.CAPTURE_UNAVAILABLE -> "접근성 입력을 준비할 수 없습니다. 서비스 권한·화면 잠금·다른 접근성 기능을 확인해 주세요."
         SafetyIssue.INPUT_INSPECTION_TIMEOUT -> "화면 구조 검사 시간이 초과되었습니다. 화면이 안정되면 다시 검색해 주세요."
     }

@@ -35,6 +35,12 @@ internal class GestureFlight {
     var expired = false
         private set
     val pending: Boolean get() = currentId != null
+    val blockingIssue: SafetyIssue?
+        get() = when {
+            expired -> SafetyIssue.INPUT_RECOVERY_REQUIRED
+            pending -> SafetyIssue.INPUT_FINISHING
+            else -> null
+        }
 
     fun begin(): Long? {
         if (pending) return null

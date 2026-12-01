@@ -219,7 +219,7 @@ def verify_accessibility_settings():
     assert not any(
         node.get("text") == action for node in nodes().iter("node")
     ), "Dismissal did not return to the app without permission"
-    tap("플로팅 표시")
+    tap("접근성 권한 설정")
     tap(action)
     for _ in range(10):
         activities = shell("dumpsys", "activity", "activities")
@@ -262,7 +262,7 @@ try:
     capture("phone-01-intro-light")
     scroll_to_visible_text("사용 순서")
     capture("phone-01b-intro-steps-light")
-    scroll_to_visible_text("Thumb에서 실행")
+    scroll_to_visible_text("플로팅 버튼에서 실행")
     capture("phone-01c-intro-final-step-light")
     scroll_to_visible_text("나중에")
     assert "내용을 이해하고 계속" in visible_texts(nodes()), "Intro actions not both visible"
@@ -271,8 +271,11 @@ try:
     home = nodes()
     home_text = [node.get("text", "") for node in home.iter("node")]
     assert "접근성 권한" in home_text and "설정 필요" in home_text, "Permission progress is missing"
-    assert "플로팅 컨트롤" in home_text and "대기" in home_text, "Floating progress is missing"
+    assert "플로팅 버튼" in home_text and "대기" in home_text, "Floating progress is missing"
     assert "분할 앱 연결" in home_text and "연결 필요" in home_text, "Pair progress is missing"
+    assert home_text.count("접근성 권한 설정") == 1 and "플로팅 표시" not in home_text, (
+        "Permission setup must be the single primary action during first use"
+    )
     capture("phone-02-home-light")
     tap("표시 설정")
     capture("phone-03-settings-light")
@@ -285,7 +288,7 @@ try:
         time.sleep(0.5)
     capture("phone-03c-settings-bottom-light")
     launch()
-    tap("플로팅 표시")
+    tap("접근성 권한 설정")
     disclosure = " ".join(node.get("text", "") for node in nodes().iter("node"))
     assert "사용 목적" in disclosure and "일시적으로 확인하는 정보" in disclosure, "Grouped consent disclosure missing"
     capture("phone-04-disclosure-light")

@@ -6,9 +6,13 @@ import android.app.Instrumentation
 import android.app.UiAutomation
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.Display
+import android.view.Surface
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
@@ -26,6 +30,10 @@ class OverlayCaptureRunner : Instrumentation() {
         private const val SETTINGS = "com.android.settings"
         private const val PROBE_ACTIVITY = "com.hebi.dualtouch.probe.ProbeActivity"
         private const val WMSHELL = "dumpsys activity service SystemUIService WMShell"
+        private const val VERTICAL_TOUCH = "vertical-touch"
+        private const val UPPER_TO_LOWER = "위쪽 직접 → 아래쪽 자동 연결"
+        private const val CENTER = "중앙"
+        private const val DUPLICATE_OBSERVATION_MS = 1500L
     }
 
     private lateinit var automation: UiAutomation
@@ -35,6 +43,7 @@ class OverlayCaptureRunner : Instrumentation() {
     private var stage = "setup"
     private val captures = JSONArray()
     private val observations = JSONArray()
+    private val usesVerticalSplit get() = scenario == "vertical-idle" || scenario == VERTICAL_TOUCH
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -52,7 +61,16 @@ class OverlayCaptureRunner : Instrumentation() {
         try {
             check(Regex("[a-f0-9]{40}").matches(source)) { "Missing exact source SHA" }
             check(targetContext.packageName == LEFT)
-            check(scenario in setOf("countdown", "calibration", "home-return", "vertical-idle")) { "Unknown scenario" }
+            check(scenario in setOf("countdown", "calibration", "home-return", "vertical-idle", VERTICAL_TOUCH)) {
+                "Unknown scenario"
+            }
+            if (scenario == VERTICAL_TOUCH) {
+                val display = targetContext.getSystemService(DisplayManager::class.java)
+                    ?.getDisplay(Display.DEFAULT_DISPLAY)
+                check(Build.VERSION.SDK_INT == 36 && display?.rotation == Surface.ROTATION_0) {
+                    "API 36 with an unrotated primary display is required"
+                }
+            }
             automation = checkNotNull(getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES))
             val info = checkNotNull(automation.serviceInfo)
             val observerOriginallyRequestedKeys =
@@ -75,7 +93,7 @@ class OverlayCaptureRunner : Instrumentation() {
                         .put("fixture_foreground", activeApplicationPackage()?.takeIf { it in setOf(APP, SETTINGS, LEFT, RIGHT) } ?: "other_or_unknown")
                         .put("service_enabled_in_settings", serviceEnabledInSettings())
                         .put("controller_thumb_state", visibleNodes().firstOrNull {
-                            it.pkg == APP && it.description.startsWith("DualTouch Thumb.")
+                            it.pkg == APP && it.description.startsWith("DualTouch 플로팅 버튼.")
                         }?.description ?: JSONObject.NULL)
                         .put("fixture_visible_labels", JSONArray(visibleNodes()
                             .filter { it.pkg in setOf(APP, SETTINGS, LEFT, RIGHT) }
@@ -88,6 +106,7 @@ class OverlayCaptureRunner : Instrumentation() {
                 // Cleanup only, never evidence of emergency-stop success.
                 runCatching { shell("am force-stop $APP") }
             }
+            if (scenario == VERTICAL_TOUCH) File(output, "touch-request.json").delete()
             writeCaptureReport("report.json", error == null, error)
             finish(if (error == null) Activity.RESULT_OK else Activity.RESULT_CANCELED,
                 Bundle().apply { putString("stream", "\nOverlay capture: ${error ?: "completed"}\n") })
@@ -98,7 +117,7 @@ class OverlayCaptureRunner : Instrumentation() {
         val report = JSONObject()
             .put("source_commit", source)
             .put("scenario", scenario)
-            .put("android_api", android.os.Build.VERSION.SDK_INT)
+            .put("android_api", Build.VERSION.SDK_INT)
             .put("environment", "disposable Android emulator; real probe app windows")
             .put("physical_foldable_verified", false)
             .put("touch_mirroring_verified", false)
@@ -106,10 +125,14 @@ class OverlayCaptureRunner : Instrumentation() {
             .put("observations", observations)
             .put("completed", completed)
             .put("error", error ?: JSONObject.NULL)
+        writeJson(filename, report)
+    }
+
+    private fun writeJson(filename: String, value: JSONObject) {
         val atomic = android.util.AtomicFile(File(output, filename))
         val stream = atomic.startWrite()
         try {
-            stream.write(report.toString(2).toByteArray(Charsets.UTF_8))
+            stream.write(value.toString(2).toByteArray(Charsets.UTF_8))
             atomic.finishWrite(stream)
         } catch (failure: Exception) {
             atomic.failWrite(stream)
@@ -136,10 +159,10 @@ class OverlayCaptureRunner : Instrumentation() {
     private data class VisibleNode(val pkg: String, val text: String, val description: String, val bounds: Rect)
 
     private fun VisibleNode.isReadyThumb() = pkg == APP && text == "대기" &&
-        description.startsWith("DualTouch Thumb. 연결됨 · 실행 대기")
+        description.startsWith("DualTouch 플로팅 버튼. 연결됨 · 실행 대기")
 
-    private fun VisibleNode.isBlockedThumb() = pkg == APP && description.startsWith("DualTouch Thumb.") &&
-        (text == "오류" || (text == "대기" && description.startsWith("DualTouch Thumb. 입력 일시 중지")))
+    private fun VisibleNode.isBlockedThumb() = pkg == APP && description.startsWith("DualTouch 플로팅 버튼.") &&
+        (text == "오류" || (text == "대기" && description.startsWith("DualTouch 플로팅 버튼. 입력 일시 중지")))
 
     private fun visibleNodes(): List<VisibleNode> {
         val result = mutableListOf<VisibleNode>()
@@ -181,7 +204,7 @@ class OverlayCaptureRunner : Instrumentation() {
 
     // Use only an actual scrollable widget in the expected package, before enabling
     // touch mirroring. This avoids blind swipes or injected app preference changes.
-    private fun scrollForward(pkg: String): Boolean {
+    private fun scrollForward(pkg: String, allowOverlay: Boolean = false): Boolean {
         fun scroll(node: AccessibilityNodeInfo, depth: Int): Boolean {
             if (depth > 40) return false
             if (node.packageName?.toString() == pkg && node.isVisibleToUser &&
@@ -195,7 +218,8 @@ class OverlayCaptureRunner : Instrumentation() {
             return false
         }
         for (window in automation.windows) {
-            if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION &&
+                !(allowOverlay && window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY)) continue
             val root = window.root ?: continue
             try {
                 if (root.packageName?.toString() == pkg && scroll(root, 0)) return true
@@ -204,14 +228,19 @@ class OverlayCaptureRunner : Instrumentation() {
         return false
     }
 
-    private fun awaitWithScroll(pkg: String, description: String, predicate: (VisibleNode) -> Boolean): VisibleNode {
+    private fun awaitWithScroll(
+        pkg: String,
+        description: String,
+        allowOverlay: Boolean = false,
+        predicate: (VisibleNode) -> Boolean,
+    ): VisibleNode {
         repeat(8) { attempt ->
             val found = runCatching {
                 awaitNode(description, 1800) { it.pkg == pkg && predicate(it) }
             }.getOrNull()
             if (found != null) return found
             if (attempt < 7) {
-                val moved = scrollForward(pkg)
+                val moved = scrollForward(pkg, allowOverlay)
                 observations.put(JSONObject().put("scroll_stage", stage)
                     .put("attempt", attempt + 1).put("scroll_action_accepted", moved))
                 SystemClock.sleep(500)
@@ -220,8 +249,8 @@ class OverlayCaptureRunner : Instrumentation() {
         error("Control not visible after bounded scroll: $description")
     }
 
-    private fun tapWithScroll(pkg: String, value: String) =
-        tap(awaitWithScroll(pkg, value) { it.text == value })
+    private fun tapWithScroll(pkg: String, value: String, allowOverlay: Boolean = false) =
+        tap(awaitWithScroll(pkg, value, allowOverlay) { it.text == value })
 
     // On the pre-permission controller pages a scroll may move the button after
     // a bounds snapshot. Resolve the exact enabled native button in the focused
@@ -263,7 +292,7 @@ class OverlayCaptureRunner : Instrumentation() {
     }
 
     private fun thumb(label: String) = awaitNode("Thumb $label") {
-        it.pkg == APP && it.text == label && it.description.startsWith("DualTouch Thumb.")
+        it.pkg == APP && it.text == label && it.description.startsWith("DualTouch 플로팅 버튼.")
     }
 
     private fun startApp(pkg: String, activity: String, extraFlags: String = "") {
@@ -338,7 +367,7 @@ class OverlayCaptureRunner : Instrumentation() {
             }
         }
         waitFor("actual Android split with both probe apps", 8000) { splitVisible() }
-        if (scenario == "vertical-idle") {
+        if (usesVerticalSplit) {
             requireVerticalSplit()
             observations.put(JSONObject().put("split_orientation", "vertical")
                 .put("actual_vertical_bounds_verified", true))
@@ -573,7 +602,7 @@ class OverlayCaptureRunner : Instrumentation() {
         requireSplit()
         if (scenario == "vertical-idle") requireVerticalSplit()
         val nodes = visibleNodes().filter { it.pkg == APP }
-        val thumb = nodes.firstOrNull { it.description.startsWith("DualTouch Thumb.") }
+        val thumb = nodes.firstOrNull { it.description.startsWith("DualTouch 플로팅 버튼.") }
         fun text(value: String) = nodes.any { it.text == value }
         val valid = when (name) {
             "DES-06-thumb-ready" -> thumb?.isReadyThumb() == true
@@ -655,9 +684,9 @@ class OverlayCaptureRunner : Instrumentation() {
     }
 
     private fun awaitPairApprovalAfterSearch(): VisibleNode {
-        val directions = if (scenario == "vertical-idle") {
-            setOf("위쪽 직접 → 아래쪽 자동 연결")
-        } else setOf("왼쪽 직접 → 오른쪽 자동 연결", "위쪽 직접 → 아래쪽 자동 연결")
+        val directions = if (usesVerticalSplit) {
+            setOf(UPPER_TO_LOWER)
+        } else setOf("왼쪽 직접 → 오른쪽 자동 연결", UPPER_TO_LOWER)
         repeat(3) { attempt ->
             requireSplit()
             val result = awaitNode("pair selection outcome", 12000) {
@@ -707,10 +736,10 @@ class OverlayCaptureRunner : Instrumentation() {
         check(pairNodes.any { it.text.contains(LEFT) } && pairNodes.any { it.text.contains(RIGHT) }) {
             "The approval panel must identify both actual probe packages"
         }
-        if (scenario == "vertical-idle") {
+        if (usesVerticalSplit) {
             requireVerticalSplit()
             val labels = pairNodes.map { it.text }
-            check("위쪽 직접 → 아래쪽 자동 연결" in labels &&
+            check(UPPER_TO_LOWER in labels &&
                 "아래쪽 직접 → 위쪽 자동 연결" in labels &&
                 "왼쪽 직접 → 오른쪽 자동 연결" !in labels &&
                 "오른쪽 직접 → 왼쪽 자동 연결" !in labels) {
@@ -730,11 +759,14 @@ class OverlayCaptureRunner : Instrumentation() {
             recordOverlayInventory("after_explicit_approval_blocked")
             observations.put(JSONObject().put("approval_outcome", "blocked")
                 .put("controller_thumb_state", visibleNodes().firstOrNull {
-                    it.pkg == APP && it.description.startsWith("DualTouch Thumb.")
+                    it.pkg == APP && it.description.startsWith("DualTouch 플로팅 버튼.")
                 }?.description ?: JSONObject.NULL))
             error("Explicit approval did not reach ready state: " + result.description.ifBlank { result.text })
         }
         observations.put(JSONObject().put("approval_outcome", "ready"))
+        if (scenario == VERTICAL_TOUCH) {
+            observations.put(JSONObject().put("approved_direction", "upper_to_lower"))
+        }
         requireSplit()
         if (captureDesigns) screenshot("DES-06-thumb-ready", "approved pair; input not running")
         tap(thumb("대기"))
@@ -756,7 +788,7 @@ class OverlayCaptureRunner : Instrumentation() {
         val automatic = nodes.singleOrNull { it.text == "자동" && it.description.startsWith("자동 터치 보정점") }
             ?: return false
         if (nodes.none { it.text == "영점 설정 펼치기" } ||
-            nodes.none { it.text == "보정" && it.description.startsWith("DualTouch Thumb.") } ||
+            nodes.none { it.text == "보정" && it.description.startsWith("DualTouch 플로팅 버튼.") } ||
             nodes.any { it.text == "영점 저장" || it.text == "실행" || it.text.startsWith("중앙 기준선 위치:") }) return false
         val panels = mutableListOf<Rect>()
         for (window in automation.windows) {
@@ -822,10 +854,10 @@ class OverlayCaptureRunner : Instrumentation() {
                 it.pkg == APP && it.text == "중앙 기준선 위치: 50%"
             }
             observations.put(JSONObject().put("vertical_calibration_panel_reexpanded", true))
+            verifyHorizontalCalibrationNudge()
         }
         stage = "calibration / cancel"
-        if (scenario == "vertical-idle") tapWithScroll(APP, "취소")
-        else tapText(APP, "취소")
+        tapWithScroll(APP, "취소", allowOverlay = true)
         // Let the real post-cancel inspection run without competing full-tree
         // observer polling during its 500 ms safety budget. No product deadline,
         // pair approval, or fail-closed condition is changed.
@@ -849,17 +881,123 @@ class OverlayCaptureRunner : Instrumentation() {
         }
     }
 
-    private fun captureCountdown() {
-        stage = "countdown"
+    private fun verifyHorizontalCalibrationNudge() {
+        stage = "vertical calibration / automatic marker nudge"
+        val left = awaitWithScroll(APP, "accessible automatic marker left nudge", allowOverlay = true) {
+            it.text == "왼쪽" && it.description == "자동점 미세 이동, 왼쪽"
+        }
+        fun List<VisibleNode>.marker(kind: String): Rect? = firstOrNull {
+            it.pkg == APP && it.description.startsWith("$kind 터치 보정점")
+        }?.bounds
+        val before = visibleNodes()
+        val direct = checkNotNull(before.marker("직접"))
+        val automatic = checkNotNull(before.marker("자동"))
+        tap(left)
+        waitFor("only the automatic marker moves left", 5000) {
+            val updated = visibleNodes()
+            val actual = updated.marker("자동")
+            updated.marker("직접") == direct && actual != null &&
+                actual.centerX() < automatic.centerX() && actual.centerY() == automatic.centerY()
+        }
+        requireVerticalSplit()
+        observations.put(JSONObject().put("horizontal_calibration_nudge_verified", true))
+    }
+
+    private fun startCountdown() {
         requireSplit()
         tapText(APP, "실행")
         val running = awaitNode("actual active countdown or safety block", 7000) {
-            it.isBlockedThumb() || (it.pkg == APP && it.description.startsWith("DualTouch Thumb.") &&
+            it.isBlockedThumb() || (it.pkg == APP && it.description.startsWith("DualTouch 플로팅 버튼.") &&
                 Regex("(?:[1-9]|1[0-9]|20)초").matches(it.text) && it.description.contains("실행 중"))
         }
         check(!running.isBlockedThumb()) { "Countdown blocked: " + running.description }
         requireSplit()
+    }
+
+    private fun captureCountdown() {
+        stage = "countdown"
+        startCountdown()
         screenshot("DES-09-thumb-running", "active real countdown; no mirrored taps issued")
+    }
+
+    private fun probeCenterCount(nodes: List<VisibleNode>, pkg: String): Int {
+        val label = if (pkg == LEFT) "LEFT" else "RIGHT"
+        val initialText = "$label · 탭 0회\n5개 테스트 위치의 카운터를 확인하세요."
+        val countedText = Regex("""총 (\d+) 회 · 마지막 중앙\n좌상 0, 우상 0, 중앙 (\d+), 좌하 0, 우하 0""")
+        val status = nodes.singleOrNull { it.pkg == pkg && (it.text == initialText || it.text.startsWith("총 ")) }
+            ?: error("Expected one visible status for $pkg")
+        if (status.text == initialText) return 0
+        val counts = countedText.matchEntire(status.text)
+            ?: error("Unexpected probe location for $pkg")
+        val total = counts.groupValues[1].toInt()
+        check(total == counts.groupValues[2].toInt()) { "Non-center count changed for $pkg" }
+        return total
+    }
+
+    private fun verifyVerticalTouch() {
+        stage = "vertical touch fixture"
+        requireVerticalSplit()
+        val windows = probeWindows()
+        val (upper, lower) = windows.entries.sortedBy { it.value.top }
+        val before = visibleNodes()
+        check(probeCenterCount(before, upper.key) == 0 && probeCenterCount(before, lower.key) == 0) {
+            "Both visible probes must start at zero"
+        }
+        val sourceButton = before.single { it.pkg == upper.key && it.text == CENTER }.bounds
+        val targetButton = before.single { it.pkg == lower.key && it.text == CENTER }.bounds
+        val x = sourceButton.centerX()
+        val y = sourceButton.centerY()
+        check(upper.value.contains(x, y)) { "Source button is outside the approved upper window" }
+        val projectedX = lower.value.left + (x - upper.value.left) * lower.value.width() / upper.value.width()
+        val projectedY = lower.value.top + (y - upper.value.top) * lower.value.height() / upper.value.height()
+        check(targetButton.contains(projectedX, projectedY)) { "Projected point does not hit the lower probe center" }
+
+        stage = "vertical touch input"
+        startCountdown()
+        check(probeWindows() == windows) { "Approved split moved after arming" }
+        val ready = visibleNodes()
+        check(probeCenterCount(ready, upper.key) == 0 && probeCenterCount(ready, lower.key) == 0) {
+            "Probe counts changed before the test touch"
+        }
+        check(ready.single { it.pkg == upper.key && it.text == CENTER }.bounds == sourceButton &&
+            ready.single { it.pkg == lower.key && it.text == CENTER }.bounds == targetButton) {
+            "Probe buttons moved after arming"
+        }
+        writeJson("touch-request.json", JSONObject()
+            .put("source_commit", source).put("scenario", scenario)
+            .put("x", x).put("y", y))
+        sendStatus(1, Bundle().apply { putString("dualtouch_touch_ready", "$source:$scenario") })
+
+        fun readCounts(): Pair<Int, Int> {
+            check(probeWindows() == windows) { "Approved split moved during verification" }
+            val nodes = visibleNodes()
+            return probeCenterCount(nodes, upper.key) to probeCenterCount(nodes, lower.key)
+        }
+
+        val expected = 1 to 1
+        waitFor("one center click in each approved probe", 7000) {
+            val (upperCount, lowerCount) = readCounts()
+            check(upperCount <= 1 && lowerCount <= 1) { "A probe received duplicate clicks" }
+            upperCount to lowerCount == expected
+        }
+        val observationEnd = SystemClock.uptimeMillis() + DUPLICATE_OBSERVATION_MS
+        do {
+            SystemClock.sleep(250)
+            check(readCounts() == expected) { "Probe counts did not remain at one" }
+        } while (SystemClock.uptimeMillis() < observationEnd)
+
+        stage = "vertical touch session expiry"
+        awaitNode("20-second session expiry", 23000) {
+            it.pkg == APP && it.text == "대기" &&
+                it.description.startsWith("DualTouch 플로팅 버튼. 20초 실행 시간이 끝났습니다.")
+        }
+        check(readCounts() == expected) { "Probe counts changed before session expiry" }
+        observations.put(JSONObject().put("vertical_touch_verified", true)
+            .put("upper_package", upper.key).put("lower_package", lower.key)
+            .put("upper_center_before", 0).put("lower_center_before", 0)
+            .put("upper_center_after", expected.first).put("lower_center_after", expected.second)
+            .put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
+            .put("session_expired", true))
     }
 
     private fun capturesContains(filename: String): Boolean =
@@ -899,7 +1037,7 @@ class OverlayCaptureRunner : Instrumentation() {
             texts.none { it == LEFT || it == RIGHT || it.endsWith("직접 → 오른쪽 자동") ||
                 it.endsWith("직접 → 왼쪽 자동") || it.endsWith("직접 → 위쪽 자동") ||
                 it.endsWith("직접 → 아래쪽 자동") } &&
-            nodes.none { it.description.startsWith("DualTouch Thumb.") &&
+            nodes.none { it.description.startsWith("DualTouch 플로팅 버튼.") &&
                 it.description.contains("실행 중") }
     }
 
@@ -961,7 +1099,7 @@ class OverlayCaptureRunner : Instrumentation() {
         // have actually stopped. No automatic reactivation of a failed run.
         recordOverlayInventory("before_emergency_stop_$name")
         val currentThumb = awaitNode("actual controller before emergency stop", 2000) {
-            it.pkg == APP && it.description.startsWith("DualTouch Thumb.")
+            it.pkg == APP && it.description.startsWith("DualTouch 플로팅 버튼.")
         }
         observations.put(JSONObject().put("stop_requested_scenario", name)
             .put("thumb_before_hardware_key", currentThumb.description))
@@ -993,7 +1131,7 @@ class OverlayCaptureRunner : Instrumentation() {
             observations.put(JSONObject().put("scenario", name)
                 .put("emergency_stop_overlay_removed", false)
                 .put("thumb_state", visibleNodes().firstOrNull {
-                    it.pkg == APP && it.description.startsWith("DualTouch Thumb.")
+                    it.pkg == APP && it.description.startsWith("DualTouch 플로팅 버튼.")
                 }?.description ?: JSONObject.NULL))
             throw failure
         }
@@ -1010,7 +1148,11 @@ class OverlayCaptureRunner : Instrumentation() {
         configureService()
         stage = "real split"
         openSplit()
-        connectAndOpenReadyMenu(captureDesigns = true)
+        connectAndOpenReadyMenu(captureDesigns = scenario != VERTICAL_TOUCH)
+        if (scenario == VERTICAL_TOUCH) {
+            verifyVerticalTouch()
+            return
+        }
         if (scenario == "home-return") {
             captureHomeReturn()
             return

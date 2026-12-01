@@ -138,7 +138,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [countdown, calibration, home-return, vertical-idle]
+        scenario: [countdown, calibration, home-return, vertical-idle, vertical-touch]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -162,12 +162,12 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Install the emulator gRPC client
-        if: (matrix.scenario == 'countdown' || matrix.scenario == 'calibration')
+        if: (matrix.scenario == 'countdown' || matrix.scenario == 'calibration' || matrix.scenario == 'vertical-touch')
         run: |
           GOBIN="$RUNNER_TEMP/grpc-tools" go install github.com/fullstorydev/grpcurl/cmd/grpcurl@v1.9.4
           echo "$RUNNER_TEMP/grpc-tools" >> "$GITHUB_PATH"
       - name: Restrict emulator gRPC access to loopback
-        if: (matrix.scenario == 'countdown' || matrix.scenario == 'calibration')
+        if: (matrix.scenario == 'countdown' || matrix.scenario == 'calibration' || matrix.scenario == 'vertical-touch')
         run: |
           sudo iptables --wait 5 --insert INPUT ! --in-interface lo --protocol tcp --dport 8556 --jump DROP
           sudo ip6tables --wait 5 --insert INPUT ! --in-interface lo --protocol tcp --dport 8556 --jump DROP
@@ -177,7 +177,7 @@ jobs:
           OVERLAY_SCENARIO: ${{ matrix.scenario }}
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         with:
-          api-level: 35
+          api-level: ${{ matrix.scenario == 'vertical-touch' && 36 || 35 }}
           target: google_apis
           arch: x86_64
           profile: pixel_6
@@ -185,7 +185,7 @@ jobs:
           enable-hw-keyboard: ${{ (matrix.scenario == 'countdown' || matrix.scenario == 'calibration') }}
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-            ${{ (matrix.scenario == 'countdown' || matrix.scenario == 'calibration') && '-grpc 8556' || '' }}
+            ${{ (matrix.scenario == 'countdown' || matrix.scenario == 'calibration' || matrix.scenario == 'vertical-touch') && '-grpc 8556' || '' }}
           script: python3 scripts/capture_overlay_screens.py
       - name: Preserve captured states and diagnostic report
         if: always()
