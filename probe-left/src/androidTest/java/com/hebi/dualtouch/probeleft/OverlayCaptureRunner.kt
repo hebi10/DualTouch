@@ -264,31 +264,52 @@ class OverlayCaptureRunner : Instrumentation() {
             for (window in automation.windows) {
                 if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
                     !(window.isActive || window.isFocused)) continue
-                val root = window.root ?: continue
-                try {
-                    if (root.packageName?.toString() != APP) continue
-                    val matches = root.findAccessibilityNodeInfosByText(label)
-                    try {
-                        val button = matches.filter {
-                            it.packageName?.toString() == APP &&
-                                it.text?.toString() == label &&
-                                it.isVisibleToUser && it.isEnabled && it.isClickable &&
-                                it.className?.toString() == "android.widget.Button" &&
-                                it.actionList.any { action -> action.id == AccessibilityNodeInfo.ACTION_CLICK }
-                        }.singleOrNull()
-                        if (button != null && button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                            observations.put(JSONObject().put("controller_button_action_accepted", label))
-                            return@waitFor true
-                        }
-                    } finally {
-                        matches.forEach { it.recycle() }
-                    }
-                } finally {
-                    root.recycle()
+                if (clickVisibleButton(window, label)) {
+                    observations.put(JSONObject().put("controller_button_action_accepted", label))
+                    return@waitFor true
                 }
             }
             false
         }
+    }
+
+    private fun clickVisibleButton(window: AccessibilityWindowInfo, label: String): Boolean {
+        val root = window.root ?: return false
+        try {
+            if (root.packageName?.toString() != APP) return false
+            val matches = root.findAccessibilityNodeInfosByText(label)
+            try {
+                val button = matches.filter {
+                    it.packageName?.toString() == APP && it.text?.toString() == label &&
+                        it.isVisibleToUser && it.isEnabled && it.isClickable &&
+                        it.className?.toString() == "android.widget.Button" &&
+                        it.actionList.any { action -> action.id == AccessibilityNodeInfo.ACTION_CLICK }
+                }.singleOrNull()
+                return button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            } finally {
+                matches.forEach { it.recycle() }
+            }
+        } finally {
+            root.recycle()
+        }
+    }
+
+    private data class ProbeWindowIdentity(val pkg: String, val id: Int, val display: Int, val bounds: Rect)
+
+    private fun exactProbeWindows(): Set<ProbeWindowIdentity> {
+        val applications = automation.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        check(applications.size == 2) { "Expected exactly two existing application windows" }
+        val identities = applications.map { window ->
+            val root = checkNotNull(window.root) { "Existing split window has no visible root" }
+            val pkg = try { root.packageName?.toString() } finally { root.recycle() }
+            val bounds = Rect()
+            window.getBoundsInScreen(bounds)
+            check(!bounds.isEmpty && window.id >= 0 && window.displayId == Display.DEFAULT_DISPLAY)
+            ProbeWindowIdentity(checkNotNull(pkg), window.id, window.displayId, bounds)
+        }
+        check(identities.map { it.pkg }.toSet() == setOf(LEFT, RIGHT) &&
+            identities.map { it.id }.toSet().size == 2) { "Approved probe identities differ" }
+        return identities.toSet()
     }
 
     private fun thumb(label: String) = awaitNode("Thumb $label") {
@@ -813,6 +834,7 @@ class OverlayCaptureRunner : Instrumentation() {
 
     private fun captureCalibration() {
         stage = "calibration"
+        val approvedSplit = if (scenario == "vertical-idle") exactProbeWindows() else null
         recordOverlayInventory("before_calibration")
         tapText(APP, "영점 조절")
         val calibrationResult = awaitNode("calibration entry outcome", 15000) {
@@ -857,7 +879,13 @@ class OverlayCaptureRunner : Instrumentation() {
             verifyHorizontalCalibrationNudge()
         }
         stage = "calibration / cancel"
-        tapWithScroll(APP, "취소", allowOverlay = true)
+        awaitWithScroll(APP, "취소", allowOverlay = true) { it.text == "취소" }
+        // A sliver of a clipped button can be marked visible. Invoke the
+        // enabled native button in the calibration window using accessibility.
+        check(automation.windows.any {
+            it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && clickVisibleButton(it, "취소")
+        }) { "Calibration overlay did not accept its Cancel button action" }
+        observations.put(JSONObject().put("calibration_cancel_action_accepted", true))
         // Let the real post-cancel inspection run without competing full-tree
         // observer polling during its 500 ms safety budget. No product deadline,
         // pair approval, or fail-closed condition is changed.
@@ -877,7 +905,13 @@ class OverlayCaptureRunner : Instrumentation() {
         }
         if (scenario == "vertical-idle") {
             requireVerticalSplit()
-            observations.put(JSONObject().put("vertical_calibration_verified", true))
+            check(exactProbeWindows() == approvedSplit) { "Calibration cancel changed the approved split" }
+            val probes = visibleNodes()
+            check(probeCenterCount(probes, LEFT) == 0 && probeCenterCount(probes, RIGHT) == 0) {
+                "Calibration cancel delivered an unintended probe click"
+            }
+            observations.put(JSONObject().put("vertical_calibration_verified", true)
+                .put("calibration_pair_unchanged", true))
         }
     }
 
