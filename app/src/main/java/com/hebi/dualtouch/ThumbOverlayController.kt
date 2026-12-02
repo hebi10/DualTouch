@@ -89,6 +89,7 @@ internal class ThumbOverlayController(
     private var menuRunButton: Button? = null
     private var menuRunStarts = false
     private var menuPairActions = emptyList<Button>()
+    private var menuConnectHighlighted = false
     private val displayTick = object : Runnable {
         override fun run() {
             if (thumb == null) return
@@ -182,12 +183,13 @@ internal class ThumbOverlayController(
             val needsSettings = state.recovery == InputRecovery.ACCESSIBILITY_SETTINGS
             val waiting = state.recovery == InputRecovery.WAIT_FOR_ANDROID
             val unchanged = menuRunStarts == !runningProvider()
-            val enabled = needsSettings || (!waiting && unchanged)
+            val requiresPair = menuRunStarts && !connectedProvider()
+            val enabled = needsSettings || (!waiting && unchanged && !requiresPair)
             val label = when {
                 needsSettings -> "시스템 접근성 설정"
                 waiting -> "이전 터치 종료 대기"
                 !unchanged -> "상태 변경 · 메뉴 다시 열기"
-                menuRunStarts && !connectedProvider() -> "앱 연결"
+                requiresPair -> "연결 후 실행"
                 menuRunStarts -> "실행"
                 else -> "중지"
             }
@@ -196,7 +198,13 @@ internal class ThumbOverlayController(
                 button.isEnabled = enabled
                 UiKit.styleAction(button, palette, primary = enabled, danger = enabled && !menuRunStarts)
             }
-            menuPairActions.forEach { it.isEnabled = !needsSettings && !waiting }
+            val canSelectPair = !needsSettings && !waiting
+            menuPairActions.forEach { it.isEnabled = canSelectPair }
+            val highlightConnect = canSelectPair && requiresPair
+            if (menuConnectHighlighted != highlightConnect) {
+                menuPairActions.firstOrNull()?.let { UiKit.styleAction(it, palette, primary = highlightConnect) }
+                menuConnectHighlighted = highlightConnect
+            }
         }
     }
 
@@ -358,10 +366,10 @@ internal class ThumbOverlayController(
                 if (recovery == InputRecovery.ACCESSIBILITY_SETTINGS) {
                     closeMenu()
                     openInputRecoverySettings()
-                } else if (recovery == InputRecovery.WAIT_FOR_ANDROID || requestedStart != !runningProvider()) {
+                } else if (recovery == InputRecovery.WAIT_FOR_ANDROID || requestedStart != !runningProvider() ||
+                    (requestedStart && !connectedProvider())
+                ) {
                     updateThumbState()
-                } else if (requestedStart && !connectedProvider()) {
-                    openPairSelection()
                 } else if (requestedStart) {
                     requestRunAfterMenuRemoval()
                 } else {
@@ -387,6 +395,7 @@ internal class ThumbOverlayController(
             menuStateLabel = null
             menuRunButton = null
             menuPairActions = emptyList()
+            menuConnectHighlighted = false
             onMenuVisibilityChanged(false)
         }
     }
@@ -450,20 +459,19 @@ internal class ThumbOverlayController(
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         column.addView(title)
-        val issue = if (snapshot.allowed) previousIssue?.takeUnless {
-            it == SafetyIssue.NO_FOCUSED_TARGET || it == SafetyIssue.EXTRA_APPLICATION_WINDOWS
+        val issue = if (snapshot.allowed) previousIssue?.takeIf {
+            it == SafetyIssue.INPUT_RECOVERY_REQUIRED || it == SafetyIssue.CAPTURE_UNAVAILABLE ||
+                it == SafetyIssue.INPUT_FINISHING
         } else snapshot.issue
         if (issue != null) {
-            val extraWindows = snapshot.extraAppWindows?.takeIf {
-                issue == snapshot.issue && issue == SafetyIssue.EXTRA_APPLICATION_WINDOWS
-            }
+            val extraWindows = snapshot.extraAppWindows
             column.addView(TextView(context).apply {
                 text = if (extraWindows == null) {
                     WindowSafetyPolicy.message(issue)
                 } else {
                     "Android가 앱 창 ${extraWindows.reportedWindowCount}개를 보고했습니다.\n" +
                         "확인된 앱 ${extraWindows.knownAppCount}개 · 앱을 확인할 수 없는 창 ${extraWindows.unidentifiedWindowCount}개\n\n" +
-                        "같은 앱도 여러 창을 열 수 있습니다. 상점 화면이나 팝업이 열려 있으면 닫고 ‘다시 검색’을 눌러 주세요."
+                        "같은 앱도 여러 창을 열 수 있습니다. 화면을 덮는 팝업이 보이면 닫고 ‘다시 검색’을 눌러 주세요."
                 }
                 textSize = 13f
                 setTextColor(palette.secondary)
@@ -1161,6 +1169,7 @@ internal class ThumbOverlayController(
         menuStateLabel = null
         menuRunButton = null
         menuPairActions = emptyList()
+        menuConnectHighlighted = false
         menu = null
         safeRemove(target)
         if (notifyVisibility) onMenuVisibilityChanged(false)
