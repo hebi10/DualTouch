@@ -58,6 +58,7 @@ import com.hebi.dualtouch.core.WindowPair
 import com.hebi.dualtouch.core.WindowTap
 import com.hebi.dualtouch.core.canRetrySamePair
 import com.hebi.dualtouch.core.inspectInputTree
+import com.hebi.dualtouch.core.isInconclusiveInspection
 import com.hebi.dualtouch.core.requiresPackageIdentity
 
 enum class MirrorMode {
@@ -128,12 +129,12 @@ class TouchMirrorService : AccessibilityService() {
     private val touchSlop: Int get() = ViewConfiguration.get(this).scaledTouchSlop
 
     private fun saveCalibration(pair: WindowPair, side: TouchSide, offset: CalibrationOffset): Boolean {
-        if (side != sourceSide || pair != inspectCalibrationLayout().pair) return false
+        if (side != sourceSide || pair != inspectApprovedLayout().pair) return false
         return calibration.save(pair, side, offset)
     }
 
     private fun resetCalibration(pair: WindowPair, side: TouchSide): Boolean {
-        if (side != sourceSide || pair != inspectCalibrationLayout().pair) return false
+        if (side != sourceSide || pair != inspectApprovedLayout().pair) return false
         return calibration.reset(pair, side)
     }
 
@@ -279,7 +280,7 @@ class TouchMirrorService : AccessibilityService() {
         if (!armed || !menuPaused || thumbRunning) return false
         val token = dispatchGeneration.current()
         if (!checkCaptureConditions(token)) return false
-        val layout = inspectCalibrationLayout()
+        val layout = inspectApprovedLayout()
         if (!checkCaptureConditions(token)) return false
         // Android may briefly omit a window while our panel is being removed.
         // Keep capture off and accept only a fresh match of the existing approval.
@@ -406,7 +407,7 @@ class TouchMirrorService : AccessibilityService() {
         if (overlay != null) return true
         overlay = ThumbOverlayController(
             context = this,
-            pairProvider = ::inspectCalibrationLayout,
+            pairProvider = { inspectApprovedLayout() },
             sideProvider = { sourceSide },
             runningProvider = { thumbRunning },
             stateProvider = ::thumbUiState,
@@ -533,10 +534,17 @@ class TouchMirrorService : AccessibilityService() {
         if (dispatching) {
             val token = dispatchGeneration.current()
             if (!checkCaptureConditions(token)) return
-            val assessment = inspectWindows().assessment
+            // During a Thumb gesture, capture is off. Only verify layout here;
+            // each unsent gesture and capture restoration perform their own full read.
+            val layoutOnly = mode == MirrorMode.THUMB
+            val assessment = if (layoutOnly) inspectApprovedLayout(InspectionUse.EVENT_LAYOUT) else inspectWindows().assessment
             if (checkCaptureConditions(token)) activePairIssue(assessment)?.let { issue ->
-                logDispatchBlock("event", issue.name)
-                stopForInspection(issue)
+                if (layoutOnly && issue.isInconclusiveInspection()) {
+                    logDispatchBlock("event", "DEFERRED_" + issue.name)
+                } else {
+                    logDispatchBlock("event", issue.name)
+                    stopForInspection(issue)
+                }
             }
         } else {
             refreshCapture()
@@ -1029,7 +1037,7 @@ class TouchMirrorService : AccessibilityService() {
         // overlay's existing dismissal pause finishes, outside transient snapshots.
         if (!thumbRunning && menuPaused && overlay?.isClosingCalibration == true) return
         val assessment = settledLayout ?: if (mode == MirrorMode.THUMB && !thumbRunning) {
-            inspectCalibrationLayout()
+            inspectApprovedLayout()
         } else {
             inspectWindows().assessment
         }
@@ -1156,7 +1164,7 @@ class TouchMirrorService : AccessibilityService() {
     }
     private var lastInspectionTimingReportAt = -1_000L
 
-    private enum class InspectionUse { DIRECT, DIRECT_RECHECK, REPLICA, REPLICA_RECHECK, OTHER }
+    private enum class InspectionUse { DIRECT, DIRECT_RECHECK, REPLICA, REPLICA_RECHECK, EVENT_LAYOUT, OTHER }
 
     private enum class InspectionPhase { WINDOWS, APP_ROOT, OVERLAY_ROOT, TREE, WORK_AREA }
 
@@ -1204,8 +1212,9 @@ class TouchMirrorService : AccessibilityService() {
                 val now = SystemClock.uptimeMillis()
                 val total = now - started
                 val timedOut = total >= INSPECTION_BUDGET_MS || outcome == "timeout"
-                if (use != InspectionUse.OTHER || (timedOut && now - lastInspectionTimingReportAt >= 250L)) {
-                    if (use == InspectionUse.OTHER) lastInspectionTimingReportAt = now
+                val phaseTiming = use != InspectionUse.OTHER && use != InspectionUse.EVENT_LAYOUT
+                if (phaseTiming || (timedOut && now - lastInspectionTimingReportAt >= 250L)) {
+                    if (!phaseTiming) lastInspectionTimingReportAt = now
                     val windowsMs = timing.get(InspectionPhase.WINDOWS)
                     val appRootMs = timing.get(InspectionPhase.APP_ROOT)
                     val overlayRootMs = timing.get(InspectionPhase.OVERLAY_ROOT)
@@ -1340,10 +1349,10 @@ class TouchMirrorService : AccessibilityService() {
         return WindowInspection(assessment, snapshots, visible)
     }
 
-    private fun inspectCalibrationLayout(): SafetyAssessment {
+    private fun inspectApprovedLayout(use: InspectionUse = InspectionUse.OTHER): SafetyAssessment {
         if (capturing) return SafetyAssessment(null, SafetyIssue.CAPTURE_UNAVAILABLE)
         val approval = approvedAppPair ?: return SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR)
-        val environment = readWindowEnvironment(readInputTrees = false)
+        val environment = readWindowEnvironment(readInputTrees = false, use = use)
             ?: return SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
         val assessment = AppPairPolicy.verifyLayoutForCalibration(
             environment.windows.map { it.metadata }, packageName, environment.workArea, approval,

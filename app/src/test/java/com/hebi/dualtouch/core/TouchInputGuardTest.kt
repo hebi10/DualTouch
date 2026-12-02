@@ -98,6 +98,13 @@ class TouchInputGuardTest {
         assertNull(generation.quietWindowCheckAt(100L, 64L, 160L))
     }
 
+    @Test fun onlyUncertainEventInspectionsCanWaitForTheNextFullCheck() {
+        assertEquals(
+            setOf(SafetyIssue.INPUT_INSPECTION_INCOMPLETE, SafetyIssue.INPUT_INSPECTION_TIMEOUT),
+            SafetyIssue.entries.filter { it.isInconclusiveInspection() }.toSet(),
+        )
+    }
+
     @Test fun anInterruptedTapDoesNotReportAnUnconfirmedSubmissionAsComplete() {
         assertEquals("직접 탭을 보내지 않았습니다.", TapProgress.CHECKING_DIRECT.interruptionNotice)
         assertEquals("직접 탭 결과를 확인해 주세요. 자동 탭은 보내지 않았습니다.",
