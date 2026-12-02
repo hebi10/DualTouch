@@ -79,6 +79,8 @@ class TouchMirrorService : AccessibilityService() {
         private const val INSPECTION_BUDGET_MS = 500L
         private const val INPUT_TREE_PREFETCH = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID
         private const val CONTENT_REFRESH_MS = 32L
+        private const val REPLICA_QUIET_MS = 64L
+        private const val REPLICA_SETTLE_LIMIT_MS = 160L
         private const val GESTURE_CALLBACK_TIMEOUT_MS = 2_000L
     }
 
@@ -514,7 +516,7 @@ class TouchMirrorService : AccessibilityService() {
         if (!armed) return
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
             event.packageName?.toString() == packageName) return
-        if (dispatching) dispatchGeneration.windowsChanged()
+        if (dispatching) dispatchGeneration.windowsChanged(SystemClock.uptimeMillis())
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             // The first-tap callback revalidates before a replica. Completion
             // revalidates before capture is restored, even for a single tap.
@@ -532,7 +534,10 @@ class TouchMirrorService : AccessibilityService() {
             val token = dispatchGeneration.current()
             if (!checkCaptureConditions(token)) return
             val assessment = inspectWindows().assessment
-            if (checkCaptureConditions(token)) activePairIssue(assessment)?.let(::stopForInspection)
+            if (checkCaptureConditions(token)) activePairIssue(assessment)?.let { issue ->
+                logDispatchBlock("event", issue.name)
+                stopForInspection(issue)
+            }
         } else {
             refreshCapture()
         }
@@ -821,10 +826,35 @@ class TouchMirrorService : AccessibilityService() {
                     !success -> completeDispatch(false, token)
                     blockedReason != null -> stop(blockedReason)
                     replica == null -> completeDispatch(true, token)
-                    else -> handler.post { replayReplica(replica, token) }
+                    else -> waitForReplicaWindowSettle(replica, token)
                 }
             }
         }
+    }
+
+    private fun waitForReplicaWindowSettle(replica: WindowTap, token: Long, recheck: Boolean = false) {
+        // Android's gesture callback can arrive before the app has posted its
+        // content/focus events. Let that burst drain before a fresh inspection.
+        val startedAt = SystemClock.uptimeMillis()
+        val verify = object : Runnable {
+            override fun run() {
+                if (!allowDispatch(token) {
+                    stop("원래 탭 이후 입력 상태가 바뀌어 자동 탭을 생략했습니다.")
+                }) return
+                val nextCheckAt = dispatchGeneration.quietWindowCheckAt(
+                    startedAt, REPLICA_QUIET_MS, REPLICA_SETTLE_LIMIT_MS
+                )
+                when {
+                    nextCheckAt == null -> {
+                        logDispatchBlock("replica", "WINDOW_EVENTS_NOT_QUIET")
+                        stopForInspection(SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
+                    }
+                    SystemClock.uptimeMillis() < nextCheckAt -> handler.postAtTime(this, nextCheckAt)
+                    else -> replayReplica(replica, token, recheck)
+                }
+            }
+        }
+        handler.postAtTime(verify, startedAt + REPLICA_QUIET_MS)
     }
 
     private fun replayReplica(replica: WindowTap, token: Long, recheck: Boolean = false) {
@@ -837,11 +867,14 @@ class TouchMirrorService : AccessibilityService() {
         val reachable = issue == null && inspection.canReach(replica)
         if (!allowDispatch(token) { stop("원래 탭 이후 입력 상태가 바뀌어 자동 탭을 생략했습니다.") }) return
         when {
-            issue != null -> stopForInspection(issue)
+            issue != null -> {
+                logDispatchBlock(if (recheck) "replica_recheck" else "replica", issue.name)
+                stopForInspection(issue)
+            }
             !reachable -> stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
             else -> {
                 val revalidate: (() -> Unit)? = if (recheck) null else {
-                    { replayReplica(replica, token, recheck = true) }
+                    { waitForReplicaWindowSettle(replica, token, recheck = true) }
                 }
                 queueVerifiedGesture(listOf(replica.point), snapshot, revalidate, TapProgress.REPLICA_SUBMITTED) {
                     completeDispatch(it, token)
@@ -889,6 +922,8 @@ class TouchMirrorService : AccessibilityService() {
         if (!allowDispatch(token) { result(false) }) return
         val now = SystemClock.uptimeMillis()
         if (!dispatchGeneration.valid(snapshot, now)) {
+            val stage = if (submitted == TapProgress.REPLICA_SUBMITTED) "replica" else "direct"
+            logDispatchBlock(stage, if (now >= snapshot.deadline) "HANDOFF_DEADLINE" else "HANDOFF_WINDOW_CHANGE")
             if (revalidate != null) {
                 revalidate()
             } else {
@@ -1113,6 +1148,11 @@ class TouchMirrorService : AccessibilityService() {
     private val inspectionDiagnosticsEnabled by lazy {
         (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
             android.os.Build.HARDWARE in setOf("ranchu", "goldfish")
+    }
+    private fun logDispatchBlock(stage: String, reason: String) {
+        if (inspectionDiagnosticsEnabled) {
+            android.util.Log.i("DualTouchInspection", "dispatch_block stage=$stage reason=$reason")
+        }
     }
     private var lastInspectionTimingReportAt = -1_000L
 

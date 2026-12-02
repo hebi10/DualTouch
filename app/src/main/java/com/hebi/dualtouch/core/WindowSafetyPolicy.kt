@@ -281,6 +281,7 @@ internal fun <Node : Any> inspectInputTree(
 class DispatchGeneration {
     private var number = 0L
     private var windowRevision = 0L
+    private var lastWindowChangeAt = 0L
 
     fun current(): Long = number
 
@@ -291,9 +292,14 @@ class DispatchGeneration {
 
     fun valid(token: Long): Boolean = token == number
 
-    internal fun windowsChanged() {
+    internal fun windowsChanged(now: Long) {
         windowRevision += 1
+        lastWindowChangeAt = now
     }
+
+    internal fun quietWindowCheckAt(waitStartedAt: Long, quietMs: Long, maxWaitMs: Long): Long? =
+        (maxOf(waitStartedAt, lastWindowChangeAt) + quietMs)
+            .takeIf { it <= waitStartedAt + maxWaitMs }
 
     internal fun snapshot(deadline: Long): DispatchSnapshot =
         DispatchSnapshot(number, windowRevision, deadline)

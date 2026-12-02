@@ -78,13 +78,24 @@ class TouchInputGuardTest {
         val checked = generation.snapshot(deadline = 500L)
         assertTrue(generation.valid(checked, now = 499L))
         assertFalse(generation.valid(checked, now = 500L))
-        generation.windowsChanged()
+        generation.windowsChanged(now = 120L)
         assertFalse(generation.valid(checked, now = 499L))
 
         val latest = generation.snapshot(deadline = 700L)
         assertTrue(generation.valid(latest, now = 600L))
         generation.invalidate()
         assertFalse(generation.valid(latest, now = 601L))
+    }
+
+    @Test fun aQuietWindowCheckWaitsForNewEventsButKeepsItsOriginalBound() {
+        val generation = DispatchGeneration()
+        assertEquals(164L, generation.quietWindowCheckAt(100L, 64L, 160L))
+        generation.windowsChanged(now = 140L)
+        assertEquals(204L, generation.quietWindowCheckAt(100L, 64L, 160L))
+        generation.windowsChanged(now = 196L)
+        assertEquals(260L, generation.quietWindowCheckAt(100L, 64L, 160L))
+        generation.windowsChanged(now = 197L)
+        assertNull(generation.quietWindowCheckAt(100L, 64L, 160L))
     }
 
     @Test fun anInterruptedTapDoesNotReportAnUnconfirmedSubmissionAsComplete() {

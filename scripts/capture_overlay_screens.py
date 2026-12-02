@@ -27,6 +27,7 @@ INSPECTION_TIMING = re.compile(
     r"tree_ms=\d+ work_area_ms=\d+ other_ms=\d+ outcome=(?P<outcome>complete|timeout|exception)"
     r"(?: stage=(?P<stage>direct(?:_recheck)?|replica(?:_recheck)?|other))?"
 )
+DISPATCH_BLOCK = re.compile(r"dispatch_block stage=(?:direct|replica|replica_recheck|event) reason=[A-Z_]+")
 assert SCENARIO in set(SCENARIO_CAPTURE) | IDLE_SCENARIOS | {VERTICAL_TOUCH}
 EXPECTED = COMMON | ({SCENARIO_CAPTURE[SCENARIO]} if SCENARIO in SCENARIO_CAPTURE else set())
 if SCENARIO == "vertical-idle":
@@ -112,10 +113,10 @@ def stop_evidence():
         r"volume_down_received|volume_down_completed input_off=(?:true|false)", line.strip())]
 
 
-def inspection_timing_lines():
+def inspection_timing_lines(include_blocks=False):
     raw = adb("logcat", "-d", "-v", "raw", "-s", "DualTouchInspection:I")
     return [line for line in raw.decode("utf-8", errors="replace").splitlines()
-            if INSPECTION_TIMING.fullmatch(line)]
+            if INSPECTION_TIMING.fullmatch(line) or (include_blocks and DISPATCH_BLOCK.fullmatch(line))]
 
 
 def send_hardware_volume_down():
@@ -388,7 +389,7 @@ finally:
         # Retain only the controller's exact numeric diagnostic format; never
         # export general logcat or screen/input data.
         try:
-            matches = inspection_timing_lines()
+            matches = inspection_timing_lines(include_blocks=True)
             (OUT / "inspection-timing.txt").write_text("\n".join(matches[-200:]) + "\n", encoding="utf-8")
         except Exception:
             (OUT / "inspection-timing.txt").write_text("Numeric timing collection unavailable\n", encoding="utf-8")
