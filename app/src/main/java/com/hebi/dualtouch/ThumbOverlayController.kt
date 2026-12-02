@@ -285,9 +285,12 @@ internal class ThumbOverlayController(
     ): Pair<Int, Int> {
         val (x, y) = when {
             first == null || second == null -> safe.left + dp(24) to safe.top + dp(150)
-            first.bottom <= second.top ->
+            first.bottom <= second.top -> {
+                val top = maxOf(second.top, safe.top)
+                val bottom = minOf(second.bottom, safe.bottom)
                 minOf(second.right, safe.right) - size - dp(12) to
-                    minOf(second.bottom, safe.bottom) - size - dp(12)
+                    top + (bottom - top - size) / 2
+            }
             side == TouchSide.LEFT -> first.left + dp(12) to first.top + dp(108)
             else -> second.right - size - dp(12) to second.top + dp(108)
         }

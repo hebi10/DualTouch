@@ -820,6 +820,22 @@ class OverlayCaptureRunner : Instrumentation() {
             observations.put(JSONObject().put("approved_direction", "upper_to_lower"))
         }
         requireSplit()
+        if (scenario == "vertical-idle") {
+            val targetLabels = setOf("좌상", "우상", CENTER, "좌하", "우하")
+            waitFor("ready Thumb leaves all ten probe buttons clear", 5000) {
+                val nodes = visibleNodes()
+                val button = nodes.singleOrNull { it.isReadyThumb() } ?: return@waitFor false
+                val targets = nodes.filter {
+                    it.pkg in setOf(LEFT, RIGHT) && it.text in targetLabels &&
+                        it.className == "android.widget.Button" && it.clickable && it.enabled
+                }
+                targets.size == 2 * targetLabels.size &&
+                    targets.filter { it.pkg == LEFT }.map { it.text }.toSet() == targetLabels &&
+                    targets.filter { it.pkg == RIGHT }.map { it.text }.toSet() == targetLabels &&
+                    targets.none { Rect.intersects(button.bounds, it.bounds) }
+            }
+            observations.put(JSONObject().put("vertical_thumb_probe_targets_uncovered", true))
+        }
         if (captureDesigns) screenshot("DES-06-thumb-ready", "approved pair; input not running")
         tap(thumb("대기"))
         val menu = awaitNode("ready menu or safety block") {
@@ -842,9 +858,12 @@ class OverlayCaptureRunner : Instrumentation() {
             ?: return false
         val automatic = nodes.singleOrNull { it.text == "자동" && it.description.startsWith("자동 터치 보정점") }
             ?: return false
-        if (nodes.none { it.text == "영점 설정 펼치기" } ||
+        val save = nodes.singleOrNull { it.isNativeAction("영점 저장") } ?: return false
+        val cancel = nodes.singleOrNull { it.isNativeAction("취소") } ?: return false
+        if (Rect.intersects(save.bounds, cancel.bounds) ||
+            nodes.none { it.isNativeAction("영점 설정 펼치기") } ||
             nodes.none { it.text == "보정" && it.description.startsWith("DualTouch 플로팅 버튼.") } ||
-            nodes.any { it.text == "영점 저장" || it.text == "실행" || it.text.startsWith("중앙 기준선 위치:") }) return false
+            nodes.any { it.text == "실행" || it.text == "영점 초기화" || it.text.startsWith("중앙 기준선 위치:") }) return false
         val panels = mutableListOf<Rect>()
         for (window in automation.windows) {
             if (window.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
@@ -862,8 +881,8 @@ class OverlayCaptureRunner : Instrumentation() {
             } finally { root.recycle() }
         }
         val panel = panels.singleOrNull() ?: return false
-        return !panel.isEmpty && !Rect.intersects(panel, direct.bounds) &&
-            !Rect.intersects(panel, automatic.bounds)
+        return !panel.isEmpty && panel.contains(save.bounds) && panel.contains(cancel.bounds) &&
+            !Rect.intersects(panel, direct.bounds) && !Rect.intersects(panel, automatic.bounds)
     }
 
     private fun openCalibration() {
@@ -901,7 +920,9 @@ class OverlayCaptureRunner : Instrumentation() {
         if (scenario == "vertical-idle") {
             stage = "vertical calibration / fold panel"
             tapText(APP, "기준점 조절 · 패널 접기")
-            waitFor("folded panel does not cover either actual marker", 12000) { verticalMarkersUncovered() }
+            waitFor("folded panel keeps native actions visible and both actual markers clear", 12000) {
+                verticalMarkersUncovered()
+            }
             requireVerticalSplit()
             screenshot("QA-vertical-markers-uncovered", "actual calibration panel folded; both marker bounds unobstructed", false)
             check(verticalMarkersUncovered()) { "Marker visibility changed during capture" }
