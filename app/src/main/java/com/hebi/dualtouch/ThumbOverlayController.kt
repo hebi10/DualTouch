@@ -288,8 +288,10 @@ internal class ThumbOverlayController(
             first.bottom <= second.top -> {
                 val top = maxOf(second.top, safe.top)
                 val bottom = minOf(second.bottom, safe.bottom)
+                // Leave room for controls and headers near the pane's top edge.
+                val centerY = top + (bottom - top) * 3 / 5
                 minOf(second.right, safe.right) - size - dp(12) to
-                    top + (bottom - top - size) / 2
+                    centerY - size / 2
             }
             side == TouchSide.LEFT -> first.left + dp(12) to first.top + dp(108)
             else -> second.right - size - dp(12) to second.top + dp(108)
