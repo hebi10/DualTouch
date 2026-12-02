@@ -21,11 +21,12 @@ CONSENT_CHECK = "내용을 확인했으며 동의합니다"
 CONSENT_PROCEED = "동의하고 설정 열기"
 CONSENT_DECLINE = "나중에"
 CONSENT_OVERVIEW = (
-    "두 앱에 짧은 탭을 전달합니다.",
-    "화면 정보는 저장·전송하지 않습니다.",
-    "원래 터치가 취소될 수 있습니다.",
-    "Android 설정에서 직접 켜세요.",
+    "두 앱에 짧은 탭 전달",
+    "화면 저장·전송 없음",
+    "원래 터치 취소 가능",
+    "설정에서 직접 켜기",
 )
+CONSENT_SCROLL_HINT = "스크롤해 자세히 보기"
 
 def prepare_fixture():
     # This script changes display configuration and must only run in disposable CI.
@@ -255,8 +256,26 @@ def consent_controls(tree, checked):
 
 
 def verify_consent_overview(tree):
-    # Each essential point must already have its own visible text node.
-    assert {"접근성 권한", *CONSENT_OVERVIEW} <= visible_texts(tree), "Initial consent overview is incomplete"
+    expected = {"접근성 권한", CONSENT_SCROLL_HINT, *CONSENT_OVERVIEW}
+    for scroll in tree.iter("node"):
+        if scroll.get("package") != PACKAGE or scroll.get("class") != "android.widget.ScrollView":
+            continue
+        viewport = tuple(map(int, re.findall(r"\d+", scroll.get("bounds", ""))))
+        if len(viewport) != 4:
+            continue
+        complete = set()
+        for node in scroll.iter("node"):
+            label = node.get("text")
+            if label not in expected or node.get("class") != "android.widget.TextView":
+                continue
+            bounds = tuple(map(int, re.findall(r"\d+", node.get("bounds", ""))))
+            # UIAutomator can expose a node's full text even if only a few
+            # pixels are visible. A label touching the bottom can be clipped.
+            if len(bounds) == 4 and viewport[1] <= bounds[1] < bounds[3] < viewport[3]:
+                complete.add(label)
+        if complete == expected:
+            return
+    raise AssertionError("Initial consent overview or scroll hint is clipped")
 
 
 def verify_disclosure_details():

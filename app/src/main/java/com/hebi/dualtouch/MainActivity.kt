@@ -530,10 +530,10 @@ class MainActivity : Activity() {
             isAccessibilityHeading = true
         }, bottomDp = 8)
         val summary = listOf(
-            "두 앱에 짧은 탭을 전달합니다.",
-            "화면 정보는 저장·전송하지 않습니다.",
-            "원래 터치가 취소될 수 있습니다.",
-            "Android 설정에서 직접 켜세요.",
+            "두 앱에 짧은 탭 전달",
+            "화면 저장·전송 없음",
+            "원래 터치 취소 가능",
+            "설정에서 직접 켜기",
         )
         summary.forEach { item ->
             UiKit.add(message, UiKit.text(this, palette, item, 13f).apply {
@@ -541,7 +541,7 @@ class MainActivity : Activity() {
                 setLineSpacing(0f, 1f)
             }, topDp = 4)
         }
-        UiKit.add(message, UiKit.text(this, palette, "아래로 스크롤해 자세히 읽기", 13f, true).apply {
+        UiKit.add(message, UiKit.text(this, palette, "스크롤해 자세히 보기", 13f, true).apply {
             isAccessibilityHeading = true
         }, topDp = 12)
         disclosure.forEach { (title, detail) ->
