@@ -22,6 +22,11 @@ COMMON = {"DES-06-thumb-ready.png", "DES-07-thumb-menu.png", "DES-08-pair-select
 SCENARIO_CAPTURE = {"countdown": "DES-09-thumb-running.png", "calibration": "DES-10-calibration.png"}
 IDLE_SCENARIOS = {"home-return", "vertical-idle"}
 VERTICAL_TOUCH = "vertical-touch"
+INSPECTION_TIMING = re.compile(
+    r"inspection total_ms=(?P<total_ms>\d+) windows_ms=\d+ app_root_ms=\d+ overlay_root_ms=\d+ "
+    r"tree_ms=\d+ work_area_ms=\d+ other_ms=\d+ outcome=(?P<outcome>complete|timeout|exception)"
+    r"(?: stage=(?P<stage>direct|replica|other))?"
+)
 assert SCENARIO in set(SCENARIO_CAPTURE) | IDLE_SCENARIOS | {VERTICAL_TOUCH}
 EXPECTED = COMMON | ({SCENARIO_CAPTURE[SCENARIO]} if SCENARIO in SCENARIO_CAPTURE else set())
 if SCENARIO == "vertical-idle":
@@ -105,6 +110,12 @@ def stop_evidence():
     raw = adb("logcat", "-d", "-v", "raw", "-s", "DualTouchStopQA:I").decode("utf-8", errors="replace")
     return [line.strip() for line in raw.splitlines() if re.fullmatch(
         r"volume_down_received|volume_down_completed input_off=(?:true|false)", line.strip())]
+
+
+def inspection_timing_lines():
+    raw = adb("logcat", "-d", "-v", "raw", "-s", "DualTouchInspection:I")
+    return [line for line in raw.decode("utf-8", errors="replace").splitlines()
+            if INSPECTION_TIMING.fullmatch(line)]
 
 
 def send_hardware_volume_down():
@@ -234,6 +245,7 @@ def collect():
     assert final_report, "Only partial capture checkpoint recovered"
     assert report["completed"], report.get("error")
     assert verified == EXPECTED, f"Missing actual design states: {EXPECTED - verified}"
+    observations = report["observations"]
     if SCENARIO in IDLE_SCENARIOS:
         captured = {item["file"] for item in report["captures"]}
         assert HOME_EVIDENCE <= captured, "Missing actual home transition evidence"
@@ -241,9 +253,10 @@ def collect():
                    item.get("original_connected_home_design_verified") is False
                    for item in report["observations"]), "Safe home transition not verified"
         assert any(item.get("home_hide_verified") is True for item in report["observations"]), "Floating hide not verified"
+        assert any(item.get("home_reconnection_guide_verified") is True
+                   for item in observations), "Home reconnection guidance not verified"
         assert not (verified & HOME_EVIDENCE), "Alternate home state must not count as a connected-design match"
     if SCENARIO == "vertical-idle":
-        observations = report["observations"]
         assert any(item.get("actual_vertical_bounds_verified") is True and
                    item.get("split_orientation") == "vertical" for item in observations), "No actual upper/lower split evidence"
         assert any(item.get("vertical_directions_verified") is True for item in observations), "Upper/lower approval choices unverified"
@@ -255,6 +268,12 @@ def collect():
         assert any(item.get("vertical_calibration_panel_reexpanded") is True for item in observations), "Calibration controls not restored"
         assert any(item.get("horizontal_calibration_nudge_verified") is True
                    for item in observations), "Accessible horizontal calibration nudge not verified"
+    if SCENARIO == "calibration":
+        assert any(all(item.get(key) is True for key in (
+            "short_landscape_calibration_verified", "calibration_native_footer_targets_48dp",
+            "calibration_saved_value_restored", "calibration_cancel_kept_saved_value",
+            "calibration_pair_unchanged",
+        )) for item in observations), "Short landscape calibration actions or saved-value behavior not verified"
     report["host_capture_verified"] = SCENARIO != VERTICAL_TOUCH
     (OUT / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     return report
@@ -277,7 +296,16 @@ def verify_vertical_touch(report, command, requested, callbacks):
     }, "Unexpected probe counter packages"
     for side in ("upper", "lower"):
         assert proof[f"{side}_center_before"] == 0 and proof[f"{side}_center_after"] == 1, "Expected exactly one click per probe"
+    assert proof["approved_window_identity_preserved"] is True, "Approved windows changed during the touchscreen trial"
     assert proof["duplicate_observation_ms"] >= 1500 and proof["session_expired"] is True, "Duplicate observation or expiry missing"
+
+    timings = [INSPECTION_TIMING.fullmatch(line).groupdict() for line in inspection_timing_lines()]
+    touch_timings = [{"stage": item["stage"], "outcome": item["outcome"], "total_ms": int(item["total_ms"])}
+                     for item in timings if item["stage"] in ("direct", "replica")]
+    assert [item["stage"] for item in touch_timings] == ["direct", "replica"], "Expected one direct and one replica inspection"
+    assert all(item["outcome"] == "complete" and item["total_ms"] <= 500
+               for item in touch_timings), "Touch inspection did not complete within 500ms"
+    report["touch_inspection_timings"] = touch_timings
 
 
 failure = None
@@ -298,6 +326,9 @@ try:
     if SCENARIO == "vertical-idle":
         adb("shell", "wm", "size", "1080x2160")
         adb("shell", "wm", "density", "420")
+    elif SCENARIO == "calibration":
+        adb("shell", "wm", "size", "1680x960")
+        adb("shell", "wm", "density", "320")
     elif SCENARIO != VERTICAL_TOUCH:
         adb("shell", "wm", "size", "1680x1440")
         adb("shell", "wm", "density", "320")
@@ -326,6 +357,8 @@ try:
         assert requested, "No hardware stop request was observed"
         assert command and command["press_ok"] and command["release_ok"], "Emulator hardware-button command failed"
         assert callbacks == ["volume_down_received", "volume_down_completed input_off=true"], "Real key callback and input release not verified"
+        assert any(item.get("emergency_stop_probe_safety_verified") is True
+                   for item in report["observations"]), "Emergency stop changed a probe counter or window"
     report["host_scenario_verified"] = True
     (OUT / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 except Exception as error:
@@ -349,9 +382,7 @@ finally:
         # Retain only the controller's exact numeric diagnostic format; never
         # export general logcat or screen/input data.
         try:
-            lines = adb("logcat", "-d", "-v", "raw", "-s", "DualTouchInspection:I").decode("utf-8", errors="replace").splitlines()
-            pattern = re.compile(r"inspection total_ms=\d+ windows_ms=\d+ app_root_ms=\d+ overlay_root_ms=\d+ tree_ms=\d+ work_area_ms=\d+ other_ms=\d+ outcome=(complete|timeout|exception)")
-            matches = [line for line in lines if pattern.fullmatch(line)]
+            matches = inspection_timing_lines()
             (OUT / "inspection-timing.txt").write_text("\n".join(matches[-200:]) + "\n", encoding="utf-8")
         except Exception:
             (OUT / "inspection-timing.txt").write_text("Numeric timing collection unavailable\n", encoding="utf-8")

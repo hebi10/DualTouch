@@ -25,7 +25,13 @@ internal fun appDisplayLabel(context: Context, packageName: String): String {
     }
 }
 
-internal fun appIdentityRow(context: Context, palette: UiPalette, position: String, packageName: String): LinearLayout {
+internal fun appIdentityRow(
+    context: Context,
+    palette: UiPalette,
+    position: String,
+    packageName: String,
+    label: String,
+): LinearLayout {
     val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -48,7 +54,6 @@ internal fun appIdentityRow(context: Context, palette: UiPalette, position: Stri
         marginEnd = UiKit.dp(context, 10)
     })
     val text = UiKit.column(context)
-    val label = appDisplayLabel(context, packageName)
     UiKit.add(text, UiKit.text(context, palette, if (label == packageName) "$position 앱" else "$position · $label", 15f, true))
     UiKit.add(text, UiKit.text(context, palette, packageName, 12f, secondary = true), topDp = 3)
     row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

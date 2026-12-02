@@ -53,6 +53,18 @@ class ThumbUiStateTest {
             state(running = false, issue = SafetyIssue.KEYBOARD).recovery)
     }
 
+    @Test fun reconnectionNamesTheSplitScreenAndTheExactFloatingMenu() {
+        val changed = state(connected = false, running = false, issue = SafetyIssue.PAIR_CHANGED)
+        val visible = homeNextStep(true, true, false, InteractionPhase.WAITING, changed)
+        val hidden = homeNextStep(true, false, false, InteractionPhase.OFF, changed)
+
+        for (guidance in listOf(visible, hidden)) {
+            assertTrue(guidance.contains("두 앱을 Android 분할 화면으로"))
+            assertTrue(guidance.contains("'좌/우 선택 · 앱 연결' 또는 '분할 앱 연결'"))
+        }
+        assertTrue(hidden.startsWith("플로팅 표시를 눌러"))
+    }
+
     @Test fun expiredSessionStaysStoppedAfterTheDeadlineIsCleared() {
         val expired = state(running = false, deadline = 0L, runExpired = true)
         assertEquals("대기", expired.label)

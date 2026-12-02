@@ -73,9 +73,10 @@ internal fun homeNextStep(permission: Boolean, floating: Boolean, connected: Boo
     display?.recovery == InputRecovery.ACCESSIBILITY_SETTINGS -> display.description
     display?.recovery == InputRecovery.WAIT_FOR_ANDROID -> "이전 터치 처리가 끝날 때까지 기다려 주세요."
     display?.recovery == InputRecovery.RETRY_SAME_PAIR -> "현재 상태를 확인한 뒤 플로팅 버튼에서 실행하세요."
-    display?.recovery == InputRecovery.RECONNECT_PAIR ->
-        if (floating) "중지 사유를 확인하고 안전한 화면에서 플로팅 버튼으로 다시 연결하세요."
-        else "플로팅 버튼을 표시한 뒤 현재 분할 앱을 다시 연결하세요."
+    display?.recovery == InputRecovery.RECONNECT_PAIR -> {
+        val reconnect = "중지 사유를 해결한 다음 두 앱을 Android 분할 화면으로 열고, 플로팅 버튼의 앱 연결 메뉴('좌/우 선택 · 앱 연결' 또는 '분할 앱 연결')에서 다시 연결하세요."
+        if (floating) reconnect else "플로팅 표시를 눌러 버튼을 먼저 열어 주세요. $reconnect"
+    }
     !floating -> "플로팅 표시를 눌러 플로팅 버튼을 열어 주세요."
     display?.label == "보정" -> "영점 조절을 저장하거나 취소한 뒤 실행할 수 있습니다."
     phase == InteractionPhase.ACTIVE -> "플로팅 버튼의 중지 또는 볼륨 아래 키로 중지할 수 있습니다."

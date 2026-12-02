@@ -3,12 +3,10 @@ package com.hebi.dualtouch
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Typeface
-import android.text.SpannableStringBuilder
-import android.text.Spanned
-import android.text.style.StyleSpan
 import android.os.Handler
 import android.os.Looper
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import com.hebi.dualtouch.core.SplitOrientation
 import com.hebi.dualtouch.core.TouchSide
@@ -24,6 +22,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -38,6 +37,7 @@ class MainActivity : Activity() {
         PERMISSION("접근성 권한 설정"),
         SETTINGS("시스템 접근성 설정"),
         WAIT("이전 터치 종료 대기"),
+        GUIDE("분할 화면 연결 안내"),
         SHOW("플로팅 표시"),
         HIDE("플로팅 숨기기"),
     }
@@ -64,6 +64,7 @@ class MainActivity : Activity() {
     private var pairStatus: TextView? = null
     private var nextStepStatus: TextView? = null
     private var homeActionButton: Button? = null
+    private var recoveryFloatingButton: Button? = null
     private var stateDetail: TextView? = null
     private var pairDetails: LinearLayout? = null
     private var displayedPairKey: Pair<WindowPair, TouchSide>? = null
@@ -127,6 +128,7 @@ class MainActivity : Activity() {
         pairStatus = null
         nextStepStatus = null
         homeActionButton = null
+        recoveryFloatingButton = null
         stateDetail = null
         pairDetails = null
         displayedPairKey = null
@@ -256,10 +258,13 @@ class MainActivity : Activity() {
             lastStatusIcon = iconKey
             statusLabel?.setCompoundDrawablesRelativeWithIntrinsicBounds(UiKit.icon(this, statusIcon, statusColor, 32), null, null, null)
         }
+        val serviceStatus = service?.statusText ?: "터치 실행 중지"
+        val interruption = service?.interruptedTapNotice
         updateText(stateDetail, when {
             !permission -> "터치 실행 중지"
-            floating || recovery != null -> display?.description ?: "터치 실행 중지"
-            else -> service?.statusText ?: "터치 실행 중지"
+            floating || recovery != null -> display?.description ?: serviceStatus
+            interruption.isNullOrBlank() || serviceStatus.contains(interruption) -> serviceStatus
+            else -> "$serviceStatus\n$interruption"
         })
         updateStatusRow(permissionStatus, if (permission) "연결됨" else "설정 필요", if (permission) palette.success else palette.warning)
         updateStatusRow(floatingStatus, if (floating) "표시 중" else "대기", if (floating) palette.success else palette.secondary)
@@ -299,12 +304,17 @@ class MainActivity : Activity() {
         val action = primaryHomeAction(permission, floating, recovery)
         updateText(homeActionButton, action.title)
         homeActionButton?.isEnabled = action != HomeAction.WAIT
+        if (action == HomeAction.GUIDE) {
+            updateText(recoveryFloatingButton, if (floating) HomeAction.HIDE.title else HomeAction.SHOW.title)
+        }
+        recoveryFloatingButton?.visibility = if (action == HomeAction.GUIDE) View.VISIBLE else View.GONE
     }
 
     private fun primaryHomeAction(permission: Boolean, floating: Boolean, recovery: InputRecovery?): HomeAction = when {
         !permission -> HomeAction.PERMISSION
         recovery == InputRecovery.ACCESSIBILITY_SETTINGS -> HomeAction.SETTINGS
         recovery == InputRecovery.WAIT_FOR_ANDROID -> HomeAction.WAIT
+        recovery == InputRecovery.RECONNECT_PAIR -> HomeAction.GUIDE
         floating -> HomeAction.HIDE
         else -> HomeAction.SHOW
     }
@@ -444,6 +454,7 @@ class MainActivity : Activity() {
                 HomeAction.PERMISSION -> requestAccessibilitySettings()
                 HomeAction.SETTINGS -> openAccessibilitySettings()
                 HomeAction.WAIT -> Unit
+                HomeAction.GUIDE -> go(Page.GUIDE)
                 HomeAction.HIDE -> service?.hideFloatingControl()
                 HomeAction.SHOW -> service?.showFloatingControl()
             }
@@ -451,6 +462,15 @@ class MainActivity : Activity() {
         }
         nextStepStatus = UiKit.text(this, palette, "", 13f, secondary = true)
         UiKit.add(root, requireNotNull(nextStepStatus), topDp = 12)
+        recoveryFloatingButton = addAction(HomeAction.HIDE.title, primary = false) {
+            val service = TouchMirrorService.current
+            if (service?.isFloatingVisible == true) {
+                service.hideFloatingControl()
+            } else {
+                service?.showFloatingControl()
+            }
+            refreshHomeStatus()
+        }
 
         root = secondary
         val links = UiKit.column(this).apply { background = UiKit.shape(palette.background, palette.line) }
@@ -486,82 +506,93 @@ class MainActivity : Activity() {
             Configuration.UI_MODE_NIGHT_YES
         val theme = if (dark) android.R.style.Theme_Material_Dialog_Alert
             else android.R.style.Theme_Material_Light_Dialog_Alert
-        val disclosure = SpannableStringBuilder()
-        fun disclosureSection(title: String, body: String) {
-            if (disclosure.isNotEmpty()) disclosure.append("\n\n")
-            val start = disclosure.length
-            disclosure.append(title)
-            disclosure.setSpan(StyleSpan(Typeface.BOLD), start, disclosure.length,
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            disclosure.append("\n").append(body)
-        }
-        disclosureSection("사용 목적",
-            "DualTouch는 연결한 두 앱에 터치를 전달하고 플로팅 버튼을 표시하기 위해 접근성 서비스를 사용합니다.")
-        disclosureSection("일시적으로 확인하는 정보",
-            "선택한 앱의 패키지명, 창 식별자·위치·포커스, 터치 좌표·시간, 비밀번호 칸과 편집 영역 등 화면 구조를 기기에서 일시 확인합니다. " +
-                "이 정보는 저장하거나 외부로 보내지 않습니다.")
-        disclosureSection("자동 입력의 제한과 위험",
-            "자동 입력은 사용자가 두 앱을 승인하고 실행을 누른 동안에만 작동합니다. " +
-                "원래 터치가 취소될 수 있고 모든 민감 화면을 판별할 수 없으니 결제나 송금에는 사용하지 마세요. " +
-                "볼륨 아래 키로 중지할 수 있습니다.")
-        disclosureSection("Android 설정",
-            "동의하면 Android 접근성 설정이 열립니다. 설치된 앱에서 DualTouch를 직접 켜세요.")
-        if (viewport.stackToolbarActions) {
-            showAdaptiveDisclosure(theme, disclosure)
-            return
-        }
-        val dialog = AlertDialog.Builder(this, theme)
-            .setTitle("접근성 권한")
-            .setMessage(disclosure)
-            .setNegativeButton("나중에", null)
-            .setPositiveButton("동의하고 설정 열기") { _, _ ->
-                settings.accessibilityDisclosureAccepted = true
-                openAccessibilitySettings()
-            }
-            .show()
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).apply {
-            setTextColor(palette.text)
-            minimumHeight = UiKit.dp(this@MainActivity, 48)
-        }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
-            setTextColor(palette.text)
-            minimumHeight = UiKit.dp(this@MainActivity, 48)
-        }
-    }
-
-    private fun showAdaptiveDisclosure(theme: Int, disclosure: CharSequence) {
+        val disclosure = listOf(
+            "사용 목적" to
+                "DualTouch는 연결한 두 앱에 터치를 전달하고 플로팅 버튼을 표시하기 위해 접근성 서비스를 사용합니다.",
+            "일시적으로 확인하는 정보" to
+                ("선택한 앱의 패키지명, 창 식별자·위치·포커스, 터치 좌표·시간, 비밀번호 칸과 편집 영역 등 화면 구조를 기기에서 일시 확인합니다. " +
+                    "이 정보는 저장하거나 외부로 보내지 않습니다."),
+            "자동 입력의 제한과 위험" to
+                ("자동 입력은 사용자가 두 앱을 승인하고 실행을 누른 동안에만 작동합니다. " +
+                    "원래 터치가 취소될 수 있고 모든 민감 화면을 판별할 수 없으니 결제나 송금에는 사용하지 마세요. " +
+                    "볼륨 아래 키로 중지할 수 있습니다."),
+            "Android 설정" to
+                "동의하면 Android 접근성 설정이 열립니다. 설치된 앱에서 DualTouch를 직접 켜세요.",
+        )
         val dialog = AlertDialog.Builder(this, theme).create()
-        val body = UiKit.column(this, 16)
-        body.setBackgroundColor(palette.background)
+        val padding = if (viewport.stackToolbarActions) 12 else 16
+        val body = UiKit.column(this, padding).apply {
+            setBackgroundColor(palette.background)
+            accessibilityPaneTitle = "접근성 권한"
+        }
         val message = UiKit.column(this)
-        UiKit.add(message, UiKit.text(this, palette, "접근성 권한", 20f, true))
-        UiKit.add(message, UiKit.text(this, palette, "", 14f).apply {
-            text = disclosure
+        UiKit.add(message, UiKit.text(this, palette, "접근성 권한", 19f, true).apply {
+            isAccessibilityHeading = true
+        }, bottomDp = 8)
+        val summary = listOf(
+            "두 앱에 짧은 탭을 전달합니다.",
+            "화면 정보는 저장·전송하지 않습니다.",
+            "원래 터치가 취소될 수 있습니다.",
+            "Android 설정에서 직접 켜세요.",
+        )
+        summary.forEach { item ->
+            UiKit.add(message, UiKit.text(this, palette, item, 13f).apply {
+                includeFontPadding = false
+                setLineSpacing(0f, 1f)
+            }, topDp = 4)
+        }
+        UiKit.add(message, UiKit.text(this, palette, "아래로 스크롤해 자세히 읽기", 13f, true).apply {
+            isAccessibilityHeading = true
         }, topDp = 12)
+        disclosure.forEach { (title, detail) ->
+            UiKit.add(message, UiKit.text(this, palette, title, 14f, true).apply {
+                isAccessibilityHeading = true
+            }, topDp = 10)
+            UiKit.add(message, UiKit.text(this, palette, detail, 14f), topDp = 4)
+        }
         val scroll = ScrollView(this).apply {
-            isFillViewport = false
             isVerticalScrollBarEnabled = true
             addView(message)
         }
         val actions = UiKit.column(this)
-        UiKit.add(actions, UiKit.action(this, palette, "동의하고 설정 열기").apply {
-            setOnClickListener {
-                settings.accessibilityDisclosureAccepted = true
-                dialog.dismiss()
-                openAccessibilitySettings()
+        val agreement = CheckBox(this).apply {
+            text = "내용을 확인했으며 동의합니다"
+            textSize = 13f
+            minHeight = UiKit.dp(this@MainActivity, 48)
+            setTextColor(palette.text)
+            buttonTintList = ColorStateList.valueOf(palette.text)
+        }
+        UiKit.add(actions, agreement, topDp = 6)
+        val confirm = UiKit.action(this, palette, "동의하고 설정 열기").apply {
+            isEnabled = false
+            if (viewport.stackToolbarActions) {
+                val inset = UiKit.dp(this@MainActivity, 8)
+                setPadding(inset, inset, inset, inset)
             }
-        }, topDp = 8)
+            setTextColor(ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                intArrayOf(palette.secondary, palette.buttonText),
+            ))
+            setOnClickListener {
+                if (agreement.isChecked) {
+                    settings.accessibilityDisclosureAccepted = true
+                    dialog.dismiss()
+                    openAccessibilitySettings()
+                }
+            }
+        }
+        agreement.setOnCheckedChangeListener { _, checked -> confirm.isEnabled = checked }
+        UiKit.add(actions, confirm, topDp = 4)
         UiKit.add(actions, UiKit.action(this, palette, "나중에", primary = false).apply {
             setOnClickListener { dialog.dismiss() }
         }, topDp = 6)
         val width = UiKit.dp(this, minOf((viewport.availableWidthDp - 24).coerceAtLeast(1), 560))
         val height = UiKit.dp(this, minOf((viewport.availableHeightDp - 24).coerceAtLeast(1), 720))
-        val contentWidth = (width - UiKit.dp(this, 32)).coerceAtLeast(1)
+        val contentWidth = (width - UiKit.dp(this, 32 + padding * 2)).coerceAtLeast(1)
         actions.measure(View.MeasureSpec.makeMeasureSpec(contentWidth, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        // Keep both decisions outside the long disclosure in ordinary portrait
-        // windows. In unusually short windows make the entire content scroll.
-        if (height - UiKit.dp(this, 32) - actions.measuredHeight >= UiKit.dp(this, 96)) {
+        val readableHeight = UiKit.dp(this, if (viewport.fontScale >= 1.5f) 240 else 144)
+        if (height - UiKit.dp(this, padding * 2) - actions.measuredHeight >= readableHeight) {
             body.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             UiKit.add(body, actions)
         } else {
@@ -713,7 +744,7 @@ class MainActivity : Activity() {
         addSteps(listOf(
             "최근 앱에서 분할 화면 열기" to "최근 앱에서 첫 번째 앱 아이콘을 눌러 분할 화면 열기를 선택합니다.",
             "두 번째 앱 선택" to "두 칸에는 동기화할 앱을 하나씩 엽니다. DualTouch는 플로팅 버튼으로 조작합니다. 삼성 기기의 Edge 패널도 이용할 수 있으며, 메뉴 이름은 기기마다 다릅니다.",
-            "앱 연결 및 방향 승인" to "플로팅 버튼의 '좌/우 선택 · 앱 연결'에서 앱 이름과 패키지를 확인하고 직접 터치할 방향을 승인합니다. 감지 실패 시 이유를 확인하고 다시 검색하세요.",
+            "앱 연결 및 방향 승인" to "플로팅 버튼에서 '좌/우 선택 · 앱 연결' 또는 '분할 앱 연결'을 엽니다. 앱 이름과 패키지를 확인하고 직접 터치할 방향을 승인합니다. 감지 실패 시 이유를 확인하고 다시 검색하세요.",
             "실행 및 필요할 때 영점 조절" to "연결한 뒤 바로 실행할 수 있습니다. 자동 탭 위치가 어긋나면 영점 조절에서 자동점을 미세 이동하고 저장하세요. 보정은 현재 연결과 방향에 적용됩니다. 실제 분할 방향을 바꾸면 다시 연결하세요."
         ))
         addLayoutExamples()
