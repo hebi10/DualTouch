@@ -96,6 +96,8 @@ internal class ThumbOverlayController(
     }
     private val guidePrefs = context.getSharedPreferences("thumb_guide_v1", Context.MODE_PRIVATE)
     private var thumb: Marker? = null
+    private var thumbWasMoved = false
+    private var displayedOrientation: SplitOrientation? = null
     private var menu: View? = null
     private var red: Marker? = null
     private var white: Marker? = null
@@ -111,17 +113,16 @@ internal class ThumbOverlayController(
 
     fun show(pair: WindowPair?): Boolean {
         if (thumb != null) return true
+        displayedOrientation = pair?.orientation
         val appearance = appearanceSettings.get()
         val bounds = safeWindowBounds()
-        val source = pair?.source(sideProvider())?.bounds
         val size = dp(appearance.thumbSizeDp)
-        val x = source?.left?.plus(dp(12)) ?: bounds.left + dp(24)
-        val y = source?.top?.plus(dp(108)) ?: bounds.top + dp(150)
+        val (x, y) = defaultThumbPosition(bounds, size, pair?.left?.bounds, pair?.right?.bounds, sideProvider())
         val view = circle("◎", appearance.thumbColor,
             AppearanceRules.readableTextColor(appearance.thumbColor),
             size, Color.WHITE)
         view.alpha = appearance.thumbOpacityPercent / 100f
-        view.contentDescription = "DualTouch 썸. 누르면 실행·중지, 좌우 방향, 영점 조절 메뉴"
+        view.contentDescription = "DualTouch 플로팅 버튼. 누르면 메뉴가 열립니다."
         val layout = params(size, size, x, y)
         configureDrag(view, layout, onMove = { nextX, nextY ->
             if (calibrating) return@configureDrag
@@ -131,11 +132,11 @@ internal class ThumbOverlayController(
                 onMenuVisibilityChanged(false)
             }
             val screen = safeWindowBounds()
-            move(Marker(view, layout),
-                nextX.coerceIn(screen.left,
-                    (screen.right - layout.width).coerceAtLeast(screen.left)),
-                nextY.coerceIn(screen.top,
-                    (screen.bottom - layout.height).coerceAtLeast(screen.top)))
+            val (x, y) = clampThumbPosition(screen, layout.width, nextX, nextY)
+            if (layout.x != x || layout.y != y) {
+                thumbWasMoved = true
+                move(Marker(view, layout), x, y)
+            }
         }, onTap = { toggleMenu() })
         return try {
             windowManager.addView(view, layout)
@@ -153,8 +154,12 @@ internal class ThumbOverlayController(
         val state = stateProvider()
         thumb?.view?.let { view ->
             if (view.text.toString() != state.label) view.text = state.label
-            val action = if (calibrating) "영점 편집 중에는 메뉴가 잠깁니다." else "누르면 메뉴를 엽니다."
-            val description = "DualTouch 플로팅 버튼. ${state.description}. $action"
+            val action = when {
+                calibrating -> "영점 편집 중에는 메뉴가 잠깁니다."
+                runningProvider() -> "누르면 메뉴를 엽니다."
+                else -> "누르면 메뉴를 엽니다. 끌어서 옮길 수 있습니다."
+            }
+            val description = "DualTouch 플로팅 버튼. ${state.description.trimEnd('.')}. $action"
             if (view.contentDescription?.toString() != description) view.contentDescription = description
         }
         menuStateLabel?.let { label ->
@@ -254,23 +259,49 @@ internal class ThumbOverlayController(
         if (!calibrating) openMenu()
     }
 
-    fun updateSourceSide(pair: WindowPair?) =
-        positionThumb(pair?.source(sideProvider())?.bounds)
-
-    private fun positionThumb(source: ScreenRect?) {
-        val marker = thumb ?: return
-        val bounds = safeWindowBounds()
-        val x = source?.left?.plus(dp(12)) ?: if (sideProvider() == TouchSide.LEFT) {
-            bounds.left + dp(24)
-        } else {
-            bounds.right - marker.layout.width - dp(24)
-        }
-        val y = source?.top?.plus(dp(108)) ?: bounds.top + dp(150)
-        move(marker,
-            x.coerceIn(bounds.left, (bounds.right - marker.layout.width).coerceAtLeast(bounds.left)),
-            y.coerceIn(bounds.top, (bounds.bottom - marker.layout.height).coerceAtLeast(bounds.top))
-        )
+    fun updateSourceSide(pair: WindowPair?) {
+        displayedOrientation = pair?.orientation
+        positionThumb(pair?.left?.bounds, pair?.right?.bounds, sideProvider())
     }
+
+    private fun positionThumb(first: ScreenRect?, second: ScreenRect?, side: TouchSide) {
+        val marker = thumb ?: return
+        val safe = safeWindowBounds()
+        val size = marker.layout.width
+        val (x, y) = if (thumbWasMoved) {
+            clampThumbPosition(safe, size, marker.layout.x, marker.layout.y)
+        } else {
+            defaultThumbPosition(safe, size, first, second, side)
+        }
+        if (x != marker.layout.x || y != marker.layout.y) move(marker, x, y)
+    }
+
+    private fun defaultThumbPosition(
+        safe: Rect,
+        size: Int,
+        first: ScreenRect?,
+        second: ScreenRect?,
+        side: TouchSide,
+    ): Pair<Int, Int> {
+        val (x, y) = when {
+            first == null || second == null -> safe.left + dp(24) to safe.top + dp(150)
+            first.bottom <= second.top -> {
+                val top = maxOf(second.top, safe.top)
+                val bottom = minOf(second.bottom, safe.bottom)
+                // Leave room for controls and headers near the pane's top edge.
+                val centerY = top + (bottom - top) * 3 / 5
+                minOf(second.right, safe.right) - size - dp(12) to
+                    centerY - size / 2
+            }
+            side == TouchSide.LEFT -> first.left + dp(12) to first.top + dp(108)
+            else -> second.right - size - dp(12) to second.top + dp(108)
+        }
+        return clampThumbPosition(safe, size, x, y)
+    }
+
+    private fun clampThumbPosition(safe: Rect, size: Int, x: Int, y: Int): Pair<Int, Int> =
+        x.coerceIn(safe.left, (safe.right - size).coerceAtLeast(safe.left)) to
+            y.coerceIn(safe.top, (safe.bottom - size).coerceAtLeast(safe.top))
 
     fun cancelCalibration() {
         if (calibrating) endCalibration()
@@ -287,6 +318,7 @@ internal class ThumbOverlayController(
         closeMenu()
         thumb?.let { safeRemove(it.view) }
         thumb = null
+        thumbWasMoved = false
         calibrating = false
     }
 
@@ -334,16 +366,16 @@ internal class ThumbOverlayController(
                 }
             }
         }.also { UiKit.add(column, it, topDp = 4) }
+        val pairLabel = if (displayedOrientation == SplitOrientation.VERTICAL) "분할 앱 연결" else "좌/우 선택 · 앱 연결"
         menuPairActions = listOf(
-            addButton(column, "좌/우 선택 · 앱 연결") { openPairSelection() },
+            addButton(column, pairLabel) { openPairSelection() },
             addButton(column, "영점 조절") { beginCalibration() },
         )
+        UiKit.add(column, UiKit.text(context, palette, "입력이 중지된 상태에서 플로팅 버튼을 끌어 옮길 수 있습니다.", 12f,
+            secondary = true), topDp = 8)
         updateThumbState()
 
-        val position = IntArray(2)
-        thumb?.view?.getLocationOnScreen(position)
-        val preferredX = position[0] + (thumb?.view?.width ?: dp(52)) + dp(8)
-        if (!showMenu(column, 242, preferredX, position[1])) {
+        if (!showMenuBesideThumb(column, 242)) {
             menuStateLabel = null
             menuRunButton = null
             menuPairActions = emptyList()
@@ -397,7 +429,10 @@ internal class ThumbOverlayController(
             })
         }
         if (snapshot.allowed && pair != null) {
+            displayedOrientation = pair.orientation
             val approval = AppPairApproval.fromPair(pair)
+            val firstName = appDisplayLabel(context, pair.left.packageName)
+            val secondName = appDisplayLabel(context, pair.right.packageName)
             val firstLabel = if (pair.orientation == SplitOrientation.HORIZONTAL) "왼쪽" else "위쪽"
             val secondLabel = if (pair.orientation == SplitOrientation.HORIZONTAL) "오른쪽" else "아래쪽"
             column.addView(UiKit.text(context, palette, "표시된 앱 두 개와 방향을 확인하고 승인해 주세요. 한 손가락 짧은 탭만 지원합니다.", 13f, secondary = true).apply {
@@ -406,11 +441,16 @@ internal class ThumbOverlayController(
             val identities = UiKit.column(context).apply {
                 background = UiKit.shape(palette.surface, palette.line)
             }
-            UiKit.add(identities, appIdentityRow(context, palette, firstLabel, pair.left.packageName))
+            UiKit.add(identities, appIdentityRow(context, palette, firstLabel, pair.left.packageName, firstName))
             identities.addView(View(context).apply { setBackgroundColor(palette.line) },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
-            UiKit.add(identities, appIdentityRow(context, palette, secondLabel, pair.right.packageName))
+            UiKit.add(identities, appIdentityRow(context, palette, secondLabel, pair.right.packageName, secondName))
             UiKit.add(column, identities, bottomDp = 4)
+            if (firstName == pair.left.packageName || secondName == pair.right.packageName) {
+                UiKit.add(column, UiKit.text(context, palette,
+                    "앱 이름이 보이지 않으면 실제 분할 화면의 $firstLabel·$secondLabel 위치와 대조해 주세요.",
+                    12f, secondary = true), bottomDp = 4)
+            }
             addButton(column, if (pair.orientation == SplitOrientation.HORIZONTAL) {
                 "왼쪽 직접 → 오른쪽 자동 연결"
             } else {
@@ -443,9 +483,7 @@ internal class ThumbOverlayController(
             addButton(column, "다시 검색") { openPairSelection() }
             addButton(column, "닫기") { closeMenu() }
         }
-        val at = IntArray(2)
-        thumb?.view?.getLocationOnScreen(at)
-        if (!showMenu(column, 316, at[0] + (thumb?.view?.width ?: dp(56)) + dp(8), at[1])) {
+        if (!showMenuBesideThumb(column, 316)) {
             onMenuVisibilityChanged(false)
         }
     }
@@ -506,9 +544,6 @@ internal class ThumbOverlayController(
             openPairSelection(stopped)
             return
         }
-        // Reposition only the control (not input). The safety check below still
-        // requires the exact displayed package, window IDs and bounds.
-        positionThumb(if (side == TouchSide.LEFT) approval.leftBounds else approval.rightBounds)
         closeMenu(notifyVisibility = false)
         val confirm = object : Runnable {
             override fun run() {
@@ -518,6 +553,7 @@ internal class ThumbOverlayController(
                 val issue = onConnectApps(side, approval)
                 if (thumb !== selectedThumb) return
                 if (issue == SafetyIssue.NONE) {
+                    positionThumb(approval.leftBounds, approval.rightBounds, side)
                     onMenuVisibilityChanged(false)
                 } else {
                     openPairSelection(issue)
@@ -653,17 +689,27 @@ internal class ThumbOverlayController(
             }, onTap = {})
         }
 
-        val frame = panel()
-        val canFoldPanel = pair.orientation == SplitOrientation.VERTICAL
-        val column = if (canFoldPanel) UiKit.column(context) else frame
-        val folded = if (canFoldPanel) UiKit.column(context).apply { visibility = View.GONE } else null
+        val bounds = safeWindowBounds()
+        val frame = panel(maxMenuHeight(bounds))
+        val column = UiKit.column(context)
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            addView(column)
+        }
+        // Only the settings body gives up height when the panel reaches the screen limit.
+        frame.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+        ))
+        val folded = if (pair.orientation == SplitOrientation.VERTICAL) {
+            UiKit.column(context).apply { visibility = View.GONE }
+                .also { UiKit.add(frame, it) }
+        } else null
         var expandedPosition: Pair<Int, Int>? = null
 
         fun setFolded(value: Boolean) {
             val controls = folded ?: return
-            val scroll = menu as? ScrollView ?: return
-            val layout = scroll.layoutParams as? WindowManager.LayoutParams ?: return
-            if (!calibrating) return
+            if (!calibrating || menu !== frame) return
+            val layout = frame.layoutParams as? WindowManager.LayoutParams ?: return
             // Keep the same attached modal and actual reference markers. A
             // position change affects only this panel, not input or calibration.
             if (value) {
@@ -679,7 +725,7 @@ internal class ThumbOverlayController(
                     view.getLocationOnScreen(at)
                     ScreenRect(at[0], at[1], at[0] + view.width, at[1] + view.height)
                 }.filter { it.isValid }
-                column.visibility = View.GONE
+                scroll.visibility = View.GONE
                 controls.visibility = View.VISIBLE
                 val width = layout.width.coerceAtMost(safe.width()).coerceAtLeast(1)
                 frame.measure(
@@ -691,8 +737,8 @@ internal class ThumbOverlayController(
                     width, frame.measuredHeight, obstacles, layout.x, layout.y, dp(4))
                 if (place == null) {
                     controls.visibility = View.GONE
-                    column.visibility = View.VISIBLE
-                    scroll.requestLayout()
+                    scroll.visibility = View.VISIBLE
+                    frame.requestLayout()
                     Toast.makeText(context, "기준점을 가리지 않는 패널 공간이 부족합니다.", Toast.LENGTH_SHORT).show()
                     return
                 }
@@ -701,40 +747,29 @@ internal class ThumbOverlayController(
                 layout.y = place.top
             } else {
                 val original = expandedPosition ?: return
-                column.visibility = View.VISIBLE
+                scroll.visibility = View.VISIBLE
                 controls.visibility = View.GONE
                 layout.x = original.first
                 layout.y = original.second
                 expandedPosition = null
             }
             try {
-                windowManager.updateViewLayout(scroll, layout)
+                windowManager.updateViewLayout(frame, layout)
             } catch (_: RuntimeException) {
                 // Do not continue editing with an uncertain overlay state.
                 endCalibration()
                 return
             }
-            scroll.requestLayout()
-            scroll.post { if (calibrating && menu === scroll) scroll.scrollTo(0, 0) }
+            frame.requestLayout()
+            if (!value) scroll.post { if (calibrating && menu === frame) scroll.scrollTo(0, 0) }
         }
         folded?.let { controls ->
-            UiKit.add(frame, column)
-            UiKit.add(frame, controls)
-            if (safeWindowBounds().width() >= dp(276) &&
-                context.resources.configuration.fontScale <= 1.3f) {
-                val actions = UiKit.panePair(context, 4, 0.66f)
-                addButton(actions.primary, "영점 설정 펼치기") { setFolded(false) }
-                addButton(actions.secondary, "취소") { endCalibration() }
-                UiKit.add(controls, actions.row)
-            } else {
-                addButton(controls, "영점 설정 펼치기") { setFolded(false) }
-                addButton(controls, "취소") { endCalibration() }
-            }
+            addButton(controls, "영점 설정 펼치기") { setFolded(false) }
         }
         UiKit.add(column, UiKit.text(context, palette, "영점 조절", 18f, true).apply {
             setPadding(dp(4), dp(4), dp(4), dp(8))
         })
-        if (canFoldPanel) {
+        if (folded != null) {
             addButton(column, "기준점 조절 · 패널 접기") { setFolded(true) }
         }
         val layoutLabel = if (pair.orientation == SplitOrientation.HORIZONTAL) {
@@ -852,7 +887,8 @@ internal class ThumbOverlayController(
         addNudge(vertical.primary, "위", 0f, -nudge)
         addNudge(vertical.secondary, "아래", 0f, nudge)
         UiKit.add(column, vertical.row)
-        addButton(column, "영점 저장", primary = true) {
+        val actions = UiKit.panePair(context, 8, 0.60f)
+        val saveButton = addButton(actions.primary, "영점 저장", primary = true) {
             val current = pairProvider().pair
             val redPoint = red?.let(::center)
             val whitePoint = white?.let(::center)
@@ -867,7 +903,9 @@ internal class ThumbOverlayController(
                     redPoint, whitePoint, safeInsetPx())
             } else null
             if (corrected == null) {
-                guideNotice.text = "터치점을 앱의 안전 입력 영역 안에 놓아 주세요."
+                val message = "터치점을 앱의 안전 입력 영역 안에 놓아 주세요."
+                guideNotice.text = message
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             } else {
                 if (!onCalibrationSaved(pair, side, corrected)) {
                     endCalibration()
@@ -881,10 +919,14 @@ internal class ThumbOverlayController(
                 Toast.makeText(context, "현재 연결과 방향의 영점을 저장했습니다.", Toast.LENGTH_SHORT).show()
             }
         }
-        val compactActions = safeWindowBounds().width() >= dp(300) &&
-            context.resources.configuration.fontScale <= 1.3f
-        val secondaryActions = if (compactActions) UiKit.panePair(context, 8, 0.5f) else null
-        addButton(secondaryActions?.primary ?: column, "영점 초기화") {
+        val cancelButton = addButton(actions.secondary, "취소") { endCalibration() }
+        for (button in listOf(saveButton, cancelButton)) {
+            button.setSingleLine(false)
+            button.ellipsize = null
+            button.setPadding(dp(8), button.paddingTop, dp(8), button.paddingBottom)
+        }
+        UiKit.add(frame, actions.row, topDp = 4)
+        addButton(column, "영점 초기화") {
             val reset = onCalibrationReset(pair, side)
             if (reset) {
                 guidePrefs.edit()
@@ -896,15 +938,12 @@ internal class ThumbOverlayController(
             endCalibration()
             Toast.makeText(context, if (reset) "현재 방향의 영점을 초기화했습니다." else "창이 변경되어 초기화할 수 없습니다. 다시 연결해 주세요.", Toast.LENGTH_LONG).show()
         }
-        addButton(secondaryActions?.secondary ?: column, "취소") { endCalibration() }
-        secondaryActions?.let { UiKit.add(column, it.row) }
 
-        val bounds = safeWindowBounds()
-        val panelWidth = dp(276)
+        val panelWidth = dp(276).coerceAtMost(bounds.width())
         val preferredX = if (pair.orientation == SplitOrientation.HORIZONTAL && bounds.width() >= dp(720)) {
             (pair.left.bounds.right + pair.right.bounds.left) / 2 - panelWidth / 2
         } else bounds.left + dp(10)
-        if (!showMenu(frame, 276, preferredX, bounds.top + dp(12))) {
+        if (!attachMenu(frame, bounds, panelWidth, preferredX, bounds.top + dp(12))) {
             endCalibration()
         }
     }
@@ -1155,7 +1194,15 @@ internal class ThumbOverlayController(
         minWidth = size
     }
 
-    private fun panel() = LinearLayout(context).apply {
+    private fun panel(maxHeight: Int? = null) = object : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val boundedHeightSpec = if (maxHeight != null &&
+                (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED ||
+                    View.MeasureSpec.getSize(heightMeasureSpec) > maxHeight)
+            ) View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST) else heightMeasureSpec
+            super.onMeasure(widthMeasureSpec, boundedHeightSpec)
+        }
+    }.apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(10), dp(10), dp(10), dp(10))
         background = GradientDrawable().apply {
@@ -1175,7 +1222,7 @@ internal class ThumbOverlayController(
     private fun safeWindowBounds(): Rect {
         val metrics = windowManager.currentWindowMetrics
         val bounds = metrics.bounds
-        val insets = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars())
+        val insets = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         val left = bounds.left + insets.left
         val top = bounds.top + insets.top
         return Rect(
@@ -1185,15 +1232,19 @@ internal class ThumbOverlayController(
         )
     }
 
-    private fun showMenu(
-        content: LinearLayout,
-        widthDp: Int,
-        requestedX: Int,
-        requestedY: Int,
-    ): Boolean {
+    private fun maxMenuHeight(safe: Rect): Int = (safe.height() - dp(8)).coerceAtLeast(1)
+
+    private fun showMenuBesideThumb(content: LinearLayout, widthDp: Int): Boolean {
+        val control = thumb?.view ?: return false
+        val position = IntArray(2)
+        control.getLocationOnScreen(position)
         val safe = safeWindowBounds()
-        val width = dp(widthDp).coerceAtMost(safe.width()).coerceAtLeast(1)
-        val availableHeight = (safe.height() - dp(8)).coerceAtLeast(1)
+        val width = dp(widthDp).coerceAtMost(safe.width())
+        val leftSpace = position[0] - safe.left - dp(8)
+        val right = position[0] + control.width + dp(8)
+        val rightSpace = safe.right - right
+        val x = if (rightSpace >= width || rightSpace >= leftSpace) right else position[0] - dp(8) - width
+        val availableHeight = maxMenuHeight(safe)
         val scrollView = object : ScrollView(context) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val maxHeight = View.MeasureSpec.makeMeasureSpec(
@@ -1206,11 +1257,15 @@ internal class ThumbOverlayController(
             isFillViewport = false
             addView(content)
         }
-        scrollView.measure(
+        return attachMenu(scrollView, safe, width, x, position[1])
+    }
+
+    private fun attachMenu(content: View, safe: Rect, width: Int, requestedX: Int, requestedY: Int): Boolean {
+        content.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(availableHeight, View.MeasureSpec.AT_MOST)
+            View.MeasureSpec.makeMeasureSpec(maxMenuHeight(safe), View.MeasureSpec.AT_MOST)
         )
-        val height = scrollView.measuredHeight.coerceAtLeast(1)
+        val height = content.measuredHeight.coerceAtLeast(1)
         val x = requestedX.coerceIn(
             safe.left, (safe.right - width).coerceAtLeast(safe.left)
         )
@@ -1219,10 +1274,10 @@ internal class ThumbOverlayController(
         )
         return try {
             windowManager.addView(
-                scrollView,
+                content,
                 params(width, WindowManager.LayoutParams.WRAP_CONTENT, x, y)
             )
-            menu = scrollView
+            menu = content
             true
         } catch (_: RuntimeException) {
             false

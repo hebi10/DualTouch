@@ -86,7 +86,7 @@ class SettingsActivity : Activity() {
         addSlider("Thumb 크기", "터치 영역은 최소 48dp입니다.",
             AppearanceRules.MIN_SIZE_DP, AppearanceRules.MAX_SIZE_DP,
             appearance.thumbSizeDp, "dp") { appearance.copy(thumbSizeDp = it) }
-        addSlider("Thumb 투명도", "최소 40% 불투명도를 유지합니다.",
+        addSlider("Thumb 불투명도", "값이 높을수록 뒤 화면이 덜 비칩니다.",
             AppearanceRules.MIN_OPACITY, AppearanceRules.MAX_OPACITY,
             appearance.thumbOpacityPercent, "%") { appearance.copy(thumbOpacityPercent = it) }
         addColors("Thumb 색상", appearance.thumbColor, isThumb = true) {
@@ -100,7 +100,7 @@ class SettingsActivity : Activity() {
         addSlider("터치 점 크기", "빨강과 흰색 기준점에 공통 적용됩니다.",
             AppearanceRules.MIN_SIZE_DP, AppearanceRules.MAX_SIZE_DP,
             appearance.markerSizeDp, "dp") { appearance.copy(markerSizeDp = it) }
-        addSlider("터치 점 투명도", "빨강과 흰색 기준점에 공통 적용됩니다.",
+        addSlider("터치 점 불투명도", "직접점과 자동점에 공통 적용됩니다.",
             AppearanceRules.MIN_OPACITY, AppearanceRules.MAX_OPACITY,
             appearance.markerOpacityPercent, "%") { appearance.copy(markerOpacityPercent = it) }
         addColors("직접 터치점 색상", appearance.directColor) {
@@ -112,7 +112,7 @@ class SettingsActivity : Activity() {
 
         UiKit.add(root, UiKit.sectionHeader(this, palette, "초기화"), topDp = 24)
         UiKit.add(root, UiKit.text(this, palette,
-            "표시 크기·색상·투명도만 초기화합니다. 터치 방향과 영점 보정값은 유지됩니다.",
+            "표시 크기·색상·불투명도만 초기화합니다. 터치 방향과 영점 보정값은 유지됩니다.",
             13f, secondary = true), topDp = 8)
         val reset = UiKit.action(this, palette, "표시 설정 기본값 복원", false)
         reset.setOnClickListener {

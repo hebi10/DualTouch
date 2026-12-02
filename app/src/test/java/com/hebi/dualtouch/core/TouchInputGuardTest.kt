@@ -73,6 +73,41 @@ class TouchInputGuardTest {
         assertEquals(DispatchPermission.BLOCKED, DispatchPermission.resolve(true, 0L, deadline))
     }
 
+    @Test fun aQueuedTapCannotUseAStaleInspectionOrAStoppedSession() {
+        val generation = DispatchGeneration()
+        val checked = generation.snapshot(deadline = 500L)
+        assertTrue(generation.valid(checked, now = 499L))
+        assertFalse(generation.valid(checked, now = 500L))
+        generation.windowsChanged(now = 120L)
+        assertFalse(generation.valid(checked, now = 499L))
+
+        val latest = generation.snapshot(deadline = 700L)
+        assertTrue(generation.valid(latest, now = 600L))
+        generation.invalidate()
+        assertFalse(generation.valid(latest, now = 601L))
+    }
+
+    @Test fun aQuietWindowCheckWaitsForNewEventsButKeepsItsOriginalBound() {
+        val generation = DispatchGeneration()
+        assertEquals(164L, generation.quietWindowCheckAt(100L, 64L, 160L))
+        generation.windowsChanged(now = 140L)
+        assertEquals(204L, generation.quietWindowCheckAt(100L, 64L, 160L))
+        generation.windowsChanged(now = 196L)
+        assertEquals(260L, generation.quietWindowCheckAt(100L, 64L, 160L))
+        generation.windowsChanged(now = 197L)
+        assertNull(generation.quietWindowCheckAt(100L, 64L, 160L))
+    }
+
+    @Test fun anInterruptedTapDoesNotReportAnUnconfirmedSubmissionAsComplete() {
+        assertEquals("직접 탭을 보내지 않았습니다.", TapProgress.CHECKING_DIRECT.interruptionNotice)
+        assertEquals("직접 탭 결과를 확인해 주세요. 자동 탭은 보내지 않았습니다.",
+            TapProgress.DIRECT_SUBMITTED.interruptionNotice)
+        assertEquals("직접 탭 전송은 끝났습니다. 자동 탭은 보내지 않았습니다.",
+            TapProgress.DIRECT_COMPLETED.interruptionNotice)
+        assertEquals("직접 탭 전송은 끝났습니다. 자동 탭 결과는 상대 앱에서 확인해 주세요.",
+            TapProgress.REPLICA_SUBMITTED.interruptionNotice)
+    }
+
     @Test fun timeBudgetAndFrameworkExceptionsFailClosed() {
         var clock = 0
         val result = inspectInputTree(

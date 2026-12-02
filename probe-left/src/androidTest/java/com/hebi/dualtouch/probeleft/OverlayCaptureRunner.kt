@@ -34,6 +34,7 @@ class OverlayCaptureRunner : Instrumentation() {
         private const val UPPER_TO_LOWER = "위쪽 직접 → 아래쪽 자동 연결"
         private const val CENTER = "중앙"
         private const val DUPLICATE_OBSERVATION_MS = 1500L
+        private val CONNECTION_LABELS = setOf("좌/우 선택 · 앱 연결", "분할 앱 연결")
     }
 
     private lateinit var automation: UiAutomation
@@ -156,13 +157,28 @@ class OverlayCaptureRunner : Instrumentation() {
         error("Timeout: $description")
     }
 
-    private data class VisibleNode(val pkg: String, val text: String, val description: String, val bounds: Rect)
+    private data class VisibleNode(
+        val pkg: String,
+        val text: String,
+        val description: String,
+        val bounds: Rect,
+        val className: String,
+        val enabled: Boolean,
+        val clickable: Boolean,
+        val checked: Boolean,
+    )
 
     private fun VisibleNode.isReadyThumb() = pkg == APP && text == "대기" &&
         description.startsWith("DualTouch 플로팅 버튼. 연결됨 · 실행 대기")
 
     private fun VisibleNode.isBlockedThumb() = pkg == APP && description.startsWith("DualTouch 플로팅 버튼.") &&
         (text == "오류" || (text == "대기" && description.startsWith("DualTouch 플로팅 버튼. 입력 일시 중지")))
+
+    private fun VisibleNode.isNativeAction(label: String): Boolean {
+        val minimum = (48 * targetContext.resources.displayMetrics.density).toInt()
+        return pkg == APP && text == label && className == "android.widget.Button" &&
+            enabled && clickable && bounds.width() >= minimum && bounds.height() >= minimum
+    }
 
     private fun visibleNodes(): List<VisibleNode> {
         val result = mutableListOf<VisibleNode>()
@@ -172,7 +188,8 @@ class OverlayCaptureRunner : Instrumentation() {
             node.getBoundsInScreen(rect)
             if (node.isVisibleToUser && !rect.isEmpty) {
                 result.add(VisibleNode(node.packageName?.toString().orEmpty(),
-                    node.text?.toString().orEmpty(), node.contentDescription?.toString().orEmpty(), rect))
+                    node.text?.toString().orEmpty(), node.contentDescription?.toString().orEmpty(), rect,
+                    node.className?.toString().orEmpty(), node.isEnabled, node.isClickable, node.isChecked))
             }
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
@@ -204,11 +221,13 @@ class OverlayCaptureRunner : Instrumentation() {
 
     // Use only an actual scrollable widget in the expected package, before enabling
     // touch mirroring. This avoids blind swipes or injected app preference changes.
-    private fun scrollForward(pkg: String, allowOverlay: Boolean = false): Boolean {
+    private fun scrollContent(pkg: String, allowOverlay: Boolean = false, forward: Boolean = true): Boolean {
+        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         fun scroll(node: AccessibilityNodeInfo, depth: Int): Boolean {
             if (depth > 40) return false
             if (node.packageName?.toString() == pkg && node.isVisibleToUser &&
-                node.isScrollable && node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                node.isScrollable && node.performAction(action)) {
                 return true
             }
             for (i in 0 until node.childCount) {
@@ -240,7 +259,7 @@ class OverlayCaptureRunner : Instrumentation() {
             }.getOrNull()
             if (found != null) return found
             if (attempt < 7) {
-                val moved = scrollForward(pkg, allowOverlay)
+                val moved = scrollContent(pkg, allowOverlay, forward = !allowOverlay || attempt < 4)
                 observations.put(JSONObject().put("scroll_stage", stage)
                     .put("attempt", attempt + 1).put("scroll_action_accepted", moved))
                 SystemClock.sleep(500)
@@ -509,7 +528,7 @@ class OverlayCaptureRunner : Instrumentation() {
                 SystemClock.sleep(900)
             } else if (attempt < 7) {
                 observations.put(JSONObject().put("system_service_search_attempt", attempt + 1)
-                    .put("scroll_action_accepted", scrollForward(SETTINGS)))
+                    .put("scroll_action_accepted", scrollContent(SETTINGS)))
                 SystemClock.sleep(600)
             }
         }
@@ -583,7 +602,18 @@ class OverlayCaptureRunner : Instrumentation() {
         // The ordinary screen capture independently checks the disclosure text.
         awaitNode("actual disclosure title") { it.pkg == APP && it.text == "접근성 권한" }
         awaitNode("actual disclosure decline option") { it.pkg == APP && it.text == "나중에" }
-        awaitNode("actual disclosure accept option") { it.pkg == APP && it.text == "동의하고 설정 열기" }
+        awaitNode("actual disabled disclosure accept option") {
+            it.pkg == APP && it.text == "동의하고 설정 열기" && !it.enabled
+        }
+        val acknowledgement = awaitNode("actual unchecked disclosure acknowledgment") {
+            it.pkg == APP && it.className == "android.widget.CheckBox" &&
+                it.text == "내용을 확인했으며 동의합니다" && it.enabled && !it.checked
+        }
+        tap(acknowledgement)
+        awaitNode("actual checked disclosure acknowledgment") {
+            it.pkg == APP && it.className == "android.widget.CheckBox" &&
+                it.text == "내용을 확인했으며 동의합니다" && it.checked
+        }
         clickControllerButton("동의하고 설정 열기")
         // Traverse the real system Settings UI, including its confirmation.
         // No settings-put, run-as preference writes, or direct service activation.
@@ -627,7 +657,8 @@ class OverlayCaptureRunner : Instrumentation() {
         fun text(value: String) = nodes.any { it.text == value }
         val valid = when (name) {
             "DES-06-thumb-ready" -> thumb?.isReadyThumb() == true
-            "DES-07-thumb-menu" -> text("실행") && text("좌/우 선택 · 앱 연결") && text("영점 조절") && nodes.any { it.text.startsWith("연결됨 · 실행 대기") }
+            "DES-07-thumb-menu" -> text("실행") && nodes.any { it.text in CONNECTION_LABELS } &&
+                text("영점 조절") && nodes.any { it.text.startsWith("연결됨 · 실행 대기") }
             "DES-08-pair-selection" -> text("현재 분할 앱 연결") && nodes.any { it.text.contains(LEFT) } && nodes.any { it.text.contains(RIGHT) } && nodes.any { it.text.endsWith("자동 연결") }
             "DES-09-thumb-running" -> thumb != null && Regex("(?:[1-9]|1[0-9]|20)초").matches(thumb.text) && thumb.description.contains("실행 중")
             "DES-10-calibration" -> text("영점 조절") &&
@@ -747,9 +778,9 @@ class OverlayCaptureRunner : Instrumentation() {
         SystemClock.sleep(1500)
         requireSplit()
         tap(thumb("연결"))
-        awaitNode("connection menu") { it.pkg == APP && it.text == "좌/우 선택 · 앱 연결" }
+        val connection = awaitNode("connection menu") { it.pkg == APP && it.text in CONNECTION_LABELS }
         recordOverlayInventory("menu_before_pair_selection")
-        tapText(APP, "좌/우 선택 · 앱 연결")
+        tap(connection)
         awaitNode("pair selection title") { it.pkg == APP && it.text == "현재 분할 앱 연결" }
         requireSplit()
         val approval = awaitPairApprovalAfterSearch()
@@ -789,6 +820,22 @@ class OverlayCaptureRunner : Instrumentation() {
             observations.put(JSONObject().put("approved_direction", "upper_to_lower"))
         }
         requireSplit()
+        if (scenario == "vertical-idle") {
+            val targetLabels = setOf("좌상", "우상", CENTER, "좌하", "우하")
+            waitFor("ready Thumb leaves all ten probe buttons clear", 5000) {
+                val nodes = visibleNodes()
+                val button = nodes.singleOrNull { it.isReadyThumb() } ?: return@waitFor false
+                val targets = nodes.filter {
+                    it.pkg in setOf(LEFT, RIGHT) && it.text in targetLabels &&
+                        it.className == "android.widget.Button" && it.clickable && it.enabled
+                }
+                targets.size == 2 * targetLabels.size &&
+                    targets.filter { it.pkg == LEFT }.map { it.text }.toSet() == targetLabels &&
+                    targets.filter { it.pkg == RIGHT }.map { it.text }.toSet() == targetLabels &&
+                    targets.none { Rect.intersects(button.bounds, it.bounds) }
+            }
+            observations.put(JSONObject().put("vertical_thumb_probe_targets_uncovered", true))
+        }
         if (captureDesigns) screenshot("DES-06-thumb-ready", "approved pair; input not running")
         tap(thumb("대기"))
         val menu = awaitNode("ready menu or safety block") {
@@ -797,6 +844,9 @@ class OverlayCaptureRunner : Instrumentation() {
         check(!menu.isBlockedThumb()) { "Ready menu blocked: ${menu.description}" }
         awaitNode("execute button") { it.pkg == APP && it.text == "실행" }
         awaitNode("calibration button") { it.pkg == APP && it.text == "영점 조절" }
+        if (usesVerticalSplit) {
+            awaitNode("actual vertical connection menu label") { it.pkg == APP && it.text == "분할 앱 연결" }
+        }
         requireSplit()
         if (captureDesigns) screenshot("DES-07-thumb-menu", "approved pair; three actions")
     }
@@ -808,9 +858,12 @@ class OverlayCaptureRunner : Instrumentation() {
             ?: return false
         val automatic = nodes.singleOrNull { it.text == "자동" && it.description.startsWith("자동 터치 보정점") }
             ?: return false
-        if (nodes.none { it.text == "영점 설정 펼치기" } ||
+        val save = nodes.singleOrNull { it.isNativeAction("영점 저장") } ?: return false
+        val cancel = nodes.singleOrNull { it.isNativeAction("취소") } ?: return false
+        if (Rect.intersects(save.bounds, cancel.bounds) ||
+            nodes.none { it.isNativeAction("영점 설정 펼치기") } ||
             nodes.none { it.text == "보정" && it.description.startsWith("DualTouch 플로팅 버튼.") } ||
-            nodes.any { it.text == "영점 저장" || it.text == "실행" || it.text.startsWith("중앙 기준선 위치:") }) return false
+            nodes.any { it.text == "실행" || it.text == "영점 초기화" || it.text.startsWith("중앙 기준선 위치:") }) return false
         val panels = mutableListOf<Rect>()
         for (window in automation.windows) {
             if (window.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
@@ -828,13 +881,11 @@ class OverlayCaptureRunner : Instrumentation() {
             } finally { root.recycle() }
         }
         val panel = panels.singleOrNull() ?: return false
-        return !panel.isEmpty && !Rect.intersects(panel, direct.bounds) &&
-            !Rect.intersects(panel, automatic.bounds)
+        return !panel.isEmpty && panel.contains(save.bounds) && panel.contains(cancel.bounds) &&
+            !Rect.intersects(panel, direct.bounds) && !Rect.intersects(panel, automatic.bounds)
     }
 
-    private fun captureCalibration() {
-        stage = "calibration"
-        val approvedSplit = if (scenario == "vertical-idle") exactProbeWindows() else null
+    private fun openCalibration() {
         recordOverlayInventory("before_calibration")
         tapText(APP, "영점 조절")
         val calibrationResult = awaitNode("calibration entry outcome", 15000) {
@@ -846,8 +897,14 @@ class OverlayCaptureRunner : Instrumentation() {
             error("Calibration blocked: " + calibrationResult.description)
         }
         awaitNode("automatic reference") { it.pkg == APP && it.text == "자동" && it.description.startsWith("자동 터치 보정점") }
-        awaitNode("guide position") { it.pkg == APP && it.text.startsWith("중앙 기준선 위치:") }
         awaitNode("calibration title") { it.pkg == APP && it.text == "영점 조절" }
+    }
+
+    private fun captureCalibration() {
+        stage = "calibration"
+        val approvedSplit = exactProbeWindows()
+        openCalibration()
+        awaitWithScroll(APP, "guide position", allowOverlay = true) { it.text.startsWith("중앙 기준선 위치:") }
         recordOverlayInventory("calibration_visible")
         requireSplit()
         if (scenario == "vertical-idle") {
@@ -863,7 +920,9 @@ class OverlayCaptureRunner : Instrumentation() {
         if (scenario == "vertical-idle") {
             stage = "vertical calibration / fold panel"
             tapText(APP, "기준점 조절 · 패널 접기")
-            waitFor("folded panel does not cover either actual marker", 12000) { verticalMarkersUncovered() }
+            waitFor("folded panel keeps native actions visible and both actual markers clear", 12000) {
+                verticalMarkersUncovered()
+            }
             requireVerticalSplit()
             screenshot("QA-vertical-markers-uncovered", "actual calibration panel folded; both marker bounds unobstructed", false)
             check(verticalMarkersUncovered()) { "Marker visibility changed during capture" }
@@ -877,46 +936,112 @@ class OverlayCaptureRunner : Instrumentation() {
             }
             observations.put(JSONObject().put("vertical_calibration_panel_reexpanded", true))
             verifyHorizontalCalibrationNudge()
+            cancelCalibration(approvedSplit)
+            requireVerticalSplit()
+            observations.put(JSONObject().put("vertical_calibration_verified", true)
+                .put("calibration_pair_unchanged", true))
+        } else {
+            verifyShortLandscapeCalibration(approvedSplit)
         }
+    }
+
+    private fun calibrationButton(label: String): VisibleNode =
+        awaitNode("fully visible native calibration $label", 5000) { it.isNativeAction(label) }
+
+    private fun calibrationActions(): Pair<Rect, Rect> {
+        val nodes = visibleNodes()
+        val save = checkNotNull(nodes.singleOrNull { it.isNativeAction("영점 저장") }) {
+            "Calibration Save needs a visible native 48dp target"
+        }.bounds
+        val cancel = checkNotNull(nodes.singleOrNull { it.isNativeAction("취소") }) {
+            "Calibration Cancel needs a visible native 48dp target"
+        }.bounds
+        check(!Rect.intersects(save, cancel)) { "Calibration Save and Cancel overlap" }
+        return save to cancel
+    }
+
+    private fun calibrationOffset() = awaitWithScroll(APP, "calibration offset", allowOverlay = true) {
+        it.text.startsWith("보정값:")
+    }.text
+
+    private fun reopenCalibration() {
+        tap(thumb("대기"))
+        openCalibration()
+    }
+
+    private fun verifyShortLandscapeCalibration(approvedSplit: Set<ProbeWindowIdentity>) {
+        stage = "short landscape calibration / save"
+        check(approvedSplit.maxOf { it.bounds.right } - approvedSplit.minOf { it.bounds.left } > 1200 &&
+            approvedSplit.maxOf { it.bounds.bottom } - approvedSplit.minOf { it.bounds.top } <= 960) {
+            "Expected the configured short landscape split"
+        }
+        val actions = calibrationActions()
+        val initial = calibrationOffset()
+        verifyHorizontalCalibrationNudge()
+        val changed = calibrationOffset()
+        check(changed != initial) { "Calibration draft did not change" }
+        check(calibrationActions() == actions) { "Calibration footer moved when the body scrolled" }
+        tap(calibrationButton("영점 저장"))
+        awaitCalibrationExit(approvedSplit)
+
+        stage = "short landscape calibration / confirm saved value on reopen"
+        reopenCalibration()
+        awaitWithScroll(APP, "saved calibration", allowOverlay = true) { it.text == "저장된 영점 있음" }
+        val saved = calibrationOffset()
+        check(saved == changed) { "Reopened calibration did not restore the saved value" }
+        verifyHorizontalCalibrationNudge()
+        check(calibrationOffset() != saved) { "The draft must change before cancellation" }
+        cancelCalibration(approvedSplit)
+
+        stage = "short landscape calibration / reopen after cancelling changed draft"
+        reopenCalibration()
+        awaitWithScroll(APP, "saved calibration after cancellation", allowOverlay = true) {
+            it.text == "저장된 영점 있음"
+        }
+        check(calibrationOffset() == saved) { "Cancellation changed the previously saved calibration" }
+        cancelCalibration(approvedSplit)
+        observations.put(JSONObject().put("short_landscape_calibration_verified", true)
+            .put("calibration_native_footer_targets_48dp", true)
+            .put("calibration_saved_value_restored", true)
+            .put("calibration_cancel_kept_saved_value", true)
+            .put("calibration_pair_unchanged", true))
+    }
+
+    private fun cancelCalibration(approvedSplit: Set<ProbeWindowIdentity>) {
         stage = "calibration / cancel"
-        awaitWithScroll(APP, "취소", allowOverlay = true) { it.text == "취소" }
-        // A sliver of a clipped button can be marked visible. Invoke the
-        // enabled native button in the calibration window using accessibility.
-        check(automation.windows.any {
-            it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && clickVisibleButton(it, "취소")
-        }) { "Calibration overlay did not accept its Cancel button action" }
-        observations.put(JSONObject().put("calibration_cancel_action_accepted", true))
+        tap(calibrationButton("취소"))
+        val idle = awaitCalibrationExit(approvedSplit)
+        observations.put(JSONObject().put("calibration_cancel_action_accepted", true)
+            .put("calibration_cancel_thumb_state", idle.description))
+    }
+
+    private fun awaitCalibrationExit(approvedSplit: Set<ProbeWindowIdentity>): VisibleNode {
         // Let the real post-cancel inspection run without competing full-tree
         // observer polling during its 500 ms safety budget. No product deadline,
         // pair approval, or fail-closed condition is changed.
         SystemClock.sleep(1000)
-        val exitState = awaitNode("actual calibration cancellation result", 15000) {
+        val exitState = awaitNode("actual calibration exit result", 15000) {
             it.isReadyThumb() || it.isBlockedThumb()
         }
-        observations.put(JSONObject().put("calibration_cancel_thumb_state", exitState.description))
+        observations.put(JSONObject().put("calibration_exit_thumb_state", exitState.description))
         check(exitState.isReadyThumb()) {
-            "Calibration cancellation did not restore approved idle state: " + exitState.description
+            "Calibration exit did not restore approved idle state: " + exitState.description
         }
         requireSplit()
         check(visibleNodes().none { it.pkg == APP &&
             (it.description.startsWith("직접 터치 보정점") ||
                 it.description.startsWith("자동 터치 보정점") || it.text == "영점 저장") }) {
-            "Calibration controls remained after cancellation"
+            "Calibration controls remained after exit"
         }
-        if (scenario == "vertical-idle") {
-            requireVerticalSplit()
-            check(exactProbeWindows() == approvedSplit) { "Calibration cancel changed the approved split" }
-            val probes = visibleNodes()
-            check(probeCenterCount(probes, LEFT) == 0 && probeCenterCount(probes, RIGHT) == 0) {
-                "Calibration cancel delivered an unintended probe click"
-            }
-            observations.put(JSONObject().put("vertical_calibration_verified", true)
-                .put("calibration_pair_unchanged", true))
+        check(exactProbeWindows() == approvedSplit) { "Calibration exit changed the approved split" }
+        val probes = visibleNodes()
+        check(probeCenterCount(probes, LEFT) == 0 && probeCenterCount(probes, RIGHT) == 0) {
+            "Calibration delivered an unintended probe click"
         }
+        return exitState
     }
 
     private fun verifyHorizontalCalibrationNudge() {
-        stage = "vertical calibration / automatic marker nudge"
         val left = awaitWithScroll(APP, "accessible automatic marker left nudge", allowOverlay = true) {
             it.text == "왼쪽" && it.description == "자동점 미세 이동, 왼쪽"
         }
@@ -933,7 +1058,7 @@ class OverlayCaptureRunner : Instrumentation() {
             updated.marker("직접") == direct && actual != null &&
                 actual.centerX() < automatic.centerX() && actual.centerY() == automatic.centerY()
         }
-        requireVerticalSplit()
+        requireSplit()
         observations.put(JSONObject().put("horizontal_calibration_nudge_verified", true))
     }
 
@@ -971,7 +1096,8 @@ class OverlayCaptureRunner : Instrumentation() {
     private fun verifyVerticalTouch() {
         stage = "vertical touch fixture"
         requireVerticalSplit()
-        val windows = probeWindows()
+        val approvedSplit = exactProbeWindows()
+        val windows = approvedSplit.associate { it.pkg to it.bounds }
         val (upper, lower) = windows.entries.sortedBy { it.value.top }
         val before = visibleNodes()
         check(probeCenterCount(before, upper.key) == 0 && probeCenterCount(before, lower.key) == 0) {
@@ -989,7 +1115,7 @@ class OverlayCaptureRunner : Instrumentation() {
         stage = "vertical touch input"
         startCountdown()
         val countdownObservedAt = SystemClock.uptimeMillis()
-        check(probeWindows() == windows) { "Approved split moved after arming" }
+        check(exactProbeWindows() == approvedSplit) { "Approved split changed after arming" }
         val ready = visibleNodes()
         check(probeCenterCount(ready, upper.key) == 0 && probeCenterCount(ready, lower.key) == 0) {
             "Probe counts changed before the test touch"
@@ -1007,7 +1133,7 @@ class OverlayCaptureRunner : Instrumentation() {
         SystemClock.sleep(4500)
 
         fun readCounts(): Pair<Int, Int> {
-            check(probeWindows() == windows) { "Approved split moved during verification" }
+            check(exactProbeWindows() == approvedSplit) { "Approved split changed during verification" }
             val nodes = visibleNodes()
             return probeCenterCount(nodes, upper.key) to probeCenterCount(nodes, lower.key)
         }
@@ -1029,6 +1155,7 @@ class OverlayCaptureRunner : Instrumentation() {
             .put("upper_center_before", 0).put("lower_center_before", 0)
             .put("upper_center_after", expected.first).put("lower_center_after", expected.second)
             .put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
+            .put("approved_window_identity_preserved", true)
             .put("session_expired", false)
         observations.put(proof)
 
@@ -1103,7 +1230,7 @@ class OverlayCaptureRunner : Instrumentation() {
         stage = "home-return / close ready menu"
         tap(thumb("대기"))
         waitFor("closed ready menu") {
-            visibleNodes().none { it.pkg == APP && it.text == "좌/우 선택 · 앱 연결" }
+            visibleNodes().none { it.pkg == APP && it.text in CONNECTION_LABELS }
         }
         requireSplit()
         stage = "home-return / actual window change"
@@ -1116,10 +1243,24 @@ class OverlayCaptureRunner : Instrumentation() {
         check(homeAfterWindowChangeVisible()) { "Home state changed after capture" }
         observations.put(JSONObject().put("home_return_safe_state_verified", true)
             .put("original_connected_home_design_verified", false))
+        stage = "home-return / primary split reconnection guide"
+        val guide = awaitNode("visible native split reconnection guide action") {
+            it.isNativeAction("분할 화면 연결 안내")
+        }
+        tap(guide)
+        awaitNode("actual split connection guide destination") {
+            it.pkg == APP && it.text == "실제 분할 앱 연결"
+        }
+        awaitWithScroll(APP, "reconnection instruction using the floating button") {
+            it.text.contains("좌/우 선택 · 앱 연결")
+        }
+        shell("input keyevent KEYCODE_BACK")
+        waitFor("home still has no stale approval after reading the guide") { homeAfterWindowChangeVisible() }
+        observations.put(JSONObject().put("home_reconnection_guide_verified", true))
         stage = "home-return / hide floating"
         val labels = visibleNodes().filter { it.pkg == APP }.map { it.text }
         val safeHomeLabel = labels.firstOrNull { it in setOf(
-            "입력 중지", "분할 앱 연결 필요", "플로팅 표시 대기", "접근성 권한 필요"
+            "입력 중지", "분할 앱 연결 필요", "분할 앱 다시 연결 필요", "플로팅 표시 대기", "접근성 권한 필요"
         ) }
         observations.put(JSONObject().put("actual_safe_home_status", safeHomeLabel ?: JSONObject.NULL))
         if ("플로팅 숨기기" in labels) {
@@ -1143,6 +1284,7 @@ class OverlayCaptureRunner : Instrumentation() {
         stage = "$name / emergency stop"
         // Never start another scenario until the controller and any armed input
         // have actually stopped. No automatic reactivation of a failed run.
+        val approvedSplit = exactProbeWindows()
         recordOverlayInventory("before_emergency_stop_$name")
         val currentThumb = awaitNode("actual controller before emergency stop", 2000) {
             it.pkg == APP && it.description.startsWith("DualTouch 플로팅 버튼.")
@@ -1183,7 +1325,13 @@ class OverlayCaptureRunner : Instrumentation() {
         }
         recordOverlayInventory("after_emergency_stop_$name")
         requireSplit()
+        check(exactProbeWindows() == approvedSplit) { "Emergency stop changed a probe window" }
+        val probeNodes = visibleNodes()
+        check(probeCenterCount(probeNodes, LEFT) == 0 && probeCenterCount(probeNodes, RIGHT) == 0) {
+            "Emergency stop produced an unintended probe click"
+        }
         observations.put(JSONObject().put("scenario", name).put("emergency_stop_overlay_removed", true))
+        observations.put(JSONObject().put("emergency_stop_probe_safety_verified", true))
         if (name == "countdown") screenshot("QA-stopped", "emergency stop; both probe windows remain", false)
     }
 

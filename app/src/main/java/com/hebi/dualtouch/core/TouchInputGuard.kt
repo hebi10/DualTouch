@@ -16,6 +16,13 @@ internal enum class DispatchPermission {
     }
 }
 
+internal enum class TapProgress(val interruptionNotice: String) {
+    CHECKING_DIRECT("직접 탭을 보내지 않았습니다."),
+    DIRECT_SUBMITTED("직접 탭 결과를 확인해 주세요. 자동 탭은 보내지 않았습니다."),
+    DIRECT_COMPLETED("직접 탭 전송은 끝났습니다. 자동 탭은 보내지 않았습니다."),
+    REPLICA_SUBMITTED("직접 탭 전송은 끝났습니다. 자동 탭 결과는 상대 앱에서 확인해 주세요."),
+}
+
 internal data class TapStart(
     val point: TapPoint,
     val downTime: Long,

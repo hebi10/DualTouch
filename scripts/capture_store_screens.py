@@ -14,8 +14,19 @@ PACKAGE = "com.hebi.dualtouch"
 OUTPUT = Path("qa/store-screenshots")
 OUTPUT.mkdir(parents=True, exist_ok=True)
 records = []
+consent_checks = []
 fixture_launcher_recovered = False
 fixture_messages_recovered = False
+CONSENT_CHECK = "내용을 확인했으며 동의합니다"
+CONSENT_PROCEED = "동의하고 설정 열기"
+CONSENT_DECLINE = "나중에"
+CONSENT_OVERVIEW = (
+    "두 앱에 짧은 탭 전달",
+    "화면 저장·전송 없음",
+    "원래 터치 취소 가능",
+    "설정에서 직접 켜기",
+)
+CONSENT_SCROLL_HINT = "스크롤해 자세히 보기"
 
 def prepare_fixture():
     # This script changes display configuration and must only run in disposable CI.
@@ -213,14 +224,90 @@ def launch():
     time.sleep(2)
 
 
+def consent_controls(tree, checked):
+    density_dpi = int(re.findall(r"(\d+)", shell("wm", "density"))[-1])
+    minimum = 48 * density_dpi / 160
+    controls = {}
+    leaves = list(tree.iter("node"))
+    for label, class_name in ((CONSENT_CHECK, "android.widget.CheckBox"),
+                              (CONSENT_DECLINE, "android.widget.Button"),
+                              (CONSENT_PROCEED, "android.widget.Button")):
+        matches = [node for node in leaves
+                   if node.get("package") == PACKAGE and node.get("class") == class_name
+                   and node.get("text") == label]
+        assert len(matches) == 1, f"Expected one native consent control: {label}"
+        node = matches[0]
+        bounds = tuple(map(int, re.findall(r"\d+", node.get("bounds", ""))))
+        assert len(bounds) == 4 and bounds[2] - bounds[0] >= minimum and bounds[3] - bounds[1] >= minimum, (
+            f"Consent control lacks a visible 48dp target: {label}"
+        )
+        enabled = label != CONSENT_PROCEED or checked
+        assert (node.get("enabled") == "true") == enabled, f"Unexpected control availability: {label}"
+        if label == CONSENT_CHECK:
+            assert node.get("checkable") == "true" and (node.get("checked") == "true") == checked, (
+                "Consent checkbox state differs"
+            )
+        for other in controls.values():
+            assert bounds[3] <= other[1] or other[3] <= bounds[1] or bounds[2] <= other[0] or other[2] <= bounds[0], (
+                "Consent targets overlap"
+            )
+        controls[label] = bounds
+    return controls
+
+
+def verify_consent_overview(tree):
+    expected = {"접근성 권한", CONSENT_SCROLL_HINT, *CONSENT_OVERVIEW}
+    for scroll in tree.iter("node"):
+        if scroll.get("package") != PACKAGE or scroll.get("class") != "android.widget.ScrollView":
+            continue
+        viewport = tuple(map(int, re.findall(r"\d+", scroll.get("bounds", ""))))
+        if len(viewport) != 4:
+            continue
+        complete = set()
+        for node in scroll.iter("node"):
+            label = node.get("text")
+            if label not in expected or node.get("class") != "android.widget.TextView":
+                continue
+            bounds = tuple(map(int, re.findall(r"\d+", node.get("bounds", ""))))
+            # UIAutomator can expose a node's full text even if only a few
+            # pixels are visible. A label touching the bottom can be clipped.
+            if len(bounds) == 4 and viewport[1] <= bounds[1] < bounds[3] < viewport[3]:
+                complete.add(label)
+        if complete == expected:
+            return
+    raise AssertionError("Initial consent overview or scroll hint is clipped")
+
+
+def verify_disclosure_details():
+    remaining = {"사용 목적", "일시적으로 확인하는 정보", "자동 입력의 제한과 위험", "Android 설정"}
+    for _ in range(18):
+        tree = nodes()
+        remaining -= visible_texts(tree)
+        if not remaining:
+            return
+        swipe_content(tree)
+    raise AssertionError(f"Missing consent details: {sorted(remaining)}")
+
+
+def verify_consent_checkbox():
+    controls = consent_controls(nodes(), checked=False)
+    # A physical tap on the disabled positive CTA must leave this dialog active.
+    left, top, right, bottom = controls[CONSENT_PROCEED]
+    shell("input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+    time.sleep(0.5)
+    consent_controls(nodes(), checked=False)
+    tap(CONSENT_CHECK)
+    consent_controls(nodes(), checked=True)
+
+
 def verify_accessibility_settings():
-    action = "동의하고 설정 열기"
-    tap("나중에")
+    tap(CONSENT_DECLINE)
     assert not any(
-        node.get("text") == action for node in nodes().iter("node")
+        node.get("text") == CONSENT_PROCEED for node in nodes().iter("node")
     ), "Dismissal did not return to the app without permission"
     tap("접근성 권한 설정")
-    tap(action)
+    verify_consent_checkbox()
+    tap(CONSENT_PROCEED)
     for _ in range(10):
         activities = shell("dumpsys", "activity", "activities")
         if re.search(r"(?:topResumedActivity|mResumedActivity).*com\.android\.settings/.*Accessibility", activities):
@@ -289,10 +376,11 @@ try:
     capture("phone-03c-settings-bottom-light")
     launch()
     tap("접근성 권한 설정")
-    disclosure = " ".join(node.get("text", "") for node in nodes().iter("node"))
-    assert "사용 목적" in disclosure and "일시적으로 확인하는 정보" in disclosure, "Grouped consent disclosure missing"
+    verify_consent_overview(nodes())
     capture("phone-04-disclosure-light")
+    verify_disclosure_details()
     verify_accessibility_settings()
+    consent_checks.append({"viewport": "phone", "system_settings_after_explicit_consent": True})
     tap("분할 화면 안내")
     capture("phone-05-guide-light")
     scroll_to_visible_text("상하")
@@ -352,22 +440,15 @@ try:
             scroll_to_visible_text("접근성 권한 안내", max_steps=25)
             tap("접근성 권한 안내")
             dialog_nodes = nodes()
-            # Mere accessibility-node existence is insufficient: both actual
-            # buttons need fully visible >=48dp targets, not a clipped sliver.
-            density_dpi = int(re.findall(r"(\d+)", shell("wm", "density"))[-1])
-            minimum = 48 * density_dpi / 160
-            choices = {}
-            for n in dialog_nodes.iter("node"):
-                if n.get("package") == PACKAGE and n.get("class") == "android.widget.Button" and n.get("text") in {"나중에", "동의하고 설정 열기"}:
-                    bounds = list(map(int, re.findall(r"\d+", n.get("bounds", ""))))
-                    if len(bounds) == 4 and n.get("enabled") == "true" and bounds[2]-bounds[0] >= minimum and bounds[3]-bounds[1] >= minimum:
-                        choices[n.get("text")] = bounds
-            assert set(choices) == {"나중에", "동의하고 설정 열기"}, "Consent actions need fully accessible 48dp targets"
-            first, second = choices.values()
-            assert first[3] <= second[1] or second[3] <= first[1] or first[2] <= second[0] or second[2] <= first[0], "Consent actions overlap"
+            verify_consent_overview(dialog_nodes)
+            consent_controls(dialog_nodes, checked=False)
             capture(label + "-disclosure")
-            tap("나중에")
-            assert not any(n.get("text") == "동의하고 설정 열기" for n in nodes().iter("node")), "Consent dismissal failed"
+            verify_consent_checkbox()
+            tap(CONSENT_DECLINE)
+            assert not any(n.get("text") == CONSENT_PROCEED for n in nodes().iter("node")), "Consent dismissal failed"
+            consent_checks.append({"viewport": label, "initial_overview_visible": True,
+                                   "native_targets_at_least_48dp": True, "disabled_before_checkbox": True,
+                                   "enabled_after_checkbox": True, "decline_returned_to_app": True})
     completed = True
 finally:
     (OUTPUT / "capture-metadata.json").write_text(json.dumps({
@@ -382,6 +463,7 @@ finally:
         "physical_foldable_verified": False,
         "completed": completed,
         "captures": records,
+        "consent_checks": consent_checks,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     if original_font is not None:
         if original_font == "null":
