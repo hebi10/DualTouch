@@ -89,13 +89,13 @@ class TouchInputGuardTest {
 
     @Test fun aQuietWindowCheckWaitsForNewEventsButKeepsItsOriginalBound() {
         val generation = DispatchGeneration()
-        assertEquals(164L, generation.quietWindowCheckAt(100L, 64L, 160L))
+        assertEquals(164L, generation.nextWindowCheckAt(100L, 64L, 160L))
         generation.windowsChanged(now = 140L)
-        assertEquals(204L, generation.quietWindowCheckAt(100L, 64L, 160L))
+        assertEquals(204L, generation.nextWindowCheckAt(100L, 64L, 160L))
         generation.windowsChanged(now = 196L)
-        assertEquals(260L, generation.quietWindowCheckAt(100L, 64L, 160L))
+        assertEquals(260L, generation.nextWindowCheckAt(100L, 64L, 160L))
         generation.windowsChanged(now = 197L)
-        assertNull(generation.quietWindowCheckAt(100L, 64L, 160L))
+        assertEquals(260L, generation.nextWindowCheckAt(100L, 64L, 160L))
     }
 
     @Test fun onlyUncertainEventInspectionsCanWaitForTheNextFullCheck() {

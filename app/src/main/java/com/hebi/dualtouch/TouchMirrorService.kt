@@ -842,23 +842,21 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun waitForReplicaWindowSettle(replica: WindowTap, token: Long, recheck: Boolean = false) {
         // Android's gesture callback can arrive before the app has posted its
-        // content/focus events. Let that burst drain before a fresh inspection.
+        // content/focus events. Briefly coalesce the burst before a fresh full
+        // inspection. A busy queue can delay the read but cannot replace it.
         val startedAt = SystemClock.uptimeMillis()
         val verify = object : Runnable {
             override fun run() {
                 if (!allowDispatch(token) {
                     stop("원래 탭 이후 입력 상태가 바뀌어 자동 탭을 생략했습니다.")
                 }) return
-                val nextCheckAt = dispatchGeneration.quietWindowCheckAt(
+                val nextCheckAt = dispatchGeneration.nextWindowCheckAt(
                     startedAt, REPLICA_QUIET_MS, REPLICA_SETTLE_LIMIT_MS
                 )
-                when {
-                    nextCheckAt == null -> {
-                        logDispatchBlock("replica", "WINDOW_EVENTS_NOT_QUIET")
-                        stopForInspection(SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
-                    }
-                    SystemClock.uptimeMillis() < nextCheckAt -> handler.postAtTime(this, nextCheckAt)
-                    else -> replayReplica(replica, token, recheck)
+                if (SystemClock.uptimeMillis() < nextCheckAt) {
+                    handler.postAtTime(this, nextCheckAt)
+                } else {
+                    replayReplica(replica, token, recheck)
                 }
             }
         }
