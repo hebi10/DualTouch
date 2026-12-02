@@ -159,7 +159,7 @@ internal class ThumbOverlayController(
                 runningProvider() -> "누르면 메뉴를 엽니다."
                 else -> "누르면 메뉴를 엽니다. 끌어서 옮길 수 있습니다."
             }
-            val description = "DualTouch 플로팅 버튼. ${state.description}. $action"
+            val description = "DualTouch 플로팅 버튼. ${state.description.trimEnd('.')}. $action"
             if (view.contentDescription?.toString() != description) view.contentDescription = description
         }
         menuStateLabel?.let { label ->

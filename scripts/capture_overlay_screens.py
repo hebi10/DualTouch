@@ -25,7 +25,7 @@ VERTICAL_TOUCH = "vertical-touch"
 INSPECTION_TIMING = re.compile(
     r"inspection total_ms=(?P<total_ms>\d+) windows_ms=\d+ app_root_ms=\d+ overlay_root_ms=\d+ "
     r"tree_ms=\d+ work_area_ms=\d+ other_ms=\d+ outcome=(?P<outcome>complete|timeout|exception)"
-    r"(?: stage=(?P<stage>direct|replica|other))?"
+    r"(?: stage=(?P<stage>direct(?:_recheck)?|replica(?:_recheck)?|other))?"
 )
 assert SCENARIO in set(SCENARIO_CAPTURE) | IDLE_SCENARIOS | {VERTICAL_TOUCH}
 EXPECTED = COMMON | ({SCENARIO_CAPTURE[SCENARIO]} if SCENARIO in SCENARIO_CAPTURE else set())
@@ -301,8 +301,14 @@ def verify_vertical_touch(report, command, requested, callbacks):
 
     timings = [INSPECTION_TIMING.fullmatch(line).groupdict() for line in inspection_timing_lines()]
     touch_timings = [{"stage": item["stage"], "outcome": item["outcome"], "total_ms": int(item["total_ms"])}
-                     for item in timings if item["stage"] in ("direct", "replica")]
-    assert [item["stage"] for item in touch_timings] == ["direct", "replica"], "Expected one direct and one replica inspection"
+                     for item in timings if item["stage"] not in (None, "other")]
+    stages = tuple(item["stage"] for item in touch_timings)
+    assert stages in {
+        ("direct", "replica"),
+        ("direct", "direct_recheck", "replica"),
+        ("direct", "replica", "replica_recheck"),
+        ("direct", "direct_recheck", "replica", "replica_recheck"),
+    }, "Expected one direct and one replica inspection with at most one recheck each"
     assert all(item["outcome"] == "complete" and item["total_ms"] <= 500
                for item in touch_timings), "Touch inspection did not complete within 500ms"
     report["touch_inspection_timings"] = touch_timings

@@ -694,8 +694,18 @@ class TouchMirrorService : AccessibilityService() {
         if (!setCapture(false)) return
         dispatching = true
         handler.removeCallbacks(contentRefresh)
+        verifyDirectTap(down, touch, token)
+    }
+
+    private fun verifyDirectTap(down: TapPoint, touch: TapPoint, token: Long, recheck: Boolean = false) {
+        if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
+        // This replaces an expired window check for the same still-unsent
+        // gesture. A failed inspection or a cancelled session never retries.
+        val revalidate: (() -> Unit)? = if (recheck) null else {
+            { verifyDirectTap(down, touch, token, recheck = true) }
+        }
         val snapshot = dispatchGeneration.snapshot(SystemClock.uptimeMillis() + INSPECTION_BUDGET_MS)
-        val inspection = inspectWindows(InspectionUse.DIRECT)
+        val inspection = inspectWindows(if (recheck) InspectionUse.DIRECT_RECHECK else InspectionUse.DIRECT)
         if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
         val issue = activePairIssue(inspection.assessment)
         if (issue != null) {
@@ -726,7 +736,7 @@ class TouchMirrorService : AccessibilityService() {
         }
 
         if (original.window == target) {
-            replayGesture(original, null, snapshot)
+            replayGesture(original, null, snapshot, revalidate)
             return
         }
         val mapped = CoordinateMapper.map(source.bounds, target.bounds, touch.x, touch.y,
@@ -738,7 +748,7 @@ class TouchMirrorService : AccessibilityService() {
             else -> null
         }
         if (blockedReason != null) {
-            replayGesture(original, null, snapshot, blockedReason)
+            replayGesture(original, null, snapshot, revalidate, blockedReason)
             return
         }
 
@@ -759,7 +769,7 @@ class TouchMirrorService : AccessibilityService() {
             }
             return
         }
-        replayGesture(original, checkedReplica, snapshot)
+        replayGesture(original, checkedReplica, snapshot, revalidate)
     }
 
     private fun dispatchPermission(token: Long): DispatchPermission {
@@ -796,15 +806,16 @@ class TouchMirrorService : AccessibilityService() {
         direct: WindowTap,
         replica: WindowTap?,
         snapshot: DispatchSnapshot,
+        revalidate: (() -> Unit)?,
         blockedReason: String? = null,
     ) {
         val token = snapshot.token
         if (replica != null && mode == MirrorMode.DUAL_STROKE) {
-            queueVerifiedGesture(listOf(direct.point, replica.point), snapshot) {
+            queueVerifiedGesture(listOf(direct.point, replica.point), snapshot, revalidate) {
                 completeDispatch(it, token)
             }
         } else {
-            queueVerifiedGesture(listOf(direct.point), snapshot, TapProgress.DIRECT_SUBMITTED) { success ->
+            queueVerifiedGesture(listOf(direct.point), snapshot, revalidate, TapProgress.DIRECT_SUBMITTED) { success ->
                 if (success && tapProgress != null) tapProgress = TapProgress.DIRECT_COMPLETED
                 when {
                     !success -> completeDispatch(false, token)
@@ -816,20 +827,25 @@ class TouchMirrorService : AccessibilityService() {
         }
     }
 
-    private fun replayReplica(replica: WindowTap, token: Long) {
+    private fun replayReplica(replica: WindowTap, token: Long, recheck: Boolean = false) {
         if (!allowDispatch(token) {
             stop("원래 탭 이후 입력 상태가 바뀌어 자동 탭을 생략했습니다.")
         }) return
         val snapshot = dispatchGeneration.snapshot(SystemClock.uptimeMillis() + INSPECTION_BUDGET_MS)
-        val inspection = inspectWindows(InspectionUse.REPLICA)
+        val inspection = inspectWindows(if (recheck) InspectionUse.REPLICA_RECHECK else InspectionUse.REPLICA)
         val issue = activePairIssue(inspection.assessment)
         val reachable = issue == null && inspection.canReach(replica)
         if (!allowDispatch(token) { stop("원래 탭 이후 입력 상태가 바뀌어 자동 탭을 생략했습니다.") }) return
         when {
             issue != null -> stopForInspection(issue)
             !reachable -> stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
-            else -> queueVerifiedGesture(listOf(replica.point), snapshot, TapProgress.REPLICA_SUBMITTED) {
-                completeDispatch(it, token)
+            else -> {
+                val revalidate: (() -> Unit)? = if (recheck) null else {
+                    { replayReplica(replica, token, recheck = true) }
+                }
+                queueVerifiedGesture(listOf(replica.point), snapshot, revalidate, TapProgress.REPLICA_SUBMITTED) {
+                    completeDispatch(it, token)
+                }
             }
         }
     }
@@ -837,17 +853,19 @@ class TouchMirrorService : AccessibilityService() {
     private fun queueVerifiedGesture(
         points: List<TapPoint>,
         snapshot: DispatchSnapshot,
+        revalidate: (() -> Unit)?,
         submitted: TapProgress? = null,
         result: (Boolean) -> Unit,
     ) {
         // A stop, expiry, or window callback already queued during inspection
         // must run before we submit another gesture to Android.
-        handler.post { dispatchPoints(points, snapshot, submitted, result) }
+        handler.post { dispatchPoints(points, snapshot, revalidate, submitted, result) }
     }
 
     private fun dispatchPoints(
         points: List<TapPoint>,
         snapshot: DispatchSnapshot,
+        revalidate: (() -> Unit)?,
         submitted: TapProgress?,
         result: (Boolean) -> Unit,
     ) {
@@ -871,8 +889,12 @@ class TouchMirrorService : AccessibilityService() {
         if (!allowDispatch(token) { result(false) }) return
         val now = SystemClock.uptimeMillis()
         if (!dispatchGeneration.valid(snapshot, now)) {
-            stopForInspection(if (now >= snapshot.deadline) SafetyIssue.INPUT_INSPECTION_TIMEOUT
-                else SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
+            if (revalidate != null) {
+                revalidate()
+            } else {
+                stopForInspection(if (now >= snapshot.deadline) SafetyIssue.INPUT_INSPECTION_TIMEOUT
+                    else SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
+            }
             return
         }
         if (points.any { overlay?.isControlAt(it.x, it.y) == true }) {
@@ -1094,7 +1116,7 @@ class TouchMirrorService : AccessibilityService() {
     }
     private var lastInspectionTimingReportAt = -1_000L
 
-    private enum class InspectionUse { DIRECT, REPLICA, OTHER }
+    private enum class InspectionUse { DIRECT, DIRECT_RECHECK, REPLICA, REPLICA_RECHECK, OTHER }
 
     private enum class InspectionPhase { WINDOWS, APP_ROOT, OVERLAY_ROOT, TREE, WORK_AREA }
 
