@@ -13,6 +13,9 @@ internal fun SafetyIssue.canRetrySamePair(): Boolean = when (this) {
     else -> false
 }
 
+internal fun SafetyIssue.isInconclusiveInspection(): Boolean =
+    this == SafetyIssue.INPUT_INSPECTION_INCOMPLETE || this == SafetyIssue.INPUT_INSPECTION_TIMEOUT
+
 /**
  * Only the two windows explicitly selected by the user are allowed.
  * Approvals are session-scoped and deliberately not stored across launches.
@@ -180,7 +183,7 @@ object AppPairPolicy {
         approval: AppPairApproval?,
     ): SafetyAssessment = verify(windows, controllerPackage, workArea, approval, requireInputTree = true)
 
-    // Calibration only displays and edits local coordinates. It cannot authorize a tap.
+    // Read-only layout checks cannot authorize a tap or restore input capture.
     internal fun verifyLayoutForCalibration(
         windows: List<ObservedWindow>,
         controllerPackage: String,

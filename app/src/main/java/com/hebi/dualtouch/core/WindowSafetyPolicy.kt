@@ -297,9 +297,8 @@ class DispatchGeneration {
         lastWindowChangeAt = now
     }
 
-    internal fun quietWindowCheckAt(waitStartedAt: Long, quietMs: Long, maxWaitMs: Long): Long? =
-        (maxOf(waitStartedAt, lastWindowChangeAt) + quietMs)
-            .takeIf { it <= waitStartedAt + maxWaitMs }
+    internal fun nextWindowCheckAt(waitStartedAt: Long, quietMs: Long, maxWaitMs: Long): Long =
+        minOf(maxOf(waitStartedAt, lastWindowChangeAt) + quietMs, waitStartedAt + maxWaitMs)
 
     internal fun snapshot(deadline: Long): DispatchSnapshot =
         DispatchSnapshot(number, windowRevision, deadline)
