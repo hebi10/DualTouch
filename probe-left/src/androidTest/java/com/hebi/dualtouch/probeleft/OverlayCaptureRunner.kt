@@ -746,7 +746,9 @@ class OverlayCaptureRunner : Instrumentation() {
                     it.text in directions ||
                     it.text.contains("화면 구조 검사 시간이 초과되었습니다.") ||
                     it.text.contains("앱 화면 일부를 확인할 수 없습니다.") ||
-                    it.text.contains("다른 접근성 오버레이가 있어")
+                    it.text.contains("다른 접근성 오버레이가 있어") ||
+                    it.text.contains("Android가 두 분할 앱 중 입력을 받을 창을 확인하지 못했습니다.") ||
+                    it.text.contains("Android가 앱 창")
                 )
             }
             if (result.text in directions) {
@@ -780,7 +782,18 @@ class OverlayCaptureRunner : Instrumentation() {
         tap(thumb("연결"))
         val connection = awaitNode("connection menu") { it.pkg == APP && it.text in CONNECTION_LABELS }
         recordOverlayInventory("menu_before_pair_selection")
-        tap(connection)
+        if (scenario == "home-return") {
+            val primary = awaitNode("unapproved primary connection action") {
+                it.isNativeAction("앱 연결")
+            }
+            check(visibleNodes().none { it.pkg == APP && it.text == "실행" && it.clickable && it.enabled }) {
+                "An unapproved pair must not present an enabled Run action"
+            }
+            tap(primary)
+            observations.put(JSONObject().put("unapproved_primary_connection_verified", true))
+        } else {
+            tap(connection)
+        }
         awaitNode("pair selection title") { it.pkg == APP && it.text == "현재 분할 앱 연결" }
         requireSplit()
         val approval = awaitPairApprovalAfterSearch()

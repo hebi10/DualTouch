@@ -94,7 +94,18 @@ object AppPairPolicy {
     ): SafetyAssessment {
         val apps = windows.filter { it.layer == WindowLayer.APPLICATION }
         if (apps.any { it.pictureInPicture }) return SafetyAssessment(null, SafetyIssue.PICTURE_IN_PICTURE)
-        if (apps.size > 2) return SafetyAssessment(null, SafetyIssue.EXTRA_APPLICATION_WINDOWS)
+        if (apps.size > 2) {
+            val knownPackages = apps.mapNotNull { it.packageName?.takeIf(String::isNotBlank) }
+            return SafetyAssessment(
+                pair = null,
+                issue = SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+                extraAppWindows = ExtraAppWindowDetails(
+                    reportedWindowCount = apps.size,
+                    knownAppCount = knownPackages.toSet().size,
+                    unidentifiedWindowCount = apps.size - knownPackages.size,
+                ),
+            )
+        }
         if (apps.size != 2) return SafetyAssessment(null, SafetyIssue.MISSING_PAIR)
         if (windows.any { it.layer == WindowLayer.INPUT_METHOD }) {
             return SafetyAssessment(null, SafetyIssue.KEYBOARD)

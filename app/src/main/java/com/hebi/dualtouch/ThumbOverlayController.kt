@@ -54,6 +54,7 @@ internal class ThumbOverlayController(
     private val pairProvider: () -> SafetyAssessment,
     private val sideProvider: () -> TouchSide,
     private val runningProvider: () -> Boolean,
+    private val connectedProvider: () -> Boolean,
     private val stateProvider: () -> ThumbUiState,
     private val calibrationProvider: (WindowPair, TouchSide) -> CalibrationOffset,
     private val calibrationSavedProvider: (WindowPair, TouchSide) -> Boolean,
@@ -80,6 +81,7 @@ internal class ThumbOverlayController(
     private val appearanceSettings = AppearanceSettings(context)
     private val palette: UiPalette get() = UiPalette(context)
     private val displayHandler = Handler(Looper.getMainLooper())
+    private var pendingPairSearch: Runnable? = null
     private var pendingPairConfirmation: Runnable? = null
     private var pendingRunRequest: Runnable? = null
     private var pendingCalibrationExit: Runnable? = null
@@ -126,7 +128,8 @@ internal class ThumbOverlayController(
         val layout = params(size, size, x, y)
         configureDrag(view, layout, onMove = { nextX, nextY ->
             if (calibrating) return@configureDrag
-            if (pendingPairConfirmation != null || pendingRunRequest != null) {
+            if (pendingPairSearch != null || pendingPairConfirmation != null || pendingRunRequest != null) {
+                cancelPairSearch()
                 cancelPairConfirmation()
                 cancelRunRequest()
                 onMenuVisibilityChanged(false)
@@ -184,6 +187,7 @@ internal class ThumbOverlayController(
                 needsSettings -> "시스템 접근성 설정"
                 waiting -> "이전 터치 종료 대기"
                 !unchanged -> "상태 변경 · 메뉴 다시 열기"
+                menuRunStarts && !connectedProvider() -> "앱 연결"
                 menuRunStarts -> "실행"
                 else -> "중지"
             }
@@ -309,6 +313,7 @@ internal class ThumbOverlayController(
 
     fun hide() {
         cancelCalibrationExit()
+        cancelPairSearch()
         cancelPairConfirmation()
         cancelRunRequest()
         displayHandler.removeCallbacks(displayTick)
@@ -330,6 +335,7 @@ internal class ThumbOverlayController(
     private fun openMenu() {
         if (menu != null || calibrating) return
         cancelCalibrationExit()
+        cancelPairSearch()
         cancelPairConfirmation()
         cancelRunRequest()
         onMenuVisibilityChanged(true)
@@ -354,6 +360,8 @@ internal class ThumbOverlayController(
                     openInputRecoverySettings()
                 } else if (recovery == InputRecovery.WAIT_FOR_ANDROID || requestedStart != !runningProvider()) {
                     updateThumbState()
+                } else if (requestedStart && !connectedProvider()) {
+                    openPairSelection()
                 } else if (requestedStart) {
                     requestRunAfterMenuRemoval()
                 } else {
@@ -399,16 +407,39 @@ internal class ThumbOverlayController(
      */
     private fun openPairSelection(previousIssue: SafetyIssue? = null) {
         cancelCalibrationExit()
+        cancelPairSearch()
         cancelPairConfirmation()
         cancelRunRequest()
         // Inspect while the current overlay is still attached. Removing it first
         // can leave a window with no readable root in the framework snapshot.
         // Keep capture paused across the replacement; approval revalidates the pair.
         onMenuVisibilityChanged(true)
-        if (thumb == null) return
+        val selectedThumb = thumb ?: return
         val snapshot = candidateProvider()
         closeMenu(notifyVisibility = false)
-        if (thumb == null) return
+        if (thumb !== selectedThumb) return
+        if (snapshot.issue == SafetyIssue.NO_FOCUSED_TARGET) {
+            val search = Runnable {
+                pendingPairSearch = null
+                if (thumb !== selectedThumb || menu != null || calibrating) return@Runnable
+                // Allow one fresh search after the panel is removed. Capture
+                // stays paused and the user must still explicitly approve.
+                val latest = candidateProvider()
+                if (thumb === selectedThumb) showPairSelection(latest, previousIssue)
+            }
+            pendingPairSearch = search
+            displayHandler.postDelayed(search, 300L)
+        } else {
+            showPairSelection(snapshot, previousIssue)
+        }
+    }
+
+    private fun cancelPairSearch() {
+        pendingPairSearch?.let { displayHandler.removeCallbacks(it) }
+        pendingPairSearch = null
+    }
+
+    private fun showPairSelection(snapshot: SafetyAssessment, previousIssue: SafetyIssue?) {
         val column = panel()
         val pair = snapshot.pair
         val title = TextView(context).apply {
@@ -419,10 +450,21 @@ internal class ThumbOverlayController(
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         column.addView(title)
-        val issue = if (snapshot.allowed) previousIssue else snapshot.issue
+        val issue = if (snapshot.allowed) previousIssue?.takeUnless {
+            it == SafetyIssue.NO_FOCUSED_TARGET || it == SafetyIssue.EXTRA_APPLICATION_WINDOWS
+        } else snapshot.issue
         if (issue != null) {
+            val extraWindows = snapshot.extraAppWindows?.takeIf {
+                issue == snapshot.issue && issue == SafetyIssue.EXTRA_APPLICATION_WINDOWS
+            }
             column.addView(TextView(context).apply {
-                text = WindowSafetyPolicy.message(issue)
+                text = if (extraWindows == null) {
+                    WindowSafetyPolicy.message(issue)
+                } else {
+                    "Android가 앱 창 ${extraWindows.reportedWindowCount}개를 보고했습니다.\n" +
+                        "확인된 앱 ${extraWindows.knownAppCount}개 · 앱을 확인할 수 없는 창 ${extraWindows.unidentifiedWindowCount}개\n\n" +
+                        "같은 앱도 여러 창을 열 수 있습니다. 상점 화면이나 팝업이 열려 있으면 닫고 ‘다시 검색’을 눌러 주세요."
+                }
                 textSize = 13f
                 setTextColor(palette.secondary)
                 setPadding(dp(10), dp(6), dp(10), dp(8))
