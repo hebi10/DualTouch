@@ -198,6 +198,29 @@ class AppPairPolicyTest {
             }).issue)
     }
 
+    @Test fun reportsExtraWindowCountsWithoutExposingAppIdentities() {
+        val sameApp = pair()[0].packageName!!
+        val windows = listOf(
+            pair()[0],
+            pair()[1].copy(packageName = sameApp),
+            window(sameApp, 30, ScreenRect(25, 80, 350, 420), false),
+        )
+        val approved = AppPairApproval.fromPair(select(windows.take(2)).pair!!)
+        val rejected = verify(windows, approved)
+        assertFalse(rejected.allowed)
+        assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, rejected.issue)
+        assertEquals(ExtraAppWindowDetails(3, 1, 0), rejected.extraAppWindows)
+
+        val unidentified = select(windows.take(2) + windows.last().copy(packageName = null) +
+            window("com.example.other", 31, ScreenRect(550, 90, 740, 410), false))
+        assertFalse(unidentified.allowed)
+        assertEquals(ExtraAppWindowDetails(4, 2, 1), unidentified.extraAppWindows)
+        assertEquals(null, select(windows.take(2)).extraAppWindows)
+        assertEquals(null, select(windows.map {
+            if (it.windowId == 30) it.copy(pictureInPicture = true) else it
+        }).extraAppWindows)
+    }
+
     @Test fun rejectsInvalidOverlapAndNoFocus() {
         val noFocus = pair().map { it.copy(focused = false) }
         assertEquals(SafetyIssue.NO_FOCUSED_TARGET,

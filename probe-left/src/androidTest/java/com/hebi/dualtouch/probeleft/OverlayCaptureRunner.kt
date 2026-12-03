@@ -746,7 +746,9 @@ class OverlayCaptureRunner : Instrumentation() {
                     it.text in directions ||
                     it.text.contains("화면 구조 검사 시간이 초과되었습니다.") ||
                     it.text.contains("앱 화면 일부를 확인할 수 없습니다.") ||
-                    it.text.contains("다른 접근성 오버레이가 있어")
+                    it.text.contains("다른 접근성 오버레이가 있어") ||
+                    it.text.contains("Android가 두 분할 앱 중 입력을 받을 창을 확인하지 못했습니다.") ||
+                    it.text.contains("Android가 앱 창")
                 )
             }
             if (result.text in directions) {
@@ -756,10 +758,14 @@ class OverlayCaptureRunner : Instrumentation() {
             }
             val timeout = result.text.contains("화면 구조 검사 시간이 초과되었습니다.")
             val overlayBlocked = result.text.contains("다른 접근성 오버레이가 있어")
+            val focusMissing = result.text.contains("입력을 받을 창을 확인하지 못했습니다.")
+            val extraWindows = result.text.contains("Android가 앱 창")
             observations.put(JSONObject().put("candidate_search_attempt", attempt + 1)
                 .put("candidate_outcome", when {
                     timeout -> "inspection_timeout"
                     overlayBlocked -> "overlay_ownership_blocked"
+                    focusMissing -> "focus_missing"
+                    extraWindows -> "extra_application_windows"
                     else -> "inspection_incomplete"
                 }))
             if (overlayBlocked) recordOverlayInventory("pair_selection_rejected")
@@ -778,8 +784,17 @@ class OverlayCaptureRunner : Instrumentation() {
         SystemClock.sleep(1500)
         requireSplit()
         tap(thumb("연결"))
-        val connection = awaitNode("connection menu") { it.pkg == APP && it.text in CONNECTION_LABELS }
+        val connection = awaitNode("connection menu") { it.text in CONNECTION_LABELS && it.isNativeAction(it.text) }
         recordOverlayInventory("menu_before_pair_selection")
+        if (scenario == "home-return") {
+            awaitNode("disabled Run action before connection") {
+                it.pkg == APP && it.text == "연결 후 실행" && it.className == "android.widget.Button" && !it.enabled
+            }
+            check(visibleNodes().none { it.pkg == APP && it.text == "실행" && it.clickable && it.enabled }) {
+                "An unapproved pair must not present an enabled Run action"
+            }
+            observations.put(JSONObject().put("unapproved_connection_action_verified", true))
+        }
         tap(connection)
         awaitNode("pair selection title") { it.pkg == APP && it.text == "현재 분할 앱 연결" }
         requireSplit()

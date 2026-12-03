@@ -78,9 +78,17 @@ enum class SafetyIssue {
 
 data class WindowTap(val window: WindowSnapshot, val point: TapPoint)
 
+/** Counts for the current error panel. No window or app identifiers are exposed. */
+data class ExtraAppWindowDetails(
+    val reportedWindowCount: Int,
+    val knownAppCount: Int,
+    val unidentifiedWindowCount: Int,
+)
+
 data class SafetyAssessment(
     val pair: WindowPair?,
     val issue: SafetyIssue,
+    val extraAppWindows: ExtraAppWindowDetails? = null,
 ) {
     val allowed: Boolean get() = issue == SafetyIssue.NONE && pair != null
 }
@@ -204,14 +212,16 @@ object WindowSafetyPolicy {
     fun message(issue: SafetyIssue): String = when (issue) {
         SafetyIssue.NONE -> "두 테스트 창을 확인했습니다."
         SafetyIssue.MISSING_PAIR -> "앱 창 두 개를 확인할 수 없습니다. Android에서 좌우 또는 상하로 두 앱 창을 열어 주세요."
-        SafetyIssue.EXTRA_APPLICATION_WINDOWS -> "추가 앱 창이 감지되었습니다. 팝업 창을 닫고 분할 앱 두 개만 남겨 주세요."
+        SafetyIssue.EXTRA_APPLICATION_WINDOWS ->
+            "Android가 앱 창을 3개 이상 감지했습니다. 두 화면만 보여도 앱이 별도 창을 열 수 있습니다. 팝업이 열려 있으면 닫고 다시 검색해 주세요."
         SafetyIssue.NOT_SPLIT_LAYOUT -> "시스템 분할선이 없고 두 창이 화면을 채우지 않습니다. 팝업 대신 Android 분할 화면으로 열어 주세요."
         SafetyIssue.SPLIT_DIVIDER_MISMATCH -> "Android가 보고한 분할선이 두 앱 사이에 없거나 여러 개입니다. 분할 화면을 다시 설정해 주세요."
         SafetyIssue.PICTURE_IN_PICTURE -> "작은 동영상 창(PiP)을 닫고 다시 검색해 주세요."
         SafetyIssue.OTHER_APPLICATION -> "Test Left와 Test Right 두 창만 열어주세요."
         SafetyIssue.DIFFERENT_DISPLAY -> "두 앱이 같은 디스플레이에 있어야 합니다."
         SafetyIssue.UNSUPPORTED_DISPLAY -> "기본 화면에서 좌우 또는 상하로 분할한 앱 창만 지원합니다."
-        SafetyIssue.NO_FOCUSED_TARGET -> "대상 창에 포커스가 없어 입력을 중지합니다."
+        SafetyIssue.NO_FOCUSED_TARGET ->
+            "Android가 두 분할 앱 중 입력을 받을 창을 확인하지 못했습니다. 열린 팝업이 사라진 뒤 분할 앱 한쪽 화면을 직접 누르고 다시 연결해 주세요."
         SafetyIssue.KEYBOARD -> "키보드가 열려 있습니다. 닫은 뒤 다시 시도해 주세요."
         SafetyIssue.ACCESSIBILITY_OVERLAY -> "다른 접근성 오버레이가 있어 중지합니다."
         SafetyIssue.COVERED_BY_SYSTEM -> "시스템 팝업이 표시되어 입력을 중지합니다."
