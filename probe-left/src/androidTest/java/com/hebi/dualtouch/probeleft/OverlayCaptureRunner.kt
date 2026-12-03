@@ -2,6 +2,7 @@ package com.hebi.dualtouch.probeleft
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
+import android.app.Dialog
 import android.app.Instrumentation
 import android.app.UiAutomation
 import android.graphics.Bitmap
@@ -12,9 +13,12 @@ import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.Display
+import android.view.Gravity
 import android.view.Surface
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Button
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -779,7 +783,90 @@ class OverlayCaptureRunner : Instrumentation() {
         error("No actual pair approval available")
     }
 
-    private fun connectAndOpenReadyMenu(captureDesigns: Boolean) {
+    private fun verifyBlockerDetailsWithProbeDialog(probeActivity: Activity) {
+        stage = "home-return / three application windows"
+        val original = exactProbeWindows()
+        val originalIds = original.map { it.id }.toSet()
+        val dialogLabel = "Test extra application window"
+        var shown: Result<Dialog>? = null
+        runOnMainSync {
+            shown = runCatching {
+                check(probeActivity.isInMultiWindowMode && !probeActivity.isFinishing && !probeActivity.isDestroyed)
+                Dialog(probeActivity).apply {
+                    setContentView(Button(probeActivity).apply {
+                        text = dialogLabel
+                        setOnClickListener { dismiss() }
+                    })
+                    val fixtureWindow = checkNotNull(window)
+                    fixtureWindow.apply {
+                        // Leave the two split apps visible and preserve their focus.
+                        addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
+                        clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                        setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                        attributes = attributes.apply {
+                            y = (66 * probeActivity.resources.displayMetrics.density).toInt()
+                        }
+                    }
+                    show()
+                    val density = probeActivity.resources.displayMetrics.density
+                    fixtureWindow.setLayout((180 * density).toInt(), (88 * density).toInt())
+                }
+            }
+        }
+        val dialog = checkNotNull(shown).getOrThrow()
+        try {
+            var blockerId: Int? = null
+            waitFor("exactly three distinct application windows with both original panes", 5000) {
+                val applications = automation.windows.filter {
+                    it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.displayId == Display.DEFAULT_DISPLAY
+                }
+                val ids = applications.map { it.id }.toSet()
+                val added = (ids - originalIds).singleOrNull()
+                if (applications.size != 3 || ids.size != 3 || !ids.containsAll(originalIds) ||
+                    added == null || added < 0
+                ) return@waitFor false
+                val root = applications.single { it.id == added }.root ?: return@waitFor false
+                val owner = try { root.packageName?.toString() } finally { root.recycle() }
+                if (owner != LEFT) return@waitFor false
+                blockerId = added
+                true
+            }
+            stage = "home-return / inspect actual blocked connection"
+            tap(awaitNode("connection menu with extra window") { it.text in CONNECTION_LABELS && it.isNativeAction(it.text) })
+            awaitNode("extra application error with the measured count") {
+                it.pkg == APP && it.text.contains("Android가 앱 창 3개를 보고했습니다.")
+            }
+            tap(awaitWithScroll(APP, "native blocker details action", allowOverlay = true) {
+                it.isNativeAction("차단 창 정보")
+            })
+            awaitNode("blocker details title") { it.pkg == APP && it.text == "차단 창 정보" }
+            awaitNode("blocker details count") { it.pkg == APP && it.text == "검사에 포함된 창 3개" }
+            awaitWithScroll(APP, "application type in blocked window details", allowOverlay = true) {
+                it.text == "앱 창 · Android 창 유형 번호 1"
+            }
+            awaitWithScroll(APP, "readable owner in blocked window details", allowOverlay = true) {
+                it.text == LEFT || it.text == "DualTouch Test Left"
+            }
+            check(automation.windows.any { it.id == blockerId }) { "Fixture dialog disappeared during diagnosis" }
+            check(visibleNodes().none { it.pkg == APP && it.text.endsWith("자동 연결") }) {
+                "Window diagnostics must not offer approval with an extra window"
+            }
+            observations.put(JSONObject().put("blocked_window_details_verified", true)
+                .put("actual_blocking_type", AccessibilityWindowInfo.TYPE_APPLICATION)
+                .put("actual_application_window_count", 3))
+        } finally {
+            runOnMainSync { dialog.dismiss() }
+        }
+        stage = "home-return / rediscover after closing extra window"
+        waitFor("exactly the two original split windows", 8000) {
+            runCatching { exactProbeWindows() == original }.getOrDefault(false)
+        }
+        tapWithScroll(APP, "다시 검색", allowOverlay = true)
+        awaitNode("pair selection title after removing blocker") { it.pkg == APP && it.text == "현재 분할 앱 연결" }
+    }
+
+    private fun connectAndOpenReadyMenu(captureDesigns: Boolean, probeForBlockerCheck: Activity? = null) {
         stage = "app connection"
         SystemClock.sleep(1500)
         requireSplit()
@@ -795,7 +882,7 @@ class OverlayCaptureRunner : Instrumentation() {
             }
             observations.put(JSONObject().put("unapproved_connection_action_verified", true))
         }
-        tap(connection)
+        if (probeForBlockerCheck == null) tap(connection) else verifyBlockerDetailsWithProbeDialog(probeForBlockerCheck)
         awaitNode("pair selection title") { it.pkg == APP && it.text == "현재 분할 앱 연결" }
         requireSplit()
         val approval = awaitPairApprovalAfterSearch()
@@ -1356,8 +1443,14 @@ class OverlayCaptureRunner : Instrumentation() {
         stage = "permission flow"
         configureService()
         stage = "real split"
-        openSplit()
-        connectAndOpenReadyMenu(captureDesigns = scenario != VERTICAL_TOUCH)
+        val monitor = if (scenario == "home-return") addMonitor(PROBE_ACTIVITY, null, false) else null
+        val probeForBlockerCheck = try {
+            openSplit()
+            monitor?.let { checkNotNull(it.lastActivity) { "The left probe activity was not available for the fixture" } }
+        } finally {
+            monitor?.let { removeMonitor(it) }
+        }
+        connectAndOpenReadyMenu(captureDesigns = scenario != VERTICAL_TOUCH, probeForBlockerCheck = probeForBlockerCheck)
         if (scenario == VERTICAL_TOUCH) {
             verifyVerticalTouch()
             return

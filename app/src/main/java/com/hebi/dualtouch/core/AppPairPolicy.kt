@@ -84,13 +84,14 @@ object AppPairPolicy {
         windows: List<ObservedWindow>,
         controllerPackage: String,
         workArea: SplitWorkArea,
-    ): SafetyAssessment = select(windows, controllerPackage, workArea, requireInputTree = true)
+    ): SafetyAssessment = select(windows, controllerPackage, workArea, requireInputTree = true, describeBlockers = true)
 
     private fun select(
         windows: List<ObservedWindow>,
         controllerPackage: String,
         workArea: SplitWorkArea,
         requireInputTree: Boolean,
+        describeBlockers: Boolean,
     ): SafetyAssessment {
         val apps = windows.filter { it.layer == WindowLayer.APPLICATION }
         if (apps.any { it.pictureInPicture }) return SafetyAssessment(null, SafetyIssue.PICTURE_IN_PICTURE)
@@ -104,6 +105,7 @@ object AppPairPolicy {
                     knownAppCount = knownPackages.toSet().size,
                     unidentifiedWindowCount = apps.size - knownPackages.size,
                 ),
+                blockedWindows = if (describeBlockers) describeWindows(apps, null) else null,
             )
         }
         if (apps.size != 2) return SafetyAssessment(null, SafetyIssue.MISSING_PAIR)
@@ -162,30 +164,55 @@ object AppPairPolicy {
         if (apps.none { it.focused }) {
             return SafetyAssessment(null, SafetyIssue.NO_FOCUSED_TARGET)
         }
-        if (windows.any {
-            it.layer == WindowLayer.ACCESSIBILITY &&
-                it.packageName != controllerPackage
-        }) {
-            return SafetyAssessment(null, SafetyIssue.ACCESSIBILITY_OVERLAY)
-        }
-        if (windows.any { it.layer == WindowLayer.OTHER }) {
-            return SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW)
-        }
-        if (windows.any { it.layer == WindowLayer.SYSTEM && (
-            covers(it.bounds, pair.left.bounds) || covers(it.bounds, pair.right.bounds)
-        ) }) {
-            return SafetyAssessment(null, SafetyIssue.COVERED_BY_SYSTEM)
-        }
+        fun blockingWindows(issue: SafetyIssue, blocks: (ObservedWindow) -> Boolean): SafetyAssessment? =
+            if (windows.any(blocks)) SafetyAssessment(
+                null, issue,
+                blockedWindows = if (describeBlockers) describeWindows(windows.filter(blocks), pair) else null,
+            ) else null
+
+        blockingWindows(SafetyIssue.ACCESSIBILITY_OVERLAY) {
+            it.layer == WindowLayer.ACCESSIBILITY && it.packageName != controllerPackage
+        }?.let { return it }
+        blockingWindows(SafetyIssue.UNKNOWN_WINDOW) { it.layer == WindowLayer.OTHER }?.let { return it }
+        blockingWindows(SafetyIssue.COVERED_BY_SYSTEM) {
+            it.layer == WindowLayer.SYSTEM && (covers(it.bounds, pair.left.bounds) || covers(it.bounds, pair.right.bounds))
+        }?.let { return it }
         for (window in windows) {
             if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != first.displayId) continue
             val region = window.verifiedWindowControlRegion
-                ?: return SafetyAssessment(null, SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE)
+                ?: return SafetyAssessment(
+                    null, SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE,
+                    blockedWindows = if (describeBlockers) describeWindows(listOf(window), null) else null,
+                )
             if (region.any { it.overlaps(pair.left.bounds) || it.overlaps(pair.right.bounds) }) {
-                return SafetyAssessment(null, SafetyIssue.BLOCKING_WINDOW_CONTROL)
+                return SafetyAssessment(
+                    null, SafetyIssue.BLOCKING_WINDOW_CONTROL,
+                    blockedWindows = if (describeBlockers) describeWindows(listOf(window), pair) else null,
+                )
             }
         }
         return SafetyAssessment(pair, SafetyIssue.NONE)
     }
+
+    private fun describeWindows(windows: List<ObservedWindow>, pair: WindowPair?): BlockedWindowsDetails =
+        BlockedWindowsDetails(windows.size, windows.sortedByDescending { it.zOrder }
+            .take(BlockedWindowsDetails.MAX_ROWS).map { window ->
+                val area = if (pair == null || window.displayId != pair.left.displayId || !window.bounds.isValid) {
+                    BlockedWindowArea.UNDETERMINED
+                } else {
+                    val region = window.verifiedWindowControlRegion ?: listOf(window.bounds)
+                    val overlapsFirst = region.any { it.overlaps(pair.left.bounds) }
+                    val overlapsSecond = region.any { it.overlaps(pair.right.bounds) }
+                    val horizontal = pair.orientation == SplitOrientation.HORIZONTAL
+                    when {
+                        overlapsFirst && overlapsSecond -> BlockedWindowArea.BOTH
+                        overlapsFirst -> if (horizontal) BlockedWindowArea.LEFT else BlockedWindowArea.TOP
+                        overlapsSecond -> if (horizontal) BlockedWindowArea.RIGHT else BlockedWindowArea.BOTTOM
+                        else -> BlockedWindowArea.OUTSIDE
+                    }
+                }
+                BlockedWindowDetail(window.platformType, window.packageName?.takeIf(String::isNotBlank), area)
+            })
 
     fun verify(
         windows: List<ObservedWindow>,
@@ -212,7 +239,7 @@ object AppPairPolicy {
         if (approval == null) {
             return SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR)
         }
-        val assessment = select(windows, controllerPackage, workArea, requireInputTree)
+        val assessment = select(windows, controllerPackage, workArea, requireInputTree, describeBlockers = false)
         if (assessment.issue.canRetrySamePair() && !matchesKnownWindows(windows, approval)) {
             return SafetyAssessment(null, SafetyIssue.PAIR_CHANGED)
         }

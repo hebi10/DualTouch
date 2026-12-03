@@ -21,6 +21,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,6 +30,8 @@ import android.widget.TextView
 import com.hebi.dualtouch.core.CalibrationOffset
 import com.hebi.dualtouch.core.SafetyAssessment
 import com.hebi.dualtouch.core.AppPairApproval
+import com.hebi.dualtouch.core.BlockedWindowArea
+import com.hebi.dualtouch.core.BlockedWindowDetail
 import com.hebi.dualtouch.core.SafetyIssue
 import com.hebi.dualtouch.core.WindowSafetyPolicy
 import com.hebi.dualtouch.core.CalibrationGuide
@@ -59,7 +62,7 @@ internal class ThumbOverlayController(
     private val calibrationProvider: (WindowPair, TouchSide) -> CalibrationOffset,
     private val calibrationSavedProvider: (WindowPair, TouchSide) -> Boolean,
     private val onRunRequest: (Boolean) -> SafetyIssue,
-    private val candidateProvider: () -> SafetyAssessment,
+    private val candidateProvider: (includeUnknownWindowOwners: Boolean) -> SafetyAssessment,
     private val onConnectApps: (TouchSide, AppPairApproval) -> SafetyIssue,
     private val onCalibrationStart: () -> SafetyIssue,
     private val onCalibrationSaved: (WindowPair, TouchSide, CalibrationOffset) -> Boolean,
@@ -424,7 +427,7 @@ internal class ThumbOverlayController(
         // Keep capture paused across the replacement; approval revalidates the pair.
         onMenuVisibilityChanged(true)
         val selectedThumb = thumb ?: return
-        val snapshot = candidateProvider()
+        val snapshot = candidateProvider(false)
         closeMenu(notifyVisibility = false)
         if (thumb !== selectedThumb) return
         if (snapshot.issue == SafetyIssue.NO_FOCUSED_TARGET) {
@@ -433,7 +436,7 @@ internal class ThumbOverlayController(
                 if (thumb !== selectedThumb || menu != null || calibrating) return@Runnable
                 // Allow one fresh search after the panel is removed. Capture
                 // stays paused and the user must still explicitly approve.
-                val latest = candidateProvider()
+                val latest = candidateProvider(false)
                 if (thumb === selectedThumb) showPairSelection(latest, previousIssue)
             }
             pendingPairSearch = search
@@ -477,6 +480,9 @@ internal class ThumbOverlayController(
                 setTextColor(palette.secondary)
                 setPadding(dp(10), dp(6), dp(10), dp(8))
             })
+            if (snapshot.blockedWindows?.windows?.isNotEmpty() == true) {
+                addButton(column, "차단 창 정보") { openBlockedWindowDetails(snapshot) }
+            }
         }
         if (snapshot.allowed && pair != null) {
             displayedOrientation = pair.orientation
@@ -524,7 +530,83 @@ internal class ThumbOverlayController(
             addButton(column, "닫기") { closeMenu() }
         } else if (issue == SafetyIssue.INPUT_FINISHING) {
             addButton(column, "닫기") { closeMenu() }
-        } else if (safeWindowBounds().width() >= dp(300) && context.resources.configuration.fontScale <= 1.3f) {
+        } else {
+            addPairSearchActions(column)
+        }
+        if (!showMenuBesideThumb(column, 316)) {
+            onMenuVisibilityChanged(false)
+        }
+    }
+
+    private fun openBlockedWindowDetails(blocked: SafetyAssessment) {
+        val selectedThumb = thumb ?: return
+        if (menu == null || calibrating) return
+        val latest = if (blocked.issue == SafetyIssue.UNKNOWN_WINDOW) candidateProvider(true) else blocked
+        if (thumb !== selectedThumb) return
+        val updated = latest !== blocked && latest.issue == blocked.issue &&
+            latest.blockedWindows?.windows?.isNotEmpty() == true
+        val displayed = if (updated) latest else blocked
+        val details = displayed.blockedWindows ?: return
+        // Replacing the error panel must not resume capture between the two views.
+        closeMenu(notifyVisibility = false)
+        val column = panel()
+        UiKit.add(column, UiKit.text(context, palette, "차단 창 정보", 18f, bold = true).apply {
+            isAccessibilityHeading = true
+        }, bottomDp = 6)
+        UiKit.add(column, UiKit.text(context, palette, WindowSafetyPolicy.message(displayed.issue), 13f,
+            secondary = true), bottomDp = 4)
+        val source = if (updated) "상세 정보를 열 때 다시 검사한 결과입니다." else "연결을 막은 검색 결과입니다."
+        UiKit.add(column, UiKit.text(context, palette, source, 13f, secondary = true), bottomDp = 4)
+        val count = if (details.totalCount == details.windows.size) {
+            "검사에 포함된 창 ${details.totalCount}개"
+        } else {
+            "검사에 포함된 창 ${details.totalCount}개 중 ${details.windows.size}개 표시"
+        }
+        UiKit.add(column, UiKit.text(context, palette, count, 13f, secondary = true), bottomDp = 6)
+        details.windows.forEach { window ->
+            val info = UiKit.column(context, padding = 10).apply {
+                background = UiKit.shape(palette.surface, palette.line)
+            }
+            val application = window.packageName?.takeIf(String::isNotBlank)?.let {
+                appDisplayLabel(context, it)
+            } ?: "소속 앱 확인 불가"
+            UiKit.add(info, UiKit.text(context, palette, application, 15f, bold = true))
+            UiKit.add(info, UiKit.text(context, palette, blockedWindowType(window), 13f, secondary = true),
+                topDp = 4)
+            val position = when (window.area) {
+                BlockedWindowArea.LEFT -> "왼쪽 앱 영역과 겹침"
+                BlockedWindowArea.RIGHT -> "오른쪽 앱 영역과 겹침"
+                BlockedWindowArea.TOP -> "위쪽 앱 영역과 겹침"
+                BlockedWindowArea.BOTTOM -> "아래쪽 앱 영역과 겹침"
+                BlockedWindowArea.BOTH -> "두 분할 앱 영역과 겹침"
+                BlockedWindowArea.OUTSIDE -> "두 분할 앱 영역 밖"
+                BlockedWindowArea.UNDETERMINED -> "분할 앱 기준 위치 확인 불가"
+            }
+            UiKit.add(info, UiKit.text(context, palette, position, 13f, secondary = true), topDp = 4)
+            UiKit.add(column, info, bottomDp = 6)
+        }
+        addPairSearchActions(column)
+        if (!showMenuBesideThumb(column, 316)) {
+            onMenuVisibilityChanged(false)
+        }
+    }
+
+    private fun blockedWindowType(window: BlockedWindowDetail): String {
+        val label = when (window.platformType) {
+            AccessibilityWindowInfo.TYPE_APPLICATION -> "앱 창"
+            AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "키보드"
+            AccessibilityWindowInfo.TYPE_SYSTEM -> "시스템 창"
+            AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "접근성 오버레이"
+            AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "분할 경계"
+            AccessibilityWindowInfo.TYPE_MAGNIFICATION_OVERLAY -> "화면 확대 오버레이"
+            AccessibilityWindowInfo.TYPE_WINDOW_CONTROL -> "창 조절 영역"
+            else -> "분류되지 않은 창"
+        }
+        return "$label · Android 창 유형 번호 ${window.platformType ?: "확인 불가"}"
+    }
+
+    private fun addPairSearchActions(column: LinearLayout) {
+        if (safeWindowBounds().width() >= dp(300) && context.resources.configuration.fontScale <= 1.3f) {
             val actions = UiKit.panePair(context, 8, 0.5f)
             addButton(actions.primary, "다시 검색") { openPairSelection() }
             addButton(actions.secondary, "닫기") { closeMenu() }
@@ -532,9 +614,6 @@ internal class ThumbOverlayController(
         } else {
             addButton(column, "다시 검색") { openPairSelection() }
             addButton(column, "닫기") { closeMenu() }
-        }
-        if (!showMenuBesideThumb(column, 316)) {
-            onMenuVisibilityChanged(false)
         }
     }
 
