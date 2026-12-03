@@ -78,6 +78,8 @@ class TouchMirrorService : AccessibilityService() {
         private const val TAP_MAX_MS = 500L
         private const val STROKE_MS = 75L
         private const val INSPECTION_BUDGET_MS = 500L
+        private const val BLOCKER_OWNER_READ_BUDGET_MS = 100L
+        private const val MAX_BLOCKER_OWNER_READS = 3
         private const val INPUT_TREE_PREFETCH = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID
         private const val CONTENT_REFRESH_MS = 32L
         private const val REPLICA_QUIET_MS = 64L
@@ -216,7 +218,7 @@ class TouchMirrorService : AccessibilityService() {
         return issue
     }
 
-    private fun candidateAppPair(): SafetyAssessment {
+    private fun candidateAppPair(includeUnknownWindowOwners: Boolean): SafetyAssessment {
         gestureFlight.blockingIssue?.let { return SafetyAssessment(null, it) }
         if (captureFaulted || !environmentAllowsInput()) {
             return SafetyAssessment(null, SafetyIssue.CAPTURE_UNAVAILABLE)
@@ -226,6 +228,32 @@ class TouchMirrorService : AccessibilityService() {
         val assessment = AppPairPolicy.select(
             environment.windows.map { it.metadata }, packageName, environment.workArea
         )
+        if (includeUnknownWindowOwners && assessment.issue == SafetyIssue.UNKNOWN_WINDOW) {
+            // Candidate discovery already denied connection. These optional reads
+            // only enrich the diagnostics shown on request.
+            val deadline = SystemClock.uptimeMillis() + BLOCKER_OWNER_READ_BUDGET_MS
+            val owners = environment.windows.asSequence()
+                .filter { it.metadata.layer == WindowLayer.OTHER && it.metadata.windowId >= 0 }
+                .sortedByDescending { it.metadata.zOrder }
+                .take(MAX_BLOCKER_OWNER_READS)
+                .takeWhile { SystemClock.uptimeMillis() < deadline }
+                .mapNotNull { observed ->
+                    val root = runCatching { observed.native.getRoot(0) }.getOrNull()
+                    val owner = root?.takeIf { it.windowId == observed.metadata.windowId }
+                        ?.packageName?.toString()?.takeIf(String::isNotBlank)
+                    owner?.let { observed.metadata.windowId to it }
+                }.toMap()
+            if (owners.isNotEmpty()) {
+                val forDisplay = environment.windows.map { observed ->
+                    val window = observed.metadata
+                    val owner = owners[window.windowId]
+                    if (owner != null && window.layer == WindowLayer.OTHER) window.copy(packageName = owner)
+                    else window
+                }
+                val details = AppPairPolicy.select(forDisplay, packageName, environment.workArea).blockedWindows
+                return assessment.copy(blockedWindows = details)
+            }
+        }
         return WindowSafetyPolicy.enforceReadDeadline(assessment, environment.expired)
     }
 
@@ -1261,7 +1289,8 @@ class TouchMirrorService : AccessibilityService() {
         return timing.measure(InspectionPhase.WINDOWS) { windows }.map { window ->
             val bounds = Rect()
             window.getBoundsInScreen(bounds)
-            val layer = when (window.type) {
+            val platformType = window.type
+            val layer = when (platformType) {
                 AccessibilityWindowInfo.TYPE_APPLICATION -> WindowLayer.APPLICATION
                 AccessibilityWindowInfo.TYPE_INPUT_METHOD -> WindowLayer.INPUT_METHOD
                 AccessibilityWindowInfo.TYPE_SYSTEM -> WindowLayer.SYSTEM
@@ -1317,6 +1346,7 @@ class TouchMirrorService : AccessibilityService() {
                 windowControlRegion = if (layer == WindowLayer.WINDOW_CONTROL) {
                     readWindowControlRegion(window, deadline)
                 } else null,
+                platformType = platformType,
             ))
         }
     }

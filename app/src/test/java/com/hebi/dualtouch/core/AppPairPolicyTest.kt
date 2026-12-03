@@ -234,6 +234,42 @@ class AppPairPolicyTest {
                 ScreenRect(495, 400, 510, 600))).issue)
     }
 
+    @Test fun describesUnclassifiedWindowsWithoutAuthorizingThePair() {
+        val approved = AppPairApproval.fromPair(select(pair()).pair!!)
+        val withinRight = ObservedWindow(
+            WindowLayer.OTHER, "com.example.floating", ScreenRect(600, 100, 800, 300),
+            zOrder = 9, platformType = -1,
+        )
+        val outside = ObservedWindow(
+            WindowLayer.OTHER, null, ScreenRect(0, 0, 500, 40), zOrder = 8, platformType = 42,
+        )
+        val windows = pair() + listOf(outside, withinRight)
+        val result = select(windows)
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, result.issue)
+        assertFalse(result.allowed)
+        assertEquals(BlockedWindowsDetails(2, listOf(
+            BlockedWindowDetail(-1, "com.example.floating", BlockedWindowArea.RIGHT),
+            BlockedWindowDetail(42, null, BlockedWindowArea.OUTSIDE),
+        )), result.blockedWindows)
+        val verification = verify(windows, approved)
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, verification.issue)
+        assertEquals(null, verification.blockedWindows)
+    }
+
+    @Test fun extraAppWindowDetailsDoNotGuessTheApprovedPair() {
+        val extra = window("com.example.floating", 57, ScreenRect(400, 500, 700, 600), false)
+            .copy(zOrder = 3)
+        val result = select((pair() + extra).map { it.copy(platformType = 1) })
+        assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, result.issue)
+        val details = requireNotNull(result.blockedWindows)
+        assertEquals(3, details.totalCount)
+        assertEquals(BlockedWindowDetail(1, "com.example.floating", BlockedWindowArea.UNDETERMINED),
+            details.windows.first())
+        assertTrue(details.windows.all { it.area == BlockedWindowArea.UNDETERMINED })
+        assertFalse(result.allowed)
+        assertEquals(null, select(pair()).blockedWindows)
+    }
+
     @Test fun rejectsInvalidOrAmbiguousReportedDivider() {
         val smaller = window("com.example.notes", 17, ScreenRect(0, 48, 320, 1100), true)
         val larger = window("com.example.browser", 29, ScreenRect(340, 48, 1020, 1100), false)

@@ -30,6 +30,7 @@ data class ObservedWindow(
     val zOrder: Int = 0,
     val pictureInPicture: Boolean = false,
     val windowControlRegion: List<ScreenRect>? = null,
+    val platformType: Int? = null,
 ) {
     // Only a complete region matching the observed bounds can be used for a window control.
     internal val verifiedWindowControlRegion: List<ScreenRect>? = windowControlRegion?.takeIf { rects ->
@@ -85,10 +86,26 @@ data class ExtraAppWindowDetails(
     val unidentifiedWindowCount: Int,
 )
 
+enum class BlockedWindowArea { LEFT, RIGHT, TOP, BOTTOM, BOTH, OUTSIDE, UNDETERMINED }
+
+/** Local UI snapshot. No title, coordinates, window ID, or node content. */
+data class BlockedWindowDetail(
+    val platformType: Int?,
+    val packageName: String?,
+    val area: BlockedWindowArea,
+)
+
+data class BlockedWindowsDetails(val totalCount: Int, val windows: List<BlockedWindowDetail>) {
+    companion object {
+        internal const val MAX_ROWS = 6
+    }
+}
+
 data class SafetyAssessment(
     val pair: WindowPair?,
     val issue: SafetyIssue,
     val extraAppWindows: ExtraAppWindowDetails? = null,
+    val blockedWindows: BlockedWindowsDetails? = null,
 ) {
     val allowed: Boolean get() = issue == SafetyIssue.NONE && pair != null
 }
