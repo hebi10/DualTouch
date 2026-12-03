@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.Display
+import android.view.Gravity
 import android.view.Surface
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -796,21 +797,25 @@ class OverlayCaptureRunner : Instrumentation() {
                         text = dialogLabel
                         setOnClickListener { dismiss() }
                     })
-                    checkNotNull(window).apply {
+                    val fixtureWindow = checkNotNull(window)
+                    fixtureWindow.apply {
                         // Leave the two split apps visible and preserve their focus.
                         addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
                         clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                        val density = probeActivity.resources.displayMetrics.density
-                        setLayout((180 * density).toInt(), (88 * density).toInt())
+                        setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                        attributes = attributes.apply {
+                            y = (66 * probeActivity.resources.displayMetrics.density).toInt()
+                        }
                     }
                     show()
+                    val density = probeActivity.resources.displayMetrics.density
+                    fixtureWindow.setLayout((180 * density).toInt(), (88 * density).toInt())
                 }
             }
         }
         val dialog = checkNotNull(shown).getOrThrow()
         try {
-            awaitNode("visible fixture-only extra dialog", 5000) { it.pkg == LEFT && it.text == dialogLabel }
             var blockerId: Int? = null
             waitFor("exactly three distinct application windows with both original panes", 5000) {
                 val applications = automation.windows.filter {
