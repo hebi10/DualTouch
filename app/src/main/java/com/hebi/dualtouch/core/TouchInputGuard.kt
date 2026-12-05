@@ -28,11 +28,13 @@ internal data class TapStart(
     val downTime: Long,
     val eventTime: Long,
 ) {
-    fun accepts(current: TapPoint, currentDownTime: Long, currentEventTime: Long,
-                touchSlop: Int, maxDurationMs: Long): Boolean =
-        currentDownTime == downTime && currentEventTime >= eventTime &&
-            currentEventTime - downTime <= maxDurationMs &&
-            abs(current.x - point.x) <= touchSlop && abs(current.y - point.y) <= touchSlop
+    fun rejectionReason(current: TapPoint, currentDownTime: Long, currentEventTime: Long,
+                        touchSlop: Int, maxDurationMs: Long): String? = when {
+        currentDownTime != downTime || currentEventTime < eventTime -> "터치가 이어지지 않아 중지했습니다."
+        abs(current.x - point.x) > touchSlop || abs(current.y - point.y) > touchSlop -> "스크롤이 감지되어 중지했습니다."
+        currentEventTime - downTime > maxDurationMs -> "길게 누르기가 감지되어 중지했습니다."
+        else -> null
+    }
 }
 
 /** A stopped logical session does not release an Android gesture still in flight. */

@@ -29,19 +29,63 @@ data class ObservedWindow(
     val inputInspection: InputInspection = InputInspection.CLEAR,
     val zOrder: Int = 0,
     val pictureInPicture: Boolean = false,
-    val windowControlRegion: List<ScreenRect>? = null,
+    val touchableRegion: List<ScreenRect>? = null,
     val platformType: Int? = null,
 ) {
-    // Only a complete region matching the observed bounds can be used for a window control.
-    internal val verifiedWindowControlRegion: List<ScreenRect>? = windowControlRegion?.takeIf { rects ->
-        layer == WindowLayer.WINDOW_CONTROL && bounds.isValid &&
-            rects.isNotEmpty() && rects.all { it.isValid } &&
+    // Android reports the bounding rectangle of the touchable region. Only a complete
+    // region from the same window snapshot can prove that pixels inside it are clear.
+    internal val verifiedTouchableRegion: List<ScreenRect>? = touchableRegion?.takeIf { rects ->
+        bounds.isValid && rects.isNotEmpty() && rects.all { it.isValid } &&
             ScreenRect(
                 rects.minOf { it.left },
                 rects.minOf { it.top },
                 rects.maxOf { it.right },
                 rects.maxOf { it.bottom },
             ) == bounds
+    }
+
+    internal fun isOutsideOrBehind(targets: List<ObservedWindow>): Boolean {
+        if (focused || targets.any { it.displayId != displayId }) return false
+        val region = verifiedTouchableRegion ?: return false
+        return region.all { part ->
+            targets.none { it.bounds.overlaps(part) } || targets.any { target ->
+                target.zOrder > zOrder && target.verifiedTouchableRegion?.any { cover ->
+                    cover.left <= part.left && cover.top <= part.top &&
+                        cover.right >= part.right && cover.bottom >= part.bottom
+                } == true
+            }
+        }
+    }
+
+    internal fun windowControlIssue(targets: List<ObservedWindow>, workArea: SplitWorkArea): SafetyIssue? {
+        val region = verifiedTouchableRegion ?: return SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE
+        if (isOutsideOrBehind(targets)) return null
+        if (focused) return SafetyIssue.BLOCKING_WINDOW_CONTROL
+        // A system handle can sit in a notch at the edge of an app's touchable region.
+        // A popup can also clip the app region, so this exception is confined to small
+        // OS-typed window controls at the edge, above the affected pane.
+        val affected = targets.filter { target -> region.any { it.overlaps(target.bounds) } }
+        for (target in affected) {
+            if (zOrder <= target.zOrder || !isCompactEdgeHandle(target.bounds, workArea.tolerancePx)) {
+                return SafetyIssue.BLOCKING_WINDOW_CONTROL
+            }
+            val targetRegion = target.verifiedTouchableRegion ?: return SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE
+            if (region.any { part -> targetRegion.any { it.overlaps(part) } }) {
+                return SafetyIssue.BLOCKING_WINDOW_CONTROL
+            }
+        }
+        return null
+    }
+
+    private fun isCompactEdgeHandle(pane: ScreenRect, tolerancePx: Int): Boolean {
+        // The display's split-layout tolerance represents 24 dp.
+        val thickness = 2 * tolerancePx
+        val length = 6 * tolerancePx
+        val horizontal = bounds.width <= min(length, pane.width / 3) && bounds.height <= thickness &&
+            (bounds.bottom <= pane.top + thickness || bounds.top >= pane.bottom - thickness)
+        val vertical = bounds.height <= min(length, pane.height / 3) && bounds.width <= thickness &&
+            (bounds.right <= pane.left + thickness || bounds.left >= pane.right - thickness)
+        return horizontal || vertical
     }
 }
 
@@ -175,7 +219,7 @@ object WindowSafetyPolicy {
         ) {
             return SafetyAssessment(null, SafetyIssue.ACCESSIBILITY_OVERLAY)
         }
-        if (windows.any { it.layer == WindowLayer.OTHER || it.layer == WindowLayer.WINDOW_CONTROL }) {
+        if (windows.any { it.layer == WindowLayer.OTHER && !it.isOutsideOrBehind(applications) }) {
             return SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW)
         }
         if (windows.any { window ->
@@ -185,6 +229,10 @@ object WindowSafetyPolicy {
             }
         ) {
             return SafetyAssessment(null, SafetyIssue.COVERED_BY_SYSTEM)
+        }
+        for (window in windows) {
+            if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != pair.left.displayId) continue
+            window.windowControlIssue(applications, workArea)?.let { return SafetyAssessment(null, it) }
         }
         return SafetyAssessment(pair, SafetyIssue.NONE)
     }
@@ -214,14 +262,15 @@ object WindowSafetyPolicy {
                 it.bounds == tap.window.bounds
         } ?: return false
         val (x, y) = tap.point
+        if (target.touchableRegion != null && target.verifiedTouchableRegion?.any { it.contains(x, y) } != true) {
+            return false
+        }
         return target.bounds.contains(x, y) && windows.none { window ->
             if (window === target || window.displayId != target.displayId || window.zOrder < target.zOrder) {
                 return@none false
             }
-            if (window.layer == WindowLayer.WINDOW_CONTROL) {
-                val region = window.verifiedWindowControlRegion ?: return@none true
-                return@none region.any { it.contains(x, y) }
-            }
+            window.verifiedTouchableRegion?.let { parts -> return@none parts.any { it.contains(x, y) } }
+            if (window.layer == WindowLayer.WINDOW_CONTROL || window.layer == WindowLayer.OTHER) return@none true
             !window.bounds.isValid || window.bounds.contains(x, y)
         }
     }

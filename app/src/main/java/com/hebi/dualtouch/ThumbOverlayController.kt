@@ -48,6 +48,62 @@ import com.hebi.dualtouch.core.target
 import kotlin.math.abs
 import kotlin.math.max
 
+internal data class PairFailureNotice(val label: String, val assessment: SafetyAssessment)
+
+internal fun pairFailureNotices(current: SafetyAssessment, previous: PairFailureNotice?): List<PairFailureNotice> =
+    buildList {
+        if (!current.allowed && current != previous?.assessment) add(PairFailureNotice("현재 검색", current))
+        if (previous != null) add(previous)
+    }
+
+private fun windowTypeLabel(type: Int?): String? = when (type) {
+    AccessibilityWindowInfo.TYPE_APPLICATION -> "앱 창"
+    AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "키보드"
+    AccessibilityWindowInfo.TYPE_SYSTEM -> "시스템 창"
+    AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "접근성 오버레이"
+    AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "분할 경계"
+    AccessibilityWindowInfo.TYPE_MAGNIFICATION_OVERLAY -> "화면 확대 오버레이"
+    AccessibilityWindowInfo.TYPE_WINDOW_CONTROL -> "창 조절 영역"
+    else -> null
+}
+
+private fun windowPositionLabel(area: BlockedWindowArea): String = when (area) {
+    BlockedWindowArea.LEFT -> "왼쪽 앱 영역과 겹침"
+    BlockedWindowArea.RIGHT -> "오른쪽 앱 영역과 겹침"
+    BlockedWindowArea.TOP -> "위쪽 앱 영역과 겹침"
+    BlockedWindowArea.BOTTOM -> "아래쪽 앱 영역과 겹침"
+    BlockedWindowArea.BOTH -> "두 분할 앱 영역과 겹침"
+    BlockedWindowArea.OUTSIDE -> "두 분할 앱 영역 밖"
+    BlockedWindowArea.UNDETERMINED -> "분할 앱 기준 위치 확인 불가"
+}
+
+internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (String) -> String): String {
+    val details = assessment.blockedWindows ?: return ""
+    val first = details.windows.firstOrNull() ?: return ""
+    if (assessment.issue == SafetyIssue.EXTRA_APPLICATION_WINDOWS) {
+        val counts = details.windows.groupingBy { it.packageName?.takeIf(String::isNotBlank) }.eachCount()
+        val labels = counts.keys.filterNotNull().associateWith(appLabel)
+        val partial = details.windows.size < details.totalCount
+        val heading = if (partial) {
+            "앱별 창 개수 (전체 ${details.totalCount}개 중 ${details.windows.size}개 기준)"
+        } else "앱별 창 개수"
+        val ordered = counts.entries.sortedWith(compareByDescending<Map.Entry<String?, Int>> { it.value }.thenBy { it.key })
+        return buildString {
+            appendLine(heading)
+            for ((pkg, count) in ordered) {
+                val label = labels[pkg] ?: "소속 앱 확인 불가"
+                val name = if (pkg != null && labels.values.count { it == label } > 1) "$label ($pkg)" else label
+                appendLine("$name ${count}개")
+            }
+            append(windowPositionLabel(BlockedWindowArea.UNDETERMINED))
+        }
+    }
+    val type = windowTypeLabel(first.platformType) ?: first.platformType?.let { "미분류 창 ($it)" } ?: "창 유형 확인 불가"
+    val owner = first.packageName?.takeIf(String::isNotBlank)?.let(appLabel) ?: "소속 앱 확인 불가"
+    val more = if (details.totalCount > 1) " 외 ${details.totalCount - 1}개" else ""
+    return "$type · $owner$more\n${windowPositionLabel(first.area)}"
+}
+
 /**
  * Only the small controller, calibration markers and menus receive overlay input.
  * Window focus stays with the underlying independent test applications.
@@ -63,6 +119,7 @@ internal class ThumbOverlayController(
     private val calibrationSavedProvider: (WindowPair, TouchSide) -> Boolean,
     private val onRunRequest: (Boolean) -> SafetyIssue,
     private val candidateProvider: (includeUnknownWindowOwners: Boolean) -> SafetyAssessment,
+    private val failureAssessmentProvider: (SafetyIssue) -> SafetyAssessment,
     private val onConnectApps: (TouchSide, AppPairApproval) -> SafetyIssue,
     private val onCalibrationStart: () -> SafetyIssue,
     private val onCalibrationSaved: (WindowPair, TouchSide, CalibrationOffset) -> Boolean,
@@ -343,7 +400,7 @@ internal class ThumbOverlayController(
         if (menu == null) openMenu() else closeMenu()
     }
 
-    private fun openMenu() {
+    private fun openMenu(runFailure: PairFailureNotice? = null) {
         if (menu != null || calibrating) return
         cancelCalibrationExit()
         cancelPairSearch()
@@ -353,6 +410,9 @@ internal class ThumbOverlayController(
         if (thumb == null) return
         val column = panel()
         val state = stateProvider()
+        if (runFailure != null) {
+            UiKit.add(column, UiKit.text(context, palette, runFailure.label, 14f, bold = true))
+        }
         menuStateLabel = TextView(context).apply {
             text = state.description
             textSize = 14f
@@ -360,6 +420,7 @@ internal class ThumbOverlayController(
             setTextColor(if (state.label == "대기" && !state.canRetry) palette.success else palette.text)
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }.also { column.addView(it) }
+        if (runFailure != null) addWindowFeedback(column, runFailure, runFailure)
         val requestedStart = !runningProvider()
         menuRunStarts = requestedStart
         menuRunButton = UiKit.action(context, palette, if (requestedStart) "실행" else "중지", primary = true).apply {
@@ -379,8 +440,7 @@ internal class ThumbOverlayController(
                     // A stop request remains immediate.
                     when (val issue = onRunRequest(false)) {
                         SafetyIssue.NONE -> closeMenu()
-                        SafetyIssue.UNAPPROVED_PAIR -> openPairSelection()
-                        else -> openPairSelection(issue)
+                        else -> showRequestFailure(PairFailureNotice("중지 실패", failureAssessmentProvider(issue)))
                     }
                 }
             }
@@ -417,7 +477,7 @@ internal class ThumbOverlayController(
      * Display packages captured from the two currently visible app windows.
      * The user must explicitly approve the current pair AND the input direction.
      */
-    private fun openPairSelection(previousIssue: SafetyIssue? = null) {
+    private fun openPairSelection(previous: PairFailureNotice? = null) {
         cancelCalibrationExit()
         cancelPairSearch()
         cancelPairConfirmation()
@@ -427,7 +487,7 @@ internal class ThumbOverlayController(
         // Keep capture paused across the replacement; approval revalidates the pair.
         onMenuVisibilityChanged(true)
         val selectedThumb = thumb ?: return
-        val snapshot = candidateProvider(false)
+        val snapshot = candidateProvider(true)
         closeMenu(notifyVisibility = false)
         if (thumb !== selectedThumb) return
         if (snapshot.issue == SafetyIssue.NO_FOCUSED_TARGET) {
@@ -436,13 +496,13 @@ internal class ThumbOverlayController(
                 if (thumb !== selectedThumb || menu != null || calibrating) return@Runnable
                 // Allow one fresh search after the panel is removed. Capture
                 // stays paused and the user must still explicitly approve.
-                val latest = candidateProvider(false)
-                if (thumb === selectedThumb) showPairSelection(latest, previousIssue)
+                val latest = candidateProvider(true)
+                if (thumb === selectedThumb) showPairSelection(latest, previous)
             }
             pendingPairSearch = search
             displayHandler.postDelayed(search, 300L)
         } else {
-            showPairSelection(snapshot, previousIssue)
+            showPairSelection(snapshot, previous)
         }
     }
 
@@ -451,7 +511,14 @@ internal class ThumbOverlayController(
         pendingPairSearch = null
     }
 
-    private fun showPairSelection(snapshot: SafetyAssessment, previousIssue: SafetyIssue?) {
+    private fun showRequestFailure(failure: PairFailureNotice) {
+        val selectedThumb = thumb ?: return
+        onMenuVisibilityChanged(true)
+        closeMenu(notifyVisibility = false)
+        if (thumb === selectedThumb) showPairSelection(failure.assessment, failure)
+    }
+
+    private fun showPairSelection(snapshot: SafetyAssessment, previous: PairFailureNotice?) {
         val column = panel()
         val pair = snapshot.pair
         val title = TextView(context).apply {
@@ -462,27 +529,10 @@ internal class ThumbOverlayController(
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         column.addView(title)
-        val issue = if (snapshot.allowed) previousIssue?.takeIf {
-            it == SafetyIssue.INPUT_RECOVERY_REQUIRED || it == SafetyIssue.CAPTURE_UNAVAILABLE ||
-                it == SafetyIssue.INPUT_FINISHING
-        } else snapshot.issue
-        if (issue != null) {
-            val extraWindows = snapshot.extraAppWindows
-            column.addView(TextView(context).apply {
-                text = if (extraWindows == null) {
-                    WindowSafetyPolicy.message(issue)
-                } else {
-                    "Android가 앱 창 ${extraWindows.reportedWindowCount}개를 보고했습니다.\n" +
-                        "확인된 앱 ${extraWindows.knownAppCount}개 · 앱을 확인할 수 없는 창 ${extraWindows.unidentifiedWindowCount}개\n\n" +
-                        "같은 앱도 여러 창을 열 수 있습니다. 화면을 덮는 팝업이 보이면 닫고 ‘다시 검색’을 눌러 주세요."
-                }
-                textSize = 13f
-                setTextColor(palette.secondary)
-                setPadding(dp(10), dp(6), dp(10), dp(8))
-            })
-            if (snapshot.blockedWindows?.windows?.isNotEmpty() == true) {
-                addButton(column, "차단 창 정보") { openBlockedWindowDetails(snapshot) }
-            }
+        for (notice in pairFailureNotices(snapshot, previous)) {
+            UiKit.add(column, UiKit.text(context, palette, notice.label, 14f, bold = true), topDp = 4)
+            UiKit.add(column, UiKit.text(context, palette, failureGuidance(notice.assessment), 13f), topDp = 3)
+            addWindowFeedback(column, notice, previous)
         }
         if (snapshot.allowed && pair != null) {
             displayedOrientation = pair.orientation
@@ -522,30 +572,50 @@ internal class ThumbOverlayController(
                 confirmPair(TouchSide.RIGHT, approval)
             }
         }
-        if (issue == SafetyIssue.INPUT_RECOVERY_REQUIRED || issue == SafetyIssue.CAPTURE_UNAVAILABLE) {
+        if (snapshot.issue == SafetyIssue.INPUT_RECOVERY_REQUIRED || snapshot.issue == SafetyIssue.CAPTURE_UNAVAILABLE ||
+            snapshot.issue == SafetyIssue.TOUCH_EXPLORATION_ENABLED) {
             addButton(column, "시스템 접근성 설정") {
                 closeMenu()
                 openInputRecoverySettings()
             }
             addButton(column, "닫기") { closeMenu() }
-        } else if (issue == SafetyIssue.INPUT_FINISHING) {
+        } else if (snapshot.issue == SafetyIssue.INPUT_FINISHING) {
             addButton(column, "닫기") { closeMenu() }
         } else {
-            addPairSearchActions(column)
+            addPairSearchActions(column, previous)
         }
         if (!showMenuBesideThumb(column, 316)) {
             onMenuVisibilityChanged(false)
         }
     }
 
-    private fun openBlockedWindowDetails(blocked: SafetyAssessment) {
-        val selectedThumb = thumb ?: return
-        if (menu == null || calibrating) return
-        val latest = if (blocked.issue == SafetyIssue.UNKNOWN_WINDOW) candidateProvider(true) else blocked
-        if (thumb !== selectedThumb) return
-        val updated = latest !== blocked && latest.issue == blocked.issue &&
-            latest.blockedWindows?.windows?.isNotEmpty() == true
-        val displayed = if (updated) latest else blocked
+    private fun failureGuidance(assessment: SafetyAssessment): String {
+        assessment.extraAppWindows?.let {
+            return "Android가 앱 창 ${it.reportedWindowCount}개를 보고했습니다. " +
+                "확인된 앱 ${it.knownAppCount}개 · 소속 미확인 창 ${it.unidentifiedWindowCount}개\n" +
+                "같은 앱의 팝업도 별도 창입니다. 팝업을 닫고 다시 검색해 주세요."
+        }
+        return when (assessment.issue) {
+            SafetyIssue.ACCESSIBILITY_OVERLAY -> "다른 접근성 오버레이가 있어 연결할 수 없습니다. 다른 앱의 플로팅 창을 닫고 다시 검색해 주세요."
+            SafetyIssue.COVERED_BY_SYSTEM -> "시스템 창이 앱을 덮고 있습니다. 알림창이나 시스템 팝업을 닫고 다시 검색해 주세요."
+            SafetyIssue.UNKNOWN_WINDOW -> "종류를 확인할 수 없는 창이 있습니다. 두 앱 위에 떠 있는 창을 닫고 다시 검색해 주세요."
+            SafetyIssue.SENSITIVE_INPUT -> "비밀번호나 활성 입력 칸이 있습니다. 입력을 마치고 민감한 화면을 벗어난 뒤 다시 검색해 주세요."
+            SafetyIssue.PROTECTED_APP -> "시스템·보안·금융 앱은 연결할 수 없습니다. 다른 앱을 분할 화면에 열고 다시 검색해 주세요."
+            SafetyIssue.TAP_OBSTRUCTED -> "터치 위치가 가려졌거나 앱의 입력 영역을 벗어났습니다. 가리는 창을 닫고 앱 안쪽에서 다시 시도해 주세요."
+            else -> WindowSafetyPolicy.message(assessment.issue)
+        }
+    }
+
+    private fun addWindowFeedback(column: LinearLayout, notice: PairFailureNotice, previous: PairFailureNotice?) {
+        val summary = blockedWindowSummary(notice.assessment) { appDisplayLabel(context, it) }
+        if (summary.isEmpty()) return
+        UiKit.add(column, UiKit.text(context, palette, summary, 14f, bold = true), topDp = 4)
+        addButton(column, "차단 창 정보") { openBlockedWindowDetails(notice, previous) }
+    }
+
+    private fun openBlockedWindowDetails(notice: PairFailureNotice, previous: PairFailureNotice?) {
+        if (thumb == null || menu == null || calibrating) return
+        val displayed = notice.assessment
         val details = displayed.blockedWindows ?: return
         // Replacing the error panel must not resume capture between the two views.
         closeMenu(notifyVisibility = false)
@@ -555,7 +625,7 @@ internal class ThumbOverlayController(
         }, bottomDp = 6)
         UiKit.add(column, UiKit.text(context, palette, WindowSafetyPolicy.message(displayed.issue), 13f,
             secondary = true), bottomDp = 4)
-        val source = if (updated) "상세 정보를 열 때 다시 검사한 결과입니다." else "연결을 막은 검색 결과입니다."
+        val source = "${notice.label} 시점에 확인한 창입니다."
         UiKit.add(column, UiKit.text(context, palette, source, 13f, secondary = true), bottomDp = 4)
         val count = if (details.totalCount == details.windows.size) {
             "검사에 포함된 창 ${details.totalCount}개"
@@ -573,46 +643,29 @@ internal class ThumbOverlayController(
             UiKit.add(info, UiKit.text(context, palette, application, 15f, bold = true))
             UiKit.add(info, UiKit.text(context, palette, blockedWindowType(window), 13f, secondary = true),
                 topDp = 4)
-            val position = when (window.area) {
-                BlockedWindowArea.LEFT -> "왼쪽 앱 영역과 겹침"
-                BlockedWindowArea.RIGHT -> "오른쪽 앱 영역과 겹침"
-                BlockedWindowArea.TOP -> "위쪽 앱 영역과 겹침"
-                BlockedWindowArea.BOTTOM -> "아래쪽 앱 영역과 겹침"
-                BlockedWindowArea.BOTH -> "두 분할 앱 영역과 겹침"
-                BlockedWindowArea.OUTSIDE -> "두 분할 앱 영역 밖"
-                BlockedWindowArea.UNDETERMINED -> "분할 앱 기준 위치 확인 불가"
-            }
+            val position = windowPositionLabel(window.area)
             UiKit.add(info, UiKit.text(context, palette, position, 13f, secondary = true), topDp = 4)
             UiKit.add(column, info, bottomDp = 6)
         }
-        addPairSearchActions(column)
+        addPairSearchActions(column, previous)
         if (!showMenuBesideThumb(column, 316)) {
             onMenuVisibilityChanged(false)
         }
     }
 
     private fun blockedWindowType(window: BlockedWindowDetail): String {
-        val label = when (window.platformType) {
-            AccessibilityWindowInfo.TYPE_APPLICATION -> "앱 창"
-            AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "키보드"
-            AccessibilityWindowInfo.TYPE_SYSTEM -> "시스템 창"
-            AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "접근성 오버레이"
-            AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "분할 경계"
-            AccessibilityWindowInfo.TYPE_MAGNIFICATION_OVERLAY -> "화면 확대 오버레이"
-            AccessibilityWindowInfo.TYPE_WINDOW_CONTROL -> "창 조절 영역"
-            else -> "분류되지 않은 창"
-        }
+        val label = windowTypeLabel(window.platformType) ?: "분류되지 않은 창"
         return "$label · Android 창 유형 번호 ${window.platformType ?: "확인 불가"}"
     }
 
-    private fun addPairSearchActions(column: LinearLayout) {
+    private fun addPairSearchActions(column: LinearLayout, previous: PairFailureNotice?) {
         if (safeWindowBounds().width() >= dp(300) && context.resources.configuration.fontScale <= 1.3f) {
             val actions = UiKit.panePair(context, 8, 0.5f)
-            addButton(actions.primary, "다시 검색") { openPairSelection() }
+            addButton(actions.primary, "다시 검색") { openPairSelection(previous) }
             addButton(actions.secondary, "닫기") { closeMenu() }
             UiKit.add(column, actions.row)
         } else {
-            addButton(column, "다시 검색") { openPairSelection() }
+            addButton(column, "다시 검색") { openPairSelection(previous) }
             addButton(column, "닫기") { closeMenu() }
         }
     }
@@ -638,15 +691,15 @@ internal class ThumbOverlayController(
                 // freshly verify the approved pair, environment and input state.
                 val issue = onRunRequest(true)
                 if (thumb !== selectedThumb) return
-                when (issue) {
-                    SafetyIssue.NONE -> onMenuVisibilityChanged(false)
-                    SafetyIssue.UNAPPROVED_PAIR -> openPairSelection()
-                    SafetyIssue.INPUT_FINISHING -> openMenu()
-                    else -> if (stateProvider().canRetry) {
-                        openMenu()
-                    } else {
-                        openPairSelection(issue)
-                    }
+                if (issue == SafetyIssue.NONE) {
+                    onMenuVisibilityChanged(false)
+                    return
+                }
+                val failure = PairFailureNotice("직전 실행 실패", failureAssessmentProvider(issue))
+                when {
+                    issue == SafetyIssue.UNAPPROVED_PAIR -> openPairSelection(failure)
+                    issue == SafetyIssue.INPUT_FINISHING || stateProvider().canRetry -> openMenu(failure)
+                    else -> showRequestFailure(failure)
                 }
             }
         }
@@ -670,7 +723,7 @@ internal class ThumbOverlayController(
         if (thumb !== selectedThumb) return
         val stopped = onRunRequest(false)
         if (stopped != SafetyIssue.NONE) {
-            openPairSelection(stopped)
+            showRequestFailure(PairFailureNotice("직전 연결 승인 실패", failureAssessmentProvider(stopped)))
             return
         }
         closeMenu(notifyVisibility = false)
@@ -685,7 +738,7 @@ internal class ThumbOverlayController(
                     positionThumb(approval.leftBounds, approval.rightBounds, side)
                     onMenuVisibilityChanged(false)
                 } else {
-                    openPairSelection(issue)
+                    showRequestFailure(PairFailureNotice("직전 연결 승인 실패", failureAssessmentProvider(issue)))
                 }
             }
         }
@@ -704,14 +757,14 @@ internal class ThumbOverlayController(
         val stopped = onCalibrationStart()
         if (thumb !== selectedThumb) return
         if (stopped != SafetyIssue.NONE) {
-            openPairSelection(stopped)
+            showRequestFailure(PairFailureNotice("영점 조절 실패", SafetyAssessment(null, stopped)))
             return
         }
         // Read the actual approved pair while its menu is still attached.
         val assessment = pairProvider()
         val pair = assessment.pair
         if (!assessment.allowed || pair == null) {
-            openPairSelection(assessment.issue)
+            showRequestFailure(PairFailureNotice("영점 조절 실패", assessment))
             return
         }
         val side = sideProvider()

@@ -35,6 +35,99 @@ class AppPairPolicyTest {
         assertEquals("com.example.browser", result.pair.right.packageName)
     }
 
+    @Test fun unclassifiedFrameWhoseTouchablePartsMissBothPanesDoesNotBlockEitherTap() {
+        val parts = listOf(ScreenRect(0, 8, 1020, 28), ScreenRect(504, 48, 516, 1100))
+        val frame = ObservedWindow(WindowLayer.OTHER, null, ScreenRect(0, 8, 1020, 1100),
+            windowId = 43, zOrder = 9, touchableRegion = parts)
+        val windows = pair() + frame
+        val result = select(windows)
+        assertEquals(SafetyIssue.NONE, result.issue)
+        val approvedPair = requireNotNull(result.pair)
+        assertTrue(verify(windows, AppPairApproval.fromPair(approvedPair)).allowed)
+        for (target in listOf(approvedPair.left, approvedPair.right)) {
+            assertTrue(WindowSafetyPolicy.isTapUnobstructed(
+                WindowTap(target, TapPoint(target.bounds.left + 25f, 150f)), windows))
+        }
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, select(pair() + frame.copy(focused = true)).issue)
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, select(pair() + frame.copy(touchableRegion = null)).issue)
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW,
+            select(pair() + frame.copy(touchableRegion = parts + ScreenRect(80, 120, 180, 200))).issue)
+    }
+
+    @Test fun extraSameOwnerWindowMustBeProvenSeparateAndNeverBecomesATarget() {
+        val strip = ScreenRect(0, 0, 500, 36)
+        val extra = window("com.example.notes", 88, strip, false)
+            .copy(zOrder = 8, touchableRegion = listOf(strip))
+        val (first, second) = pair()
+        val approval = AppPairApproval.fromPair(select(pair()).pair!!)
+        val windows = listOf(extra, second, first)
+        assertEquals(SafetyIssue.NONE, select(windows).issue)
+        assertEquals(approval, AppPairApproval.fromPair(requireNotNull(verify(windows, approval).pair)))
+        assertTrue(AppPairPolicy.verifyLayoutForCalibration(windows, owner, workArea, approval).allowed)
+        val keyboard = ObservedWindow(WindowLayer.INPUT_METHOD, null, left)
+        assertEquals(SafetyIssue.KEYBOARD, verify(windows + keyboard, approval).issue)
+        for (unsafe in listOf(extra.copy(packageName = null), extra.copy(packageName = "com.example.third"),
+            extra.copy(windowId = 17), extra.copy(displayId = 2),
+            extra.copy(focused = true), extra.copy(touchableRegion = null),
+            extra.copy(inputInspection = InputInspection.SENSITIVE))) {
+            assertFalse(select(listOf(first, second, unsafe)).allowed)
+        }
+    }
+
+    @Test fun overlappingFullPaneWindowsRemainAmbiguousOnEitherSideOfTheSplit() {
+        val (first, second) = pair().map { it.copy(zOrder = 4, touchableRegion = listOf(it.bounds)) }
+        val approval = AppPairApproval.fromPair(select(listOf(first, second)).pair!!)
+        for (pane in listOf(first, second)) {
+            val underneath = pane.copy(windowId = 88, focused = false, zOrder = 3)
+            val windows = listOf(first, underneath, second)
+            assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, select(windows).issue)
+            assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, verify(windows, approval).issue)
+        }
+    }
+
+    @Test fun onlyFullyCoveredBackgroundWindowsCanOverlapAPane() {
+        val (rawFirst, second) = pair()
+        val first = rawFirst.copy(zOrder = 4, touchableRegion = listOf(left))
+        val inside = ScreenRect(40, 90, 180, 290)
+        val background = window("com.example.notes", 71, inside, false)
+            .copy(zOrder = 3, touchableRegion = listOf(inside))
+        // The upper touch region leaves a hole where an otherwise lower window is visible.
+        val cutout = listOf(ScreenRect(0, 48, 500, 90), ScreenRect(0, 90, 40, 290),
+            ScreenRect(180, 90, 500, 290), ScreenRect(0, 290, 500, 1100))
+        for (layer in listOf(WindowLayer.OTHER, WindowLayer.WINDOW_CONTROL, WindowLayer.APPLICATION)) {
+            val lower = background.copy(layer = layer)
+            assertEquals(layer.name, SafetyIssue.NONE, select(listOf(first, second, lower)).issue)
+            assertFalse(select(listOf(first, second, lower.copy(zOrder = 4))).allowed)
+            assertFalse(select(listOf(first.copy(touchableRegion = cutout), second, lower)).allowed)
+            assertFalse(select(listOf(first.copy(touchableRegion = cutout), second, lower.copy(zOrder = 5))).allowed)
+        }
+    }
+
+    @Test fun compactSystemHandleInThePanesTopCutoutLeavesOnlyAppPixelsReachable() {
+        val (rawFirst, second) = pair()
+        val handle = ScreenRect(200, 48, 280, 72)
+        val parts = listOf(ScreenRect(0, 48, 200, 72), ScreenRect(280, 48, 500, 72),
+            ScreenRect(0, 72, 500, 1100))
+        val first = rawFirst.copy(touchableRegion = parts)
+        val control = ObservedWindow(WindowLayer.WINDOW_CONTROL, null, handle, zOrder = 6,
+            windowId = 43, touchableRegion = listOf(handle))
+        val windows = listOf(first, second, control)
+        val result = select(windows)
+        assertEquals(SafetyIssue.NONE, result.issue)
+        val target = requireNotNull(result.pair).left
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(target, TapPoint(230f, 100f)), windows))
+        assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(target, TapPoint(230f, 60f)), windows))
+        assertFalse(select(listOf(first, second, control.copy(focused = true))).allowed)
+        assertFalse(select(listOf(first, second, control.copy(layer = WindowLayer.OTHER))).allowed)
+        assertFalse(select(listOf(rawFirst, second, control)).allowed)
+
+        val menu = ScreenRect(0, 48, 470, 165)
+        val clipped = rawFirst.copy(touchableRegion = listOf(ScreenRect(470, 48, 500, 165),
+            ScreenRect(0, 165, 500, 1100)))
+        assertFalse(select(listOf(clipped, second, control.copy(bounds = menu,
+            touchableRegion = listOf(menu)))).allowed)
+    }
+
     @Test fun permitsTwoInstancesOfSamePackageOnlyWithDistinctWindowIds() {
         val windows = listOf(
             window("com.example.notes", 17, left, true),
@@ -254,6 +347,8 @@ class AppPairPolicyTest {
         val verification = verify(windows, approved)
         assertEquals(SafetyIssue.UNKNOWN_WINDOW, verification.issue)
         assertEquals(null, verification.blockedWindows)
+        assertEquals(result.blockedWindows, AppPairPolicy.verify(windows, owner, workArea, approved,
+            describeBlockers = true).blockedWindows)
     }
 
     @Test fun extraAppWindowDetailsDoNotGuessTheApprovedPair() {
@@ -290,27 +385,27 @@ class AppPairPolicyTest {
         ).pair?.orientation)
     }
 
-    @Test fun neverAllowsWindowControlsToOverlapEitherTarget() {
+    @Test fun rejectsAnUnverifiedControlOrOneCoveringAppPixels() {
         val outsideApp = ScreenRect(100, 0, 200, 48)
         val control = ObservedWindow(
-            WindowLayer.WINDOW_CONTROL, null, outsideApp, windowControlRegion = listOf(outsideApp),
+            WindowLayer.WINDOW_CONTROL, null, outsideApp, touchableRegion = listOf(outsideApp),
         )
         assertTrue(select(pair() + control).allowed)
-        val inconsistent = control.copy(windowControlRegion = listOf(ScreenRect(100, 0, 200, 80)))
-        for (unverified in listOf(control.copy(windowControlRegion = null), inconsistent)) {
+        val inconsistent = control.copy(touchableRegion = listOf(ScreenRect(100, 0, 200, 80)))
+        for (unverified in listOf(control.copy(touchableRegion = null), inconsistent)) {
             assertEquals(SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE, select(pair() + unverified).issue)
         }
         val overApp = ScreenRect(100, 0, 200, 80)
         assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL, select(
-            pair() + control.copy(bounds = overApp, windowControlRegion = listOf(overApp))).issue)
+            pair() + control.copy(bounds = overApp, touchableRegion = listOf(overApp))).issue)
         for (region in listOf(null, emptyList(), listOf(ScreenRect(100, 0, 200, 48)))) {
             assertEquals(SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE, select(
-                pair() + control.copy(bounds = overApp, windowControlRegion = region)).issue)
+                pair() + control.copy(bounds = overApp, touchableRegion = region)).issue)
         }
         assertEquals(SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE, select(
             pair() + control.copy(bounds = ScreenRect(0, 0, 0, 0))).issue)
-        assertEquals(SafetyIssue.UNKNOWN_WINDOW, select(
-            pair() + control.copy(layer = WindowLayer.OTHER)).issue)
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, select(pair() + control.copy(
+            layer = WindowLayer.OTHER, bounds = overApp, touchableRegion = listOf(overApp))).issue)
     }
 
     @Test fun acceptsVerticalSplitWhenOnlyTheControlBoundingBoxOverlaps() {
@@ -319,7 +414,7 @@ class AppPairPolicyTest {
         val divider = ObservedWindow(WindowLayer.SPLIT_DIVIDER, null, ScreenRect(450, 550, 570, 570))
         val control = ObservedWindow(
             WindowLayer.WINDOW_CONTROL, null, ScreenRect(460, 12, 560, 565),
-            windowControlRegion = listOf(ScreenRect(460, 12, 560, 42), ScreenRect(480, 554, 540, 565)),
+            touchableRegion = listOf(ScreenRect(460, 12, 560, 42), ScreenRect(480, 554, 540, 565)),
         )
 
         val result = select(listOf(upper, lower, divider, control))
@@ -334,7 +429,7 @@ class AppPairPolicyTest {
         val controlBounds = ScreenRect(120, 40, 200, 80)
         val control = ObservedWindow(
             WindowLayer.WINDOW_CONTROL, null, controlBounds,
-            windowControlRegion = listOf(controlBounds),
+            touchableRegion = listOf(controlBounds),
         )
 
         val suspended = verify(listOf(first, second, control), approval)

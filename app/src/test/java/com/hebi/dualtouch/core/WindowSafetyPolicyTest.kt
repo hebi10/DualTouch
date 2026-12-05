@@ -14,7 +14,7 @@ class WindowSafetyPolicyTest {
         val bounds = ScreenRect(0, 0, 240, 200)
         val control = ObservedWindow(
             WindowLayer.WINDOW_CONTROL, null, bounds, zOrder = 1,
-            windowControlRegion = listOf(ScreenRect(0, 0, 20, 200), ScreenRect(220, 0, 240, 200)),
+            touchableRegion = listOf(ScreenRect(0, 0, 20, 200), ScreenRect(220, 0, 240, 200)),
         )
         val gapTap = WindowTap(target, TapPoint(120f, 100f))
 
@@ -23,10 +23,10 @@ class WindowSafetyPolicyTest {
             gapTap.copy(point = TapPoint(10f, 100f)), listOf(app, control),
         ))
         assertFalse(WindowSafetyPolicy.isTapUnobstructed(
-            gapTap, listOf(app, control.copy(windowControlRegion = null)),
+            gapTap, listOf(app, control.copy(touchableRegion = null)),
         ))
         assertFalse(WindowSafetyPolicy.isTapUnobstructed(
-            gapTap, listOf(app, control.copy(windowControlRegion = listOf(ScreenRect(0, 0, 20, 200)))),
+            gapTap, listOf(app, control.copy(touchableRegion = listOf(ScreenRect(0, 0, 20, 200)))),
         ))
         assertFalse(WindowSafetyPolicy.isTapUnobstructed(
             gapTap, listOf(app, control.copy(bounds = ScreenRect(0, 0, 20, 200))),

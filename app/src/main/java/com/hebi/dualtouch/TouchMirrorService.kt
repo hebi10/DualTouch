@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Region
 import android.graphics.RegionIterator
@@ -17,9 +18,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -27,6 +30,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.TextView
 import com.hebi.dualtouch.core.AppPairApproval
 import com.hebi.dualtouch.core.AppPairPolicy
 import com.hebi.dualtouch.core.MAX_INPUT_NODES_PER_WINDOW
@@ -80,6 +84,7 @@ class TouchMirrorService : AccessibilityService() {
         private const val INSPECTION_BUDGET_MS = 500L
         private const val BLOCKER_OWNER_READ_BUDGET_MS = 100L
         private const val MAX_BLOCKER_OWNER_READS = 3
+        private const val MAX_REGION_RECTS = 64
         private const val INPUT_TREE_PREFETCH = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID
         private const val CONTENT_REFRESH_MS = 32L
         private const val REPLICA_QUIET_MS = 64L
@@ -100,6 +105,9 @@ class TouchMirrorService : AccessibilityService() {
     private var captureFaulted = false
     private var captureStartedAt = 0L
     private var lastThumbIssue: SafetyIssue? = null
+    private var lastFailedRequest: SafetyAssessment? = null
+    private var stopNotice: TextView? = null
+    private val dismissStopNotice = Runnable { clearStopNotice() }
     private var tapProgress: TapProgress? = null
     internal var interruptedTapNotice: String? = null
         private set
@@ -119,8 +127,9 @@ class TouchMirrorService : AccessibilityService() {
     private var receiverRegistered = false
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_OFF && armed) {
-                stop("화면이 꺼져 터치 입력을 중단했습니다.")
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                clearStopNotice()
+                if (armed) stop("화면이 꺼져 터치 입력을 중단했습니다.", notifyUser = false)
             }
         }
     }
@@ -165,19 +174,22 @@ class TouchMirrorService : AccessibilityService() {
         }
         // Keep only the previous approval. A manual start still checks the current windows.
         statusText = "20초 실행 시간이 끝나 입력을 중지했습니다."
+        showStopNotice("20초가 끝났습니다. 계속하려면 플로팅 버튼에서 실행하세요.")
     }
 
     private fun setThumbRunning(enabled: Boolean): SafetyIssue {
         if (mode != MirrorMode.THUMB || !armed) return SafetyIssue.UNAPPROVED_PAIR
         if (captureFaulted) return SafetyIssue.CAPTURE_UNAVAILABLE
         if (enabled) {
+            clearStopNotice()
             gestureFlight.blockingIssue?.let { return it }
             val token = dispatchGeneration.current()
             if (!checkCaptureConditions(token)) return SafetyIssue.CAPTURE_UNAVAILABLE
-            val assessment = inspectWindows().assessment
+            val assessment = inspectWindows(describeBlockers = true).assessment
             if (!checkCaptureConditions(token)) return SafetyIssue.CAPTURE_UNAVAILABLE
             val issue = activePairIssue(assessment)
             if (issue != null) {
+                lastFailedRequest = assessment.takeIf { it.issue == issue }
                 holdThumbInput(issue)
                 return issue
             }
@@ -209,6 +221,7 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun requestThumbRunning(enabled: Boolean): SafetyIssue {
+        lastFailedRequest = null
         // A stale menu action must never toggle or extend a running session.
         if (enabled == thumbRunning) return SafetyIssue.NONE
         val issue = setThumbRunning(enabled)
@@ -258,6 +271,7 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun connectVisibleApps(side: TouchSide, displayedPair: AppPairApproval): SafetyIssue {
+        lastFailedRequest = null
         if (!armed || mode != MirrorMode.THUMB) return SafetyIssue.UNAPPROVED_PAIR
         if (captureFaulted || !environmentAllowsInput()) return SafetyIssue.CAPTURE_UNAVAILABLE
         gestureFlight.blockingIssue?.let { return it }
@@ -266,11 +280,13 @@ class TouchMirrorService : AccessibilityService() {
         val assessment = WindowSafetyPolicy.enforceReadDeadline(
             AppPairPolicy.verify(
                 environment.windows.map { it.metadata }, packageName, environment.workArea, displayedPair,
+                describeBlockers = true,
             ),
             environment.expired,
         )
         val pair = assessment.pair
         if (!assessment.allowed || pair == null) {
+            lastFailedRequest = assessment
             lastThumbIssue = assessment.issue
             statusText = "연결 불가: " + WindowSafetyPolicy.message(assessment.issue)
             return assessment.issue
@@ -322,6 +338,7 @@ class TouchMirrorService : AccessibilityService() {
         if (!visible && !menuPaused) return
         menuPaused = visible
         if (visible) {
+            val interrupted = thumbRunning && (dispatching || gestureFlight.pending)
             if (dispatching || gestureFlight.pending) {
                 recordInterruptedTap()
                 thumbRunning = false
@@ -332,7 +349,7 @@ class TouchMirrorService : AccessibilityService() {
             dispatchGeneration.invalidate()
             dispatching = false
             tapStart = null
-            setCapture(false)
+            if (setCapture(false) && interrupted) showStopNotice(statusText)
         } else if (armed) {
             refreshCapture()
         }
@@ -385,10 +402,11 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     fun hideFloatingControl() {
-        stop("사용자가 플로팅 숨김")
+        stop("사용자가 플로팅 숨김", notifyUser = false)
     }
 
     fun showFloatingControl(): Boolean {
+        clearStopNotice()
         if (captureFaulted) return false
         if (!AppearanceSettings(this).accessibilityDisclosureAccepted) {
             statusText = "접근성 사용 고지 확인과 명시적 동의가 필요합니다."
@@ -444,6 +462,9 @@ class TouchMirrorService : AccessibilityService() {
             calibrationSavedProvider = calibration::hasSaved,
             onRunRequest = ::requestThumbRunning,
             candidateProvider = ::candidateAppPair,
+            failureAssessmentProvider = { issue ->
+                lastFailedRequest?.takeIf { it.issue == issue } ?: SafetyAssessment(null, issue)
+            },
             onConnectApps = ::connectVisibleApps,
             onCalibrationStart = ::prepareCalibration,
             onCalibrationSaved = ::saveCalibration,
@@ -518,7 +539,9 @@ class TouchMirrorService : AccessibilityService() {
         return armed
     }
 
-    fun stop(message: String = "사용자 중지") {
+    fun stop(message: String = "사용자 중지", notifyUser: Boolean = true) {
+        val notify = notifyUser && isFloatingVisible
+        clearStopNotice()
         recordInterruptedTap()
         dispatchGeneration.invalidate()
         armed = false
@@ -538,8 +561,57 @@ class TouchMirrorService : AccessibilityService() {
         handler.removeCallbacks(activeTimeout)
         inputDeadline = 0L
         lastThumbIssue = null
+        lastFailedRequest = null
         if (setCapture(false)) statusText = "OFF: $message"
         previousOverlay?.hide()
+        if (notify) showStopNotice(if (captureFaulted) WindowSafetyPolicy.message(SafetyIssue.CAPTURE_UNAVAILABLE) else message)
+    }
+
+    private fun showStopNotice(message: String) {
+        if (capturing || captureFaulted || !AppearanceSettings(this).accessibilityDisclosureAccepted ||
+            getSystemService(PowerManager::class.java)?.isInteractive != true ||
+            getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false) return
+        clearStopNotice()
+        val palette = UiPalette(this)
+        val view = UiKit.text(this, palette, message, 15f, bold = true).apply {
+            val padding = UiKit.dp(context, 12)
+            setPadding(padding, padding, padding, padding)
+            maxWidth = UiKit.dp(context, 360)
+            gravity = Gravity.CENTER
+            background = UiKit.shape(palette.surface, palette.line, UiKit.dp(context, 8).toFloat())
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        // A text toast from this background service can be suppressed by Android.
+        // This status window has no input surface and is removed before capture resumes.
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = UiKit.dp(this@TouchMirrorService, 40)
+        }
+        try {
+            getSystemService(WindowManager::class.java).addView(view, params)
+            stopNotice = view
+            handler.postDelayed(dismissStopNotice, 5_000L)
+        } catch (_: WindowManager.BadTokenException) {
+            // The service may already have lost its overlay token. The home screen retains the reason.
+        } catch (_: SecurityException) {
+            // Accessibility can be revoked while a stop is in progress.
+        }
+    }
+
+    private fun clearStopNotice() {
+        handler.removeCallbacks(dismissStopNotice)
+        val view = stopNotice ?: return
+        stopNotice = null
+        try {
+            getSystemService(WindowManager::class.java).removeViewImmediate(view)
+        } catch (_: IllegalArgumentException) {
+            // Android already removed the window when the service disconnected.
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -606,6 +678,7 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun holdThumbInput(issue: SafetyIssue) {
+        val notify = thumbRunning || (approvedAppPair != null && lastThumbIssue != issue && !menuPaused)
         recordInterruptedTap()
         thumbRunning = false
         thumbRunExpired = false
@@ -624,6 +697,7 @@ class TouchMirrorService : AccessibilityService() {
         if (!setCapture(false)) return
         overlay?.cancelCalibration()
         statusText = "플로팅 버튼 대기: " + WindowSafetyPolicy.message(issue)
+        if (notify) showStopNotice(WindowSafetyPolicy.message(issue))
     }
 
     private fun recordInterruptedTap() {
@@ -642,7 +716,7 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent): Boolean {
-        stop("접근성 권한 또는 서비스 종료")
+        stop("접근성 권한 또는 서비스 종료", notifyUser = false)
         clearGestureWatchdog()
         gestureFlight.reset()
         removeScreenOffReceiver()
@@ -714,8 +788,13 @@ class TouchMirrorService : AccessibilityService() {
             }
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                 val start = tapStart
-                if (start == null || !start.accepts(point, event.downTime, event.eventTime, touchSlop, TAP_MAX_MS)) {
-                    stop("불완전한 터치·스크롤·길게 누르기 또는 연속 입력을 감지해 중지했습니다.")
+                if (start == null) {
+                    stop("터치 시작을 확인할 수 없어 중지했습니다.")
+                    return
+                }
+                val reason = start.rejectionReason(point, event.downTime, event.eventTime, touchSlop, TAP_MAX_MS)
+                if (reason != null) {
+                    stop(reason)
                     return
                 }
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
@@ -1267,7 +1346,7 @@ class TouchMirrorService : AccessibilityService() {
         return read(0)
     }
 
-    private fun readWindowControlRegion(window: AccessibilityWindowInfo, deadline: Long): List<ScreenRect>? {
+    private fun readTouchableRegion(window: AccessibilityWindowInfo, deadline: Long): List<ScreenRect>? {
         if (SystemClock.uptimeMillis() >= deadline) return null
         return try {
             val region = Region()
@@ -1276,7 +1355,7 @@ class TouchMirrorService : AccessibilityService() {
             val rect = Rect()
             val parts = mutableListOf<ScreenRect>()
             while (iterator.next(rect)) {
-                if (SystemClock.uptimeMillis() >= deadline) return null
+                if (parts.size >= MAX_REGION_RECTS || SystemClock.uptimeMillis() >= deadline) return null
                 parts.add(ScreenRect(rect.left, rect.top, rect.right, rect.bottom))
             }
             parts
@@ -1343,9 +1422,11 @@ class TouchMirrorService : AccessibilityService() {
                 inputInspection = input,
                 zOrder = window.layer,
                 pictureInPicture = window.isInPictureInPictureMode,
-                windowControlRegion = if (layer == WindowLayer.WINDOW_CONTROL) {
-                    readWindowControlRegion(window, deadline)
-                } else null,
+                touchableRegion = when (layer) {
+                    WindowLayer.APPLICATION, WindowLayer.WINDOW_CONTROL, WindowLayer.OTHER ->
+                        readTouchableRegion(window, deadline)
+                    else -> null
+                },
                 platformType = platformType,
             ))
         }
@@ -1360,7 +1441,7 @@ class TouchMirrorService : AccessibilityService() {
     private fun touchExplorationEnabled(): Boolean? =
         getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled
 
-    private fun inspectWindows(use: InspectionUse = InspectionUse.OTHER): WindowInspection {
+    private fun inspectWindows(use: InspectionUse = InspectionUse.OTHER, describeBlockers: Boolean = false): WindowInspection {
         if (mode == MirrorMode.THUMB && approvedAppPair == null) {
             return WindowInspection(SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR), emptyList(), emptyList())
         }
@@ -1369,7 +1450,7 @@ class TouchMirrorService : AccessibilityService() {
         val (snapshots, workArea, expired) = environment
         val visible = snapshots.map { it.metadata }
         val assessed = if (mode == MirrorMode.THUMB) {
-            AppPairPolicy.verify(visible, packageName, workArea, approvedAppPair)
+            AppPairPolicy.verify(visible, packageName, workArea, approvedAppPair, describeBlockers = describeBlockers)
         } else {
             WindowSafetyPolicy.inspect(visible, packageName, workArea)
         }
@@ -1404,6 +1485,7 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun setCapture(enabled: Boolean): Boolean {
         if (captureFaulted) return false
+        if (enabled && stopNotice != null) clearStopNotice()
         if (enabled && (gestureFlight.pending || !checkCaptureConditions(dispatchGeneration.current()))) return false
         if (capturing == enabled) return true
         return try {
@@ -1434,7 +1516,7 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        stop("서비스 해제")
+        stop("서비스 해제", notifyUser = false)
         clearGestureWatchdog()
         gestureFlight.reset()
         removeScreenOffReceiver()

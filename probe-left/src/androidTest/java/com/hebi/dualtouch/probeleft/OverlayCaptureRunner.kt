@@ -38,6 +38,12 @@ class OverlayCaptureRunner : Instrumentation() {
         private const val UPPER_TO_LOWER = "위쪽 직접 → 아래쪽 자동 연결"
         private const val CENTER = "중앙"
         private const val DUPLICATE_OBSERVATION_MS = 1500L
+        private val LOCAL_DIRECTIONS = mapOf(
+            "left-to-right" to "왼쪽 직접 → 오른쪽 자동 연결",
+            "right-to-left" to "오른쪽 직접 → 왼쪽 자동 연결",
+            "top-to-bottom" to UPPER_TO_LOWER,
+            "bottom-to-top" to "아래쪽 직접 → 위쪽 자동 연결",
+        )
         private val CONNECTION_LABELS = setOf("좌/우 선택 · 앱 연결", "분할 앱 연결")
     }
 
@@ -46,19 +52,26 @@ class OverlayCaptureRunner : Instrumentation() {
     private var source = ""
     private var scenario = ""
     private var stage = "setup"
+    private var trial = ""
     private val captures = JSONArray()
     private val observations = JSONArray()
-    private val usesVerticalSplit get() = scenario == "vertical-idle" || scenario == VERTICAL_TOUCH
+    private val localTrial get() = scenario in LOCAL_DIRECTIONS
+    private val touchTrial get() = localTrial || scenario == VERTICAL_TOUCH
+    private val usesVerticalSplit get() = scenario in setOf("vertical-idle", VERTICAL_TOUCH, "top-to-bottom", "bottom-to-top")
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         source = arguments?.getString("source_sha").orEmpty()
         scenario = arguments?.getString("scenario").orEmpty()
+        trial = arguments?.getString("trial").orEmpty()
         start()
     }
 
     override fun onStart() {
-        output = File(targetContext.filesDir, "overlay-capture").apply {
+        output = if (localTrial) {
+            require(Regex("[a-zA-Z0-9-]{1,80}").matches(trial))
+            File(targetContext.filesDir, "local-touch/$trial").apply { check(mkdirs()) }
+        } else File(targetContext.filesDir, "overlay-capture").apply {
             deleteRecursively()
             mkdirs()
         }
@@ -66,7 +79,7 @@ class OverlayCaptureRunner : Instrumentation() {
         try {
             check(Regex("[a-f0-9]{40}").matches(source)) { "Missing exact source SHA" }
             check(targetContext.packageName == LEFT)
-            check(scenario in setOf("countdown", "calibration", "home-return", "vertical-idle", VERTICAL_TOUCH)) {
+            check(localTrial || scenario in setOf("countdown", "calibration", "home-return", "vertical-idle", VERTICAL_TOUCH)) {
                 "Unknown scenario"
             }
             if (scenario == VERTICAL_TOUCH) {
@@ -120,7 +133,7 @@ class OverlayCaptureRunner : Instrumentation() {
 
     private fun writeCaptureReport(filename: String, completed: Boolean, error: String?) {
         val report = JSONObject()
-            .put("source_commit", source)
+            .put(if (localTrial) "base_commit" else "source_commit", source)
             .put("scenario", scenario)
             .put("android_api", Build.VERSION.SDK_INT)
             .put("environment", "disposable Android emulator; real probe app windows")
@@ -598,7 +611,16 @@ class OverlayCaptureRunner : Instrumentation() {
             }
         }
         observations.put(JSONObject().put("onboarding_foreground_verified", true))
-        clickControllerButton("내용을 이해하고 계속")
+        if (localTrial && serviceEnabledInSettings()) {
+            awaitNode("previously approved service bound to the controller home") { it.pkg == APP && it.text == "연결됨" }
+            observations.put(JSONObject().put("existing_system_permission_bound", true))
+            tapWithScroll(APP, "플로팅 표시")
+            thumb("연결")
+            return
+        }
+        if (!localTrial || visibleNodes().none { it.pkg == APP && it.text == "현재 상태" }) {
+            clickControllerButton("내용을 이해하고 계속")
+        }
         awaitNode("actual controller home after onboarding") { it.pkg == APP && it.text == "현재 상태" }
         stage = "permission flow / disclosure"
         clickControllerButton("접근성 권한 설정")
@@ -740,7 +762,9 @@ class OverlayCaptureRunner : Instrumentation() {
     }
 
     private fun awaitPairApprovalAfterSearch(): VisibleNode {
-        val directions = if (usesVerticalSplit) {
+        val directions = if (localTrial) {
+            setOf(LOCAL_DIRECTIONS.getValue(scenario))
+        } else if (usesVerticalSplit) {
             setOf(UPPER_TO_LOWER)
         } else setOf("왼쪽 직접 → 오른쪽 자동 연결", UPPER_TO_LOWER)
         repeat(3) { attempt ->
@@ -834,9 +858,21 @@ class OverlayCaptureRunner : Instrumentation() {
             }
             stage = "home-return / inspect actual blocked connection"
             tap(awaitNode("connection menu with extra window") { it.text in CONNECTION_LABELS && it.isNativeAction(it.text) })
-            awaitNode("extra application error with the measured count") {
+            val problem = awaitNode("extra application error with the measured count") {
                 it.pkg == APP && it.text.contains("Android가 앱 창 3개를 보고했습니다.")
             }
+            check(problem.text.contains("팝업을 닫고 다시 검색")) { "Missing actionable recovery instruction" }
+            val summary = awaitNode("actual per-app window counts on the initial error panel") {
+                val lines = it.text.lines()
+                it.pkg == APP && lines.first() == "앱별 창 개수" &&
+                    lines.any { row -> row in setOf("DualTouch Test Left 2개", "$LEFT 2개") } &&
+                    lines.any { row -> row in setOf("DualTouch Test Right 1개", "$RIGHT 1개") } &&
+                    lines.any { row -> row == "분할 앱 기준 위치 확인 불가" || row.contains("영역") }
+            }
+            observations.put(JSONObject().put("blocked_initial_panel_verified", true)
+                .put("window_counts_by_owner", JSONObject().put(LEFT, 2).put(RIGHT, 1))
+                .put("blocker_summary", summary.text).put("recovery_instruction_verified", true))
+            if (localTrial) screenshot("blocked-initial", "three actual windows, per-app counts and recovery instruction", false)
             tap(awaitWithScroll(APP, "native blocker details action", allowOverlay = true) {
                 it.isNativeAction("차단 창 정보")
             })
@@ -918,8 +954,8 @@ class OverlayCaptureRunner : Instrumentation() {
             error("Explicit approval did not reach ready state: " + result.description.ifBlank { result.text })
         }
         observations.put(JSONObject().put("approval_outcome", "ready"))
-        if (scenario == VERTICAL_TOUCH) {
-            observations.put(JSONObject().put("approved_direction", "upper_to_lower"))
+        if (touchTrial) {
+            observations.put(JSONObject().put("approved_direction", if (localTrial) scenario else "upper_to_lower"))
         }
         requireSplit()
         if (scenario == "vertical-idle") {
@@ -1195,35 +1231,43 @@ class OverlayCaptureRunner : Instrumentation() {
         return total
     }
 
-    private fun verifyVerticalTouch() {
-        stage = "vertical touch fixture"
-        requireVerticalSplit()
+    private fun verifySplitTouch() {
+        stage = "split touch fixture"
+        if (usesVerticalSplit) requireVerticalSplit() else requireSplit()
         val approvedSplit = exactProbeWindows()
         val windows = approvedSplit.associate { it.pkg to it.bounds }
-        val (upper, lower) = windows.entries.sortedBy { it.value.top }
+        val sorted = windows.entries.sortedBy { if (usesVerticalSplit) it.value.top else it.value.left }
+        val (first, second) = sorted
+        if (!usesVerticalSplit) check(first.value.right <= second.value.left &&
+            maxOf(first.value.top, second.value.top) < minOf(first.value.bottom, second.value.bottom)) {
+            "The actual probe windows are not a left/right split"
+        }
+        val reverse = scenario in setOf("right-to-left", "bottom-to-top")
+        val (direct, replica) = if (reverse) second to first else first to second
         val before = visibleNodes()
-        check(probeCenterCount(before, upper.key) == 0 && probeCenterCount(before, lower.key) == 0) {
+        check(probeCenterCount(before, direct.key) == 0 && probeCenterCount(before, replica.key) == 0) {
             "Both visible probes must start at zero"
         }
-        val sourceButton = before.single { it.pkg == upper.key && it.text == CENTER }.bounds
-        val targetButton = before.single { it.pkg == lower.key && it.text == CENTER }.bounds
+        val sourceButton = before.single { it.pkg == direct.key && it.text == CENTER }.bounds
+        val targetButton = before.single { it.pkg == replica.key && it.text == CENTER }.bounds
         val x = sourceButton.centerX()
         val y = sourceButton.centerY()
-        check(upper.value.contains(x, y)) { "Source button is outside the approved upper window" }
-        val projectedX = lower.value.left + (x - upper.value.left) * lower.value.width() / upper.value.width()
-        val projectedY = lower.value.top + (y - upper.value.top) * lower.value.height() / upper.value.height()
-        check(targetButton.contains(projectedX, projectedY)) { "Projected point does not hit the lower probe center" }
+        check(direct.value.contains(x, y)) { "Source button is outside the approved direct window" }
+        val projectedX = replica.value.left + (x - direct.value.left) * replica.value.width() / direct.value.width()
+        val projectedY = replica.value.top + (y - direct.value.top) * replica.value.height() / direct.value.height()
+        check(targetButton.contains(projectedX, projectedY)) { "Projected point does not hit the replica probe center" }
+        if (localTrial) screenshot("before", "approved split probes at zero", false)
 
-        stage = "vertical touch input"
+        stage = "split touch input"
         startCountdown()
         val countdownObservedAt = SystemClock.uptimeMillis()
         check(exactProbeWindows() == approvedSplit) { "Approved split changed after arming" }
         val ready = visibleNodes()
-        check(probeCenterCount(ready, upper.key) == 0 && probeCenterCount(ready, lower.key) == 0) {
+        check(probeCenterCount(ready, direct.key) == 0 && probeCenterCount(ready, replica.key) == 0) {
             "Probe counts changed before the test touch"
         }
-        check(ready.single { it.pkg == upper.key && it.text == CENTER }.bounds == sourceButton &&
-            ready.single { it.pkg == lower.key && it.text == CENTER }.bounds == targetButton) {
+        check(ready.single { it.pkg == direct.key && it.text == CENTER }.bounds == sourceButton &&
+            ready.single { it.pkg == replica.key && it.text == CENTER }.bounds == targetButton) {
             "Probe buttons moved after arming"
         }
         writeJson("touch-request.json", JSONObject()
@@ -1237,7 +1281,7 @@ class OverlayCaptureRunner : Instrumentation() {
         fun readCounts(): Pair<Int, Int> {
             check(exactProbeWindows() == approvedSplit) { "Approved split changed during verification" }
             val nodes = visibleNodes()
-            return probeCenterCount(nodes, upper.key) to probeCenterCount(nodes, lower.key)
+            return probeCenterCount(nodes, direct.key) to probeCenterCount(nodes, replica.key)
         }
 
         val expected = 1 to 1
@@ -1252,16 +1296,23 @@ class OverlayCaptureRunner : Instrumentation() {
             check(readCounts() == expected) { "Probe counts did not remain at one" }
         } while (SystemClock.uptimeMillis() < observationEnd)
 
-        val proof = JSONObject().put("vertical_touch_verified", true)
-            .put("upper_package", upper.key).put("lower_package", lower.key)
-            .put("upper_center_before", 0).put("lower_center_before", 0)
-            .put("upper_center_after", expected.first).put("lower_center_after", expected.second)
-            .put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
+        val proof = if (localTrial) {
+            JSONObject().put("direct_package", direct.key).put("replica_package", replica.key)
+                .put("direct_center_before", 0).put("replica_center_before", 0)
+                .put("direct_center_after", expected.first).put("replica_center_after", expected.second)
+        } else {
+            JSONObject().put("vertical_touch_verified", true)
+                .put("upper_package", direct.key).put("lower_package", replica.key)
+                .put("upper_center_before", 0).put("lower_center_before", 0)
+                .put("upper_center_after", expected.first).put("lower_center_after", expected.second)
+        }
+        proof.put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
             .put("approved_window_identity_preserved", true)
             .put("session_expired", false)
         observations.put(proof)
+        if (localTrial) screenshot("after", "one center click per probe after duplicate observation", false)
 
-        stage = "vertical touch session expiry"
+        stage = "split touch session expiry"
         // Allow the actual timer to reach its deadline without a loop of app
         // and overlay accessibility-tree reads throughout the active session.
         val expirySampleAt = countdownObservedAt + 20_750
@@ -1273,6 +1324,12 @@ class OverlayCaptureRunner : Instrumentation() {
         check(!terminal.isBlockedThumb()) { "Session paused before expiry: ${terminal.description}" }
         check(readCounts() == expected) { "Probe counts changed before session expiry" }
         proof.put("session_expired", true)
+        if (localTrial) {
+            // A non-touchable, non-focusable notice can be rendered without being
+            // listed as an interactive accessibility window. Inspect its pixels on the host.
+            screenshot("session-ended", "two counters immediately after the 20-second session expired", false)
+            proof.put("session_expiry_frame_captured", true)
+        }
     }
 
     private fun capturesContains(filename: String): Boolean =
@@ -1443,16 +1500,18 @@ class OverlayCaptureRunner : Instrumentation() {
         stage = "permission flow"
         configureService()
         stage = "real split"
-        val monitor = if (scenario == "home-return") addMonitor(PROBE_ACTIVITY, null, false) else null
+        val monitor = if (scenario == "home-return" || scenario == "left-to-right") {
+            addMonitor(PROBE_ACTIVITY, null, false)
+        } else null
         val probeForBlockerCheck = try {
             openSplit()
             monitor?.let { checkNotNull(it.lastActivity) { "The left probe activity was not available for the fixture" } }
         } finally {
             monitor?.let { removeMonitor(it) }
         }
-        connectAndOpenReadyMenu(captureDesigns = scenario != VERTICAL_TOUCH, probeForBlockerCheck = probeForBlockerCheck)
-        if (scenario == VERTICAL_TOUCH) {
-            verifyVerticalTouch()
+        connectAndOpenReadyMenu(captureDesigns = !touchTrial, probeForBlockerCheck = probeForBlockerCheck)
+        if (touchTrial) {
+            verifySplitTouch()
             return
         }
         if (scenario == "home-return") {
