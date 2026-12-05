@@ -6,11 +6,21 @@ import org.junit.Test
 class TouchInputGuardTest {
     @Test fun acceptsOnlyTheOriginalCompleteTap() {
         val start = TapStart(TapPoint(100f, 200f), 1000L, 1000L)
-        assertTrue(start.accepts(TapPoint(106f, 205f), 1000L, 1100L, 8, 500L))
-        assertFalse(start.accepts(TapPoint(100f, 200f), 1001L, 1100L, 8, 500L))
-        assertFalse(start.accepts(TapPoint(100f, 200f), 1000L, 999L, 8, 500L))
-        assertFalse(start.accepts(TapPoint(100f, 200f), 1000L, 1501L, 8, 500L))
-        assertFalse(start.accepts(TapPoint(109f, 200f), 1000L, 1100L, 8, 500L))
+        assertNull(start.rejectionReason(TapPoint(106f, 205f), 1000L, 1100L, 8, 500L))
+        assertNotNull(start.rejectionReason(TapPoint(100f, 200f), 1001L, 1100L, 8, 500L))
+        assertNotNull(start.rejectionReason(TapPoint(100f, 200f), 1000L, 999L, 8, 500L))
+        assertNotNull(start.rejectionReason(TapPoint(100f, 200f), 1000L, 1501L, 8, 500L))
+        assertNotNull(start.rejectionReason(TapPoint(109f, 200f), 1000L, 1100L, 8, 500L))
+    }
+
+    @Test fun distinguishesAScrollFromALongPressAndAnInterruptedContact() {
+        val start = TapStart(TapPoint(100f, 200f), 1000L, 1000L)
+        fun reason(x: Float, down: Long, now: Long) =
+            start.rejectionReason(TapPoint(x, 200f), down, now, 8, 500L)
+        assertNull(reason(108f, 1000, 1500))
+        assertEquals("스크롤이 감지되어 중지했습니다.", reason(109f, 1000, 1050))
+        assertEquals("길게 누르기가 감지되어 중지했습니다.", reason(100f, 1000, 1501))
+        assertEquals("터치가 이어지지 않아 중지했습니다.", reason(100f, 1001, 1050))
     }
 
     @Test fun duplicateOrLateCallbacksCannotReleaseANewerGesture() {
