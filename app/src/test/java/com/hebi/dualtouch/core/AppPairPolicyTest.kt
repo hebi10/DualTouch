@@ -54,6 +54,65 @@ class AppPairPolicyTest {
             select(pair() + frame.copy(touchableRegion = parts + ScreenRect(80, 120, 180, 200))).issue)
     }
 
+    @Test fun samsungGestureStripsAndBackgroundLauncherPermitOnlyApprovedAppPixels() {
+        val apps = pair().map { it.copy(zOrder = 4, touchableRegion = listOf(it.bounds)) }
+        val leftStrip = ScreenRect(0, 48, 32, 1100)
+        val rightStrip = ScreenRect(988, 48, 1020, 1100)
+        val gesture = ObservedWindow(WindowLayer.OTHER, SAMSUNG_GESTURE_PACKAGE, leftStrip,
+            windowId = 80, zOrder = 8, touchableRegion = listOf(leftStrip),
+            platformType = -1, samsungChromeOwner = true)
+        val otherGesture = gesture.copy(bounds = rightStrip, windowId = 81,
+            touchableRegion = listOf(rightStrip), zOrder = 2)
+        val launcher = gesture.copy(packageName = SAMSUNG_LAUNCHER_PACKAGE,
+            bounds = workArea.display, windowId = 82, zOrder = 1,
+            touchableRegion = listOf(workArea.display))
+        val windows = apps + listOf(gesture, otherGesture, launcher)
+        val result = select(windows)
+        assertTrue(result.allowed)
+        val split = requireNotNull(result.pair)
+        val approval = AppPairApproval.fromPair(split)
+        assertTrue(verify(windows, approval).allowed)
+        assertTrue(AppPairPolicy.verifyLayoutForCalibration(windows, owner, workArea, approval).allowed)
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(100f, 300f)), windows))
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.right, TapPoint(700f, 300f)), windows))
+        assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(15f, 300f)), windows))
+        assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.right, TapPoint(1005f, 300f)), windows))
+        assertEquals(SafetyIssue.KEYBOARD, verify(windows + ObservedWindow(WindowLayer.INPUT_METHOD, null, left), approval).issue)
+        assertEquals(SafetyIssue.PAIR_CHANGED, verify(windows.map {
+            if (it.windowId == 17) it.copy(windowId = 18) else it
+        }, approval).issue)
+    }
+
+    @Test fun samsungChromeExceptionRequiresIdentityAndSafeGeometry() {
+        val apps = pair().map { it.copy(zOrder = 4, touchableRegion = listOf(it.bounds)) }
+        val strip = ScreenRect(0, 48, 32, 1100)
+        val gesture = ObservedWindow(WindowLayer.OTHER, SAMSUNG_GESTURE_PACKAGE, strip,
+            windowId = 80, zOrder = 8, touchableRegion = listOf(strip),
+            platformType = -1, samsungChromeOwner = true)
+        val wide = ScreenRect(0, 48, 400, 1100)
+        val center = ScreenRect(200, 48, 232, 1100)
+        val launcher = gesture.copy(packageName = SAMSUNG_LAUNCHER_PACKAGE, zOrder = 1,
+            bounds = workArea.display, touchableRegion = listOf(workArea.display))
+        for (unsafe in listOf(
+            gesture.copy(samsungChromeOwner = false),
+            gesture.copy(packageName = "com.example.overlay"),
+            gesture.copy(focused = true),
+            gesture.copy(pictureInPicture = true),
+            gesture.copy(platformType = null),
+            gesture.copy(touchableRegion = null),
+            gesture.copy(bounds = wide, touchableRegion = listOf(wide)),
+            gesture.copy(bounds = center, touchableRegion = listOf(center)),
+            launcher.copy(zOrder = 4),
+            launcher.copy(focused = true),
+            launcher.copy(samsungChromeOwner = false),
+        )) {
+            assertEquals(unsafe.toString(), SafetyIssue.UNKNOWN_WINDOW, select(apps + unsafe).issue)
+        }
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, select(pair() + gesture).issue)
+        assertTrue(AppPairPolicy.isProtectedPackage(SAMSUNG_GESTURE_PACKAGE, owner))
+        assertTrue(AppPairPolicy.isProtectedPackage(SAMSUNG_LAUNCHER_PACKAGE, owner))
+    }
+
     @Test fun extraSameOwnerWindowMustBeProvenSeparateAndNeverBecomesATarget() {
         val strip = ScreenRect(0, 0, 500, 36)
         val extra = window("com.example.notes", 88, strip, false)
