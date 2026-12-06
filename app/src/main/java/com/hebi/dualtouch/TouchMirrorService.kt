@@ -64,6 +64,8 @@ import com.hebi.dualtouch.core.canRetrySamePair
 import com.hebi.dualtouch.core.inspectInputTree
 import com.hebi.dualtouch.core.isInconclusiveInspection
 import com.hebi.dualtouch.core.requiresPackageIdentity
+import com.hebi.dualtouch.core.SAMSUNG_GESTURE_PACKAGE
+import com.hebi.dualtouch.core.SAMSUNG_LAUNCHER_PACKAGE
 
 enum class MirrorMode {
     THUMB,
@@ -1303,8 +1305,9 @@ class TouchMirrorService : AccessibilityService() {
         val timing = if (inspectionDiagnosticsEnabled) InspectionTiming() else null
         var outcome = "exception"
         return try {
-            val snapshot = observeWindows(deadline, timing, readInputTrees)
+            val observed = observeWindows(deadline, timing, readInputTrees)
             val workArea = timing.measure(InspectionPhase.WORK_AREA) { splitWorkArea() }
+            val snapshot = identifySamsungChrome(observed, workArea, deadline, timing)
             val treeTimedOut = snapshot.any { it.metadata.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED }
             val overBudget = SystemClock.uptimeMillis() >= deadline
             outcome = if (treeTimedOut || overBudget) "timeout" else "complete"
@@ -1429,6 +1432,32 @@ class TouchMirrorService : AccessibilityService() {
                 },
                 platformType = platformType,
             ))
+        }
+    }
+
+    private fun identifySamsungChrome(
+        windows: List<ReadWindow>,
+        workArea: SplitWorkArea,
+        deadline: Long,
+        timing: InspectionTiming?,
+    ): List<ReadWindow> {
+        if (!android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return windows
+        val apps = windows.map { it.metadata }.filter { it.layer == WindowLayer.APPLICATION }
+        if (apps.size < 2) return windows
+        // Resolve OEM ownership only after the required app inspection. The
+        // normal read deadline still applies to every selection and dispatch.
+        return windows.map { observed ->
+            val window = observed.metadata
+            if (!window.isSamsungChromeCandidate() || SystemClock.uptimeMillis() >= deadline) return@map observed
+            val edgeStrip = window.isOuterGestureStrip(workArea)
+            if (!edgeStrip && (window.isOutsideOrBehind(apps) ||
+                    apps.any { it.zOrder <= window.zOrder })) return@map observed
+            val root = timing.measure(InspectionPhase.OVERLAY_ROOT) {
+                runCatching { observed.native.getRoot(0) }.getOrNull()
+            }
+            val owner = root?.takeIf { it.windowId == window.windowId }?.packageName?.toString()
+            if (owner != SAMSUNG_GESTURE_PACKAGE && owner != SAMSUNG_LAUNCHER_PACKAGE) return@map observed
+            ReadWindow(observed.native, window.copy(packageName = owner, samsungChromeOwner = true))
         }
     }
 

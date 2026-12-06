@@ -13,11 +13,13 @@ enum class WindowLayer {
     OTHER,
 }
 
-// Application identity and accessibility overlay ownership are the only
-// package identities consumed by the window safety policies. All layers still
-// participate in geometry, obstruction and layer checks.
+// Read application and accessibility overlay owners first. Narrow OEM chrome
+// identification is a separate, bounded pass; all windows remain in the snapshot.
 internal fun WindowLayer.requiresPackageIdentity(): Boolean =
     this == WindowLayer.APPLICATION || this == WindowLayer.ACCESSIBILITY
+
+internal const val SAMSUNG_GESTURE_PACKAGE = "com.samsung.android.sidegesturepad"
+internal const val SAMSUNG_LAUNCHER_PACKAGE = "com.sec.android.app.launcher"
 
 data class ObservedWindow(
     val layer: WindowLayer,
@@ -31,6 +33,7 @@ data class ObservedWindow(
     val pictureInPicture: Boolean = false,
     val touchableRegion: List<ScreenRect>? = null,
     val platformType: Int? = null,
+    val samsungChromeOwner: Boolean = false,
 ) {
     // Android reports the bounding rectangle of the touchable region. Only a complete
     // region from the same window snapshot can prove that pixels inside it are clear.
@@ -54,6 +57,36 @@ data class ObservedWindow(
                         cover.right >= part.right && cover.bottom >= part.bottom
                 } == true
             }
+        }
+    }
+
+    // Only local, unfocused, unclassified Samsung chrome with complete geometry
+    // can qualify. Ownership alone never authorizes a tap.
+    internal fun isSamsungChromeCandidate(): Boolean =
+        layer == WindowLayer.OTHER && platformType == -1 && displayId == 0 &&
+            windowId >= 0 && !focused && !pictureInPicture && verifiedTouchableRegion != null
+
+    internal fun isOuterGestureStrip(workArea: SplitWorkArea): Boolean {
+        val display = workArea.display
+        val tolerance = workArea.tolerancePx
+        if (!display.isValid || tolerance <= 0 || !bounds.isValid) return false
+        val maxWidth = min(2 * tolerance, display.width / 12)
+        return bounds.width <= maxWidth && bounds.height >= bounds.width &&
+            bounds.left >= display.left && bounds.right <= display.right &&
+            bounds.top >= display.top && bounds.bottom <= display.bottom &&
+            (bounds.left <= display.left + tolerance || bounds.right >= display.right - tolerance)
+    }
+
+    internal fun isBenignSamsungChrome(targets: List<ObservedWindow>, workArea: SplitWorkArea): Boolean {
+        if (!samsungChromeOwner || !isSamsungChromeCandidate() || targets.size != 2 ||
+            targets.any { it.displayId != displayId || it.verifiedTouchableRegion == null }) return false
+        return when (packageName) {
+            SAMSUNG_GESTURE_PACKAGE -> isOuterGestureStrip(workArea)
+            // A background launcher can span the divider and both panes. Never
+            // allow it at the same or a higher layer. Every tap still requires
+            // membership in the approved app's verified touch region.
+            SAMSUNG_LAUNCHER_PACKAGE -> targets.all { it.zOrder > zOrder }
+            else -> false
         }
     }
 
@@ -219,7 +252,8 @@ object WindowSafetyPolicy {
         ) {
             return SafetyAssessment(null, SafetyIssue.ACCESSIBILITY_OVERLAY)
         }
-        if (windows.any { it.layer == WindowLayer.OTHER && !it.isOutsideOrBehind(applications) }) {
+        if (windows.any { it.layer == WindowLayer.OTHER && !it.isOutsideOrBehind(applications) &&
+                !it.isBenignSamsungChrome(applications, workArea) }) {
             return SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW)
         }
         if (windows.any { window ->
@@ -266,9 +300,13 @@ object WindowSafetyPolicy {
             return false
         }
         return target.bounds.contains(x, y) && windows.none { window ->
-            if (window === target || window.displayId != target.displayId || window.zOrder < target.zOrder) {
-                return@none false
+            if (window === target || window.displayId != target.displayId) return@none false
+            // Gesture strips remain excluded from every tap, even if One UI
+            // reports a lower Z-order. Never send a tap into a system gesture.
+            if (window.samsungChromeOwner && window.packageName == SAMSUNG_GESTURE_PACKAGE) {
+                return@none window.verifiedTouchableRegion?.any { it.contains(x, y) } ?: true
             }
+            if (window.zOrder < target.zOrder) return@none false
             window.verifiedTouchableRegion?.let { parts -> return@none parts.any { it.contains(x, y) } }
             if (window.layer == WindowLayer.WINDOW_CONTROL || window.layer == WindowLayer.OTHER) return@none true
             !window.bounds.isValid || window.bounds.contains(x, y)

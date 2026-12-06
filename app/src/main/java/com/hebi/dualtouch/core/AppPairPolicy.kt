@@ -63,6 +63,8 @@ object AppPairPolicy {
         "com.google.android.gms",
         "com.android.vending",
         "com.samsung.android.spay",
+        SAMSUNG_GESTURE_PACKAGE,
+        SAMSUNG_LAUNCHER_PACKAGE,
         "com.google.android.apps.walletnfcrel",
     )
 
@@ -175,7 +177,8 @@ object AppPairPolicy {
             it.layer == WindowLayer.ACCESSIBILITY && it.packageName != controllerPackage
         }?.let { return it }
         blockingWindows(SafetyIssue.UNKNOWN_WINDOW) {
-            it.layer == WindowLayer.OTHER && !it.isOutsideOrBehind(apps)
+            it.layer == WindowLayer.OTHER && !it.isOutsideOrBehind(apps) &&
+                !it.isBenignSamsungChrome(apps, workArea)
         }?.let { return it }
         blockingWindows(SafetyIssue.COVERED_BY_SYSTEM) {
             it.layer == WindowLayer.SYSTEM && (covers(it.bounds, pair.left.bounds) || covers(it.bounds, pair.right.bounds))
