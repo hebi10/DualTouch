@@ -1448,9 +1448,10 @@ class TouchMirrorService : AccessibilityService() {
         // normal read deadline still applies to every selection and dispatch.
         return windows.map { observed ->
             val window = observed.metadata
-            if (!window.isSamsungChromeCandidate() || window.isOutsideOrBehind(apps) ||
-                (!window.isOuterGestureStrip(workArea) && apps.any { it.zOrder <= window.zOrder }) ||
-                SystemClock.uptimeMillis() >= deadline) return@map observed
+            if (!window.isSamsungChromeCandidate() || SystemClock.uptimeMillis() >= deadline) return@map observed
+            val edgeStrip = window.isOuterGestureStrip(workArea)
+            if (!edgeStrip && (window.isOutsideOrBehind(apps) ||
+                    apps.any { it.zOrder <= window.zOrder })) return@map observed
             val root = timing.measure(InspectionPhase.OVERLAY_ROOT) {
                 runCatching { observed.native.getRoot(0) }.getOrNull()
             }
