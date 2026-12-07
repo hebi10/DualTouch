@@ -33,6 +33,7 @@ import com.hebi.dualtouch.core.AppPairApproval
 import com.hebi.dualtouch.core.BlockedWindowArea
 import com.hebi.dualtouch.core.BlockedWindowDetail
 import com.hebi.dualtouch.core.SafetyIssue
+import com.hebi.dualtouch.core.SamsungWindowBlockReason
 import com.hebi.dualtouch.core.WindowSafetyPolicy
 import com.hebi.dualtouch.core.CalibrationGuide
 import com.hebi.dualtouch.core.GuideAxis
@@ -77,6 +78,27 @@ private fun windowPositionLabel(area: BlockedWindowArea): String = when (area) {
     BlockedWindowArea.UNDETERMINED -> "분할 앱 기준 위치 확인 불가"
 }
 
+private fun SamsungWindowBlockReason.message(): String = when (this) {
+    SamsungWindowBlockReason.UNCLASSIFIED_TYPE_UNSUPPORTED -> "이 창 유형은 삼성 배경 창으로 확인할 수 없습니다."
+    SamsungWindowBlockReason.DISPLAY_UNSUPPORTED -> "이 창이 기본 화면에 있지 않습니다."
+    SamsungWindowBlockReason.WINDOW_ID_UNAVAILABLE -> "Android에서 유효한 창 ID를 받지 못했습니다."
+    SamsungWindowBlockReason.FOCUSED -> "이 창에 입력 포커스가 있어 배경 창으로 처리할 수 없습니다."
+    SamsungWindowBlockReason.PICTURE_IN_PICTURE -> "이 창이 작은 동영상 창(PiP)으로 열려 있습니다."
+    SamsungWindowBlockReason.WINDOW_TOUCH_REGION_UNVERIFIED -> "이 창의 실제 터치 가능 영역을 확인하지 못했습니다."
+    SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT -> "검사 시간이 끝나 이 창의 소속을 확인하지 못했습니다."
+    SamsungWindowBlockReason.OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW ->
+        "다른 앱 창 뒤에 있거나 그 영역 밖으로 보고되어 소속 확인을 생략했습니다. 두 분할 앱 기준으로는 안전 여부를 확인하지 못했습니다."
+    SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER ->
+        "이 창이 Android가 보고한 앱 창 중 하나와 같은 높이이거나 그 앞에 있어 소속 확인을 생략했습니다."
+    SamsungWindowBlockReason.OWNER_UNAVAILABLE -> "안전 검사에서 이 창의 소속 정보를 받지 못했습니다."
+    SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH -> "소속 조회에서 다른 창의 정보가 돌아와 이 창을 확인하지 못했습니다."
+    SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED -> "확인된 소속이 삼성 홈 또는 측면 제스처 창과 일치하지 않습니다."
+    SamsungWindowBlockReason.TARGET_CONFIGURATION_UNVERIFIED -> "같은 화면에 있는 분할 앱 두 개를 확인하지 못했습니다."
+    SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED -> "분할 앱 한쪽 이상에서 실제 터치 가능 영역을 확인하지 못했습니다."
+    SamsungWindowBlockReason.NOT_BEHIND_TARGETS -> "이 창이 두 분할 앱 모두보다 뒤에 있지 않습니다."
+    SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP -> "이 창이 화면 가장자리의 좁은 측면 제스처 영역에 들어오지 않습니다."
+}
+
 internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (String) -> String): String {
     val details = assessment.blockedWindows ?: return ""
     val first = details.windows.firstOrNull() ?: return ""
@@ -101,7 +123,8 @@ internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (Strin
     val type = windowTypeLabel(first.platformType) ?: first.platformType?.let { "미분류 창 ($it)" } ?: "창 유형 확인 불가"
     val owner = first.packageName?.takeIf(String::isNotBlank)?.let(appLabel) ?: "소속 앱 확인 불가"
     val more = if (details.totalCount > 1) " 외 ${details.totalCount - 1}개" else ""
-    return "$type · $owner$more\n${windowPositionLabel(first.area)}"
+    val explanation = first.samsungReason?.message() ?: windowPositionLabel(first.area)
+    return "$type · $owner$more\n$explanation"
 }
 
 /**
@@ -598,7 +621,11 @@ internal class ThumbOverlayController(
         return when (assessment.issue) {
             SafetyIssue.ACCESSIBILITY_OVERLAY -> "다른 접근성 오버레이가 있어 연결할 수 없습니다. 다른 앱의 플로팅 창을 닫고 다시 검색해 주세요."
             SafetyIssue.COVERED_BY_SYSTEM -> "시스템 창이 앱을 덮고 있습니다. 알림창이나 시스템 팝업을 닫고 다시 검색해 주세요."
-            SafetyIssue.UNKNOWN_WINDOW -> "종류를 확인할 수 없는 창이 있습니다. 두 앱 위에 떠 있는 창을 닫고 다시 검색해 주세요."
+            SafetyIssue.UNKNOWN_WINDOW -> if (assessment.blockedWindows?.windows?.any { it.samsungReason != null } == true) {
+                "알림창이나 팝업이 열려 있으면 닫고, 두 앱이 모두 보일 때 다시 검색해 주세요."
+            } else {
+                "종류를 확인할 수 없는 창이 있습니다. 두 앱 위에 떠 있는 창을 닫고 다시 검색해 주세요."
+            }
             SafetyIssue.SENSITIVE_INPUT -> "비밀번호나 활성 입력 칸이 있습니다. 입력을 마치고 민감한 화면을 벗어난 뒤 다시 검색해 주세요."
             SafetyIssue.PROTECTED_APP -> "시스템·보안·금융 앱은 연결할 수 없습니다. 다른 앱을 분할 화면에 열고 다시 검색해 주세요."
             SafetyIssue.TAP_OBSTRUCTED -> "터치 위치가 가려졌거나 앱의 입력 영역을 벗어났습니다. 가리는 창을 닫고 앱 안쪽에서 다시 시도해 주세요."
@@ -643,6 +670,9 @@ internal class ThumbOverlayController(
             UiKit.add(info, UiKit.text(context, palette, application, 15f, bold = true))
             UiKit.add(info, UiKit.text(context, palette, blockedWindowType(window), 13f, secondary = true),
                 topDp = 4)
+            window.samsungReason?.let { reason ->
+                UiKit.add(info, UiKit.text(context, palette, reason.message(), 14f), topDp = 4)
+            }
             val position = windowPositionLabel(window.area)
             UiKit.add(info, UiKit.text(context, palette, position, 13f, secondary = true), topDp = 4)
             UiKit.add(column, info, bottomDp = 6)

@@ -21,6 +21,25 @@ internal fun WindowLayer.requiresPackageIdentity(): Boolean =
 internal const val SAMSUNG_GESTURE_PACKAGE = "com.samsung.android.sidegesturepad"
 internal const val SAMSUNG_LAUNCHER_PACKAGE = "com.sec.android.app.launcher"
 
+enum class SamsungWindowBlockReason {
+    UNCLASSIFIED_TYPE_UNSUPPORTED,
+    DISPLAY_UNSUPPORTED,
+    WINDOW_ID_UNAVAILABLE,
+    FOCUSED,
+    PICTURE_IN_PICTURE,
+    WINDOW_TOUCH_REGION_UNVERIFIED,
+    OWNER_LOOKUP_TIMEOUT,
+    OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW,
+    OWNER_LOOKUP_BLOCKED_BY_LAYER,
+    OWNER_UNAVAILABLE,
+    OWNER_WINDOW_MISMATCH,
+    OWNER_NOT_RECOGNIZED,
+    TARGET_CONFIGURATION_UNVERIFIED,
+    TARGET_TOUCH_REGION_UNVERIFIED,
+    NOT_BEHIND_TARGETS,
+    NOT_OUTER_GESTURE_STRIP,
+}
+
 data class ObservedWindow(
     val layer: WindowLayer,
     val packageName: String?,
@@ -34,6 +53,7 @@ data class ObservedWindow(
     val touchableRegion: List<ScreenRect>? = null,
     val platformType: Int? = null,
     val samsungChromeOwner: Boolean = false,
+    val samsungCheckFailure: SamsungWindowBlockReason? = null,
 ) {
     // Android reports the bounding rectangle of the touchable region. Only a complete
     // region from the same window snapshot can prove that pixels inside it are clear.
@@ -62,9 +82,15 @@ data class ObservedWindow(
 
     // Only local, unfocused, unclassified Samsung chrome with complete geometry
     // can qualify. Ownership alone never authorizes a tap.
-    internal fun isSamsungChromeCandidate(): Boolean =
-        layer == WindowLayer.OTHER && platformType == -1 && displayId == 0 &&
-            windowId >= 0 && !focused && !pictureInPicture && verifiedTouchableRegion != null
+    internal fun samsungCandidateBlockReason(): SamsungWindowBlockReason? = when {
+        layer != WindowLayer.OTHER || platformType != -1 -> SamsungWindowBlockReason.UNCLASSIFIED_TYPE_UNSUPPORTED
+        displayId != 0 -> SamsungWindowBlockReason.DISPLAY_UNSUPPORTED
+        windowId < 0 -> SamsungWindowBlockReason.WINDOW_ID_UNAVAILABLE
+        focused -> SamsungWindowBlockReason.FOCUSED
+        pictureInPicture -> SamsungWindowBlockReason.PICTURE_IN_PICTURE
+        verifiedTouchableRegion == null -> SamsungWindowBlockReason.WINDOW_TOUCH_REGION_UNVERIFIED
+        else -> null
+    }
 
     internal fun isOuterGestureStrip(workArea: SplitWorkArea): Boolean {
         val display = workArea.display
@@ -77,16 +103,29 @@ data class ObservedWindow(
             (bounds.left <= display.left + tolerance || bounds.right >= display.right - tolerance)
     }
 
-    internal fun isBenignSamsungChrome(targets: List<ObservedWindow>, workArea: SplitWorkArea): Boolean {
-        if (!samsungChromeOwner || !isSamsungChromeCandidate() || targets.size != 2 ||
-            targets.any { it.displayId != displayId || it.verifiedTouchableRegion == null }) return false
+    internal fun isBenignSamsungChrome(targets: List<ObservedWindow>, workArea: SplitWorkArea): Boolean =
+        samsungChromeOwner && samsungChromeBlockReason(targets, workArea) == null
+
+    internal fun samsungChromeBlockReason(
+        targets: List<ObservedWindow>,
+        workArea: SplitWorkArea,
+    ): SamsungWindowBlockReason? {
+        samsungCandidateBlockReason()?.let { return it }
+        if (!samsungChromeOwner) return samsungCheckFailure ?: SamsungWindowBlockReason.OWNER_UNAVAILABLE
+        if (targets.size != 2 || targets.any { it.displayId != displayId }) {
+            return SamsungWindowBlockReason.TARGET_CONFIGURATION_UNVERIFIED
+        }
+        if (targets.any { it.verifiedTouchableRegion == null }) {
+            return SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED
+        }
         return when (packageName) {
-            SAMSUNG_GESTURE_PACKAGE -> isOuterGestureStrip(workArea)
+            SAMSUNG_GESTURE_PACKAGE ->
+                SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP.takeUnless { isOuterGestureStrip(workArea) }
             // A background launcher can span the divider and both panes. Never
-            // allow it at the same or a higher layer. Every tap still requires
-            // membership in the approved app's verified touch region.
-            SAMSUNG_LAUNCHER_PACKAGE -> targets.all { it.zOrder > zOrder }
-            else -> false
+            // allow it at the same or a higher layer.
+            SAMSUNG_LAUNCHER_PACKAGE ->
+                SamsungWindowBlockReason.NOT_BEHIND_TARGETS.takeUnless { targets.all { it.zOrder > zOrder } }
+            else -> SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED
         }
     }
 
@@ -170,6 +209,7 @@ data class BlockedWindowDetail(
     val platformType: Int?,
     val packageName: String?,
     val area: BlockedWindowArea,
+    val samsungReason: SamsungWindowBlockReason? = null,
 )
 
 data class BlockedWindowsDetails(val totalCount: Int, val windows: List<BlockedWindowDetail>) {

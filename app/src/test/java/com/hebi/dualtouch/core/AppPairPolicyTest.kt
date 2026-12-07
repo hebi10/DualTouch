@@ -113,6 +113,44 @@ class AppPairPolicyTest {
         assertTrue(AppPairPolicy.isProtectedPackage(SAMSUNG_LAUNCHER_PACKAGE, owner))
     }
 
+    @Test fun reportsWhySamsungLauncherIsBlockedDuringSearchAndApproval() {
+        val apps = pair().map { it.copy(zOrder = 4, touchableRegion = listOf(it.bounds)) }
+        val approval = AppPairApproval.fromPair(requireNotNull(select(apps).pair))
+        val display = workArea.display
+        val launcher = ObservedWindow(WindowLayer.OTHER, SAMSUNG_LAUNCHER_PACKAGE, display,
+            windowId = 82, zOrder = 1, touchableRegion = listOf(display), platformType = -1,
+            samsungChromeOwner = true)
+
+        assertTrue(select(apps + launcher).allowed)
+        val cases = listOf(
+            (apps + launcher.copy(zOrder = 4)) to SamsungWindowBlockReason.NOT_BEHIND_TARGETS,
+            (apps + launcher.copy(focused = true)) to SamsungWindowBlockReason.FOCUSED,
+            (apps + launcher.copy(touchableRegion = null)) to SamsungWindowBlockReason.WINDOW_TOUCH_REGION_UNVERIFIED,
+            (listOf(apps[0], apps[1].copy(touchableRegion = null), launcher)) to
+                SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED,
+            (apps + launcher.copy(samsungChromeOwner = false,
+                samsungCheckFailure = SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH)) to
+                SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH,
+            (apps + launcher.copy(samsungChromeOwner = false,
+                samsungCheckFailure = SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT)) to
+                SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT,
+        )
+        for ((windows, reason) in cases) {
+            val search = select(windows)
+            assertEquals(SafetyIssue.UNKNOWN_WINDOW, search.issue)
+            val detail = requireNotNull(search.blockedWindows).windows.single()
+            assertEquals(reason, detail.samsungReason)
+            assertEquals(SAMSUNG_LAUNCHER_PACKAGE, detail.packageName)
+            assertEquals(
+                if (reason == SamsungWindowBlockReason.WINDOW_TOUCH_REGION_UNVERIFIED)
+                    BlockedWindowArea.UNDETERMINED else BlockedWindowArea.BOTH,
+                detail.area,
+            )
+            val confirmation = AppPairPolicy.verify(windows, owner, workArea, approval, describeBlockers = true)
+            assertEquals(search, confirmation)
+        }
+    }
+
     @Test fun extraSameOwnerWindowMustBeProvenSeparateAndNeverBecomesATarget() {
         val strip = ScreenRect(0, 0, 500, 36)
         val extra = window("com.example.notes", 88, strip, false)

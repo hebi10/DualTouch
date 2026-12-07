@@ -66,6 +66,7 @@ import com.hebi.dualtouch.core.isInconclusiveInspection
 import com.hebi.dualtouch.core.requiresPackageIdentity
 import com.hebi.dualtouch.core.SAMSUNG_GESTURE_PACKAGE
 import com.hebi.dualtouch.core.SAMSUNG_LAUNCHER_PACKAGE
+import com.hebi.dualtouch.core.SamsungWindowBlockReason
 
 enum class MirrorMode {
     THUMB,
@@ -238,7 +239,7 @@ class TouchMirrorService : AccessibilityService() {
         if (captureFaulted || !environmentAllowsInput()) {
             return SafetyAssessment(null, SafetyIssue.CAPTURE_UNAVAILABLE)
         }
-        val environment = readWindowEnvironment()
+        val environment = readWindowEnvironment(describeBlockers = true)
             ?: return SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
         val assessment = AppPairPolicy.select(
             environment.windows.map { it.metadata }, packageName, environment.workArea
@@ -248,7 +249,10 @@ class TouchMirrorService : AccessibilityService() {
             // only enrich the diagnostics shown on request.
             val deadline = SystemClock.uptimeMillis() + BLOCKER_OWNER_READ_BUDGET_MS
             val owners = environment.windows.asSequence()
-                .filter { it.metadata.layer == WindowLayer.OTHER && it.metadata.windowId >= 0 }
+                .filter {
+                    it.metadata.layer == WindowLayer.OTHER && it.metadata.windowId >= 0 &&
+                        it.metadata.packageName == null
+                }
                 .sortedByDescending { it.metadata.zOrder }
                 .take(MAX_BLOCKER_OWNER_READS)
                 .takeWhile { SystemClock.uptimeMillis() < deadline }
@@ -277,7 +281,7 @@ class TouchMirrorService : AccessibilityService() {
         if (!armed || mode != MirrorMode.THUMB) return SafetyIssue.UNAPPROVED_PAIR
         if (captureFaulted || !environmentAllowsInput()) return SafetyIssue.CAPTURE_UNAVAILABLE
         gestureFlight.blockingIssue?.let { return it }
-        val environment = readWindowEnvironment()
+        val environment = readWindowEnvironment(describeBlockers = true)
             ?: return SafetyIssue.INPUT_INSPECTION_INCOMPLETE
         val assessment = WindowSafetyPolicy.enforceReadDeadline(
             AppPairPolicy.verify(
@@ -1299,6 +1303,7 @@ class TouchMirrorService : AccessibilityService() {
     private fun readWindowEnvironment(
         readInputTrees: Boolean = true,
         use: InspectionUse = InspectionUse.OTHER,
+        describeBlockers: Boolean = false,
     ): ReadEnvironment? {
         val started = SystemClock.uptimeMillis()
         val deadline = started + INSPECTION_BUDGET_MS
@@ -1307,7 +1312,7 @@ class TouchMirrorService : AccessibilityService() {
         return try {
             val observed = observeWindows(deadline, timing, readInputTrees)
             val workArea = timing.measure(InspectionPhase.WORK_AREA) { splitWorkArea() }
-            val snapshot = identifySamsungChrome(observed, workArea, deadline, timing)
+            val snapshot = identifySamsungChrome(observed, workArea, deadline, timing, describeBlockers)
             val treeTimedOut = snapshot.any { it.metadata.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED }
             val overBudget = SystemClock.uptimeMillis() >= deadline
             outcome = if (treeTimedOut || overBudget) "timeout" else "complete"
@@ -1440,6 +1445,7 @@ class TouchMirrorService : AccessibilityService() {
         workArea: SplitWorkArea,
         deadline: Long,
         timing: InspectionTiming?,
+        describeBlockers: Boolean,
     ): List<ReadWindow> {
         if (!android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return windows
         val apps = windows.map { it.metadata }.filter { it.layer == WindowLayer.APPLICATION }
@@ -1448,16 +1454,37 @@ class TouchMirrorService : AccessibilityService() {
         // normal read deadline still applies to every selection and dispatch.
         return windows.map { observed ->
             val window = observed.metadata
-            if (!window.isSamsungChromeCandidate() || SystemClock.uptimeMillis() >= deadline) return@map observed
-            val edgeStrip = window.isOuterGestureStrip(workArea)
-            if (!edgeStrip && (window.isOutsideOrBehind(apps) ||
-                    apps.any { it.zOrder <= window.zOrder })) return@map observed
+            if (window.layer != WindowLayer.OTHER || window.platformType != -1) return@map observed
+            val candidateFailure = window.samsungCandidateBlockReason() ?: when {
+                SystemClock.uptimeMillis() >= deadline -> SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT
+                window.isOuterGestureStrip(workArea) -> null
+                window.isOutsideOrBehind(apps) -> SamsungWindowBlockReason.OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW
+                apps.any { it.zOrder <= window.zOrder } -> SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER
+                else -> null
+            }
+            if (candidateFailure != null) {
+                return@map if (describeBlockers) {
+                    observed.copy(metadata = window.copy(samsungCheckFailure = candidateFailure))
+                } else observed
+            }
             val root = timing.measure(InspectionPhase.OVERLAY_ROOT) {
                 runCatching { observed.native.getRoot(0) }.getOrNull()
             }
-            val owner = root?.takeIf { it.windowId == window.windowId }?.packageName?.toString()
-            if (owner != SAMSUNG_GESTURE_PACKAGE && owner != SAMSUNG_LAUNCHER_PACKAGE) return@map observed
-            ReadWindow(observed.native, window.copy(packageName = owner, samsungChromeOwner = true))
+            val matchingRoot = root?.takeIf { it.windowId == window.windowId }
+            val owner = matchingRoot?.packageName?.toString()
+            val ownerFailure = when {
+                root == null -> SamsungWindowBlockReason.OWNER_UNAVAILABLE
+                matchingRoot == null -> SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH
+                owner.isNullOrBlank() -> SamsungWindowBlockReason.OWNER_UNAVAILABLE
+                owner != SAMSUNG_GESTURE_PACKAGE && owner != SAMSUNG_LAUNCHER_PACKAGE ->
+                    SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED
+                else -> null
+            }
+            when {
+                ownerFailure == null -> observed.copy(metadata = window.copy(packageName = owner, samsungChromeOwner = true))
+                describeBlockers -> observed.copy(metadata = window.copy(samsungCheckFailure = ownerFailure))
+                else -> observed
+            }
         }
     }
 
@@ -1474,7 +1501,7 @@ class TouchMirrorService : AccessibilityService() {
         if (mode == MirrorMode.THUMB && approvedAppPair == null) {
             return WindowInspection(SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR), emptyList(), emptyList())
         }
-        val environment = readWindowEnvironment(use = use)
+        val environment = readWindowEnvironment(use = use, describeBlockers = describeBlockers)
             ?: return WindowInspection(SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE), emptyList(), emptyList())
         val (snapshots, workArea, expired) = environment
         val visible = snapshots.map { it.metadata }
