@@ -96,7 +96,8 @@ internal fun extraAppWindowGuidance(assessment: SafetyAssessment): String? {
         ExtraAppWindowBlockReason.AUXILIARY_TOUCH_REGION_UNVERIFIED ->
             "추가 창의 영향을 판단하는 데 필요한 터치 영역 정보가 부족합니다."
         ExtraAppWindowBlockReason.AUXILIARY_NOT_BEHIND_PANES ->
-            "추가 창이 분할 후보와 겹치고 창 순서가 같거나 더 앞에 있습니다."
+            "추가 창이 분할 후보와 겹치고 창 순서가 같거나 더 앞에 있습니다. " +
+                "팝업이 보이면 닫고 다시 검색해 주세요."
         ExtraAppWindowBlockReason.AUXILIARY_TOUCH_AREA_EXPOSED ->
             "분할 후보 안에 뒤쪽 추가 창의 터치 영역이 일부 남아 있습니다."
         null -> WindowSafetyPolicy.message(assessment.issue)

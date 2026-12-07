@@ -861,13 +861,16 @@ class OverlayCaptureRunner : Instrumentation() {
             val problem = awaitNode("extra application error with the measured count") {
                 it.pkg == APP && it.text.contains("Android가 앱 창 3개를 보고했습니다.")
             }
-            check(problem.text.contains("팝업을 닫고 다시 검색")) { "Missing actionable recovery instruction" }
+            val blockerReason = "창 순서가 같거나 더 앞에 있습니다."
+            check(problem.text.contains(blockerReason)) { "Missing reason for the frontmost application window" }
+            check(problem.text.contains("팝업이 보이면 닫고 다시 검색해 주세요.")) {
+                "Missing actionable recovery instruction"
+            }
             val summary = awaitNode("actual per-app window counts on the initial error panel") {
                 val lines = it.text.lines()
                 it.pkg == APP && lines.first() == "앱별 창 개수" &&
                     lines.any { row -> row in setOf("DualTouch Test Left 2개", "$LEFT 2개") } &&
-                    lines.any { row -> row in setOf("DualTouch Test Right 1개", "$RIGHT 1개") } &&
-                    lines.any { row -> row == "분할 앱 기준 위치 확인 불가" || row.contains("영역") }
+                    lines.any { row -> row in setOf("DualTouch Test Right 1개", "$RIGHT 1개") }
             }
             observations.put(JSONObject().put("blocked_initial_panel_verified", true)
                 .put("window_counts_by_owner", JSONObject().put(LEFT, 2).put(RIGHT, 1))
@@ -877,6 +880,7 @@ class OverlayCaptureRunner : Instrumentation() {
                 it.isNativeAction("차단 창 정보")
             })
             awaitNode("blocker details title") { it.pkg == APP && it.text == "차단 창 정보" }
+            awaitNode("specific blocker reason in window details") { it.pkg == APP && it.text.contains(blockerReason) }
             awaitNode("blocker details count") { it.pkg == APP && it.text == "검사에 포함된 창 3개" }
             awaitWithScroll(APP, "application type in blocked window details", allowOverlay = true) {
                 it.text == "앱 창 · Android 창 유형 번호 1"

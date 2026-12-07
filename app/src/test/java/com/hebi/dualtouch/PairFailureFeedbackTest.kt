@@ -36,7 +36,8 @@ class PairFailureFeedbackTest {
                 extraAppWindows = ExtraAppWindowDetails(3, 2, 0, reason = reason))
             val guidance = requireNotNull(extraAppWindowGuidance(assessment))
             assertTrue(reason.name, guidance.contains(phrase))
-            assertFalse(guidance.contains("팝업"))
+            val offersPopupRecovery = guidance.contains("팝업이 보이면 닫고 다시 검색해 주세요.")
+            assertEquals(reason == ExtraAppWindowBlockReason.AUXILIARY_NOT_BEHIND_PANES, offersPopupRecovery)
         }
     }
 
