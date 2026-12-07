@@ -89,7 +89,7 @@ private fun SamsungWindowBlockReason.message(): String = when (this) {
     SamsungWindowBlockReason.OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW ->
         "다른 앱 창 뒤에 있거나 그 영역 밖으로 보고되어 소속 확인을 생략했습니다. 두 분할 앱 기준으로는 안전 여부를 확인하지 못했습니다."
     SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER ->
-        "이 창이 Android가 보고한 앱 창 중 하나와 같은 높이이거나 그 앞에 있어 소속 확인을 생략했습니다."
+        "이 창이 분할 앱 두 개 중 하나와 같은 순서에 있거나 그 앞에 있어 소속 확인을 생략했습니다."
     SamsungWindowBlockReason.OWNER_UNAVAILABLE -> "안전 검사에서 이 창의 소속 정보를 받지 못했습니다."
     SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH -> "소속 조회에서 다른 창의 정보가 돌아와 이 창을 확인하지 못했습니다."
     SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED -> "확인된 소속이 삼성 홈 또는 측면 제스처 창과 일치하지 않습니다."

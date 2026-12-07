@@ -83,6 +83,60 @@ class AppPairPolicyTest {
         }, approval).issue)
     }
 
+    @Test fun samsungLauncherOwnerCanBeCheckedWhenOnlyAnAuxiliaryAppWindowIsBelowIt() {
+        val apps = pair().map { it.copy(zOrder = 4, touchableRegion = listOf(it.bounds)) }
+        val strip = ScreenRect(0, 0, 500, 36)
+        val auxiliary = window(requireNotNull(apps[0].packageName), 81, strip, false)
+            .copy(zOrder = 1, touchableRegion = listOf(strip))
+        val launcher = ObservedWindow(WindowLayer.OTHER, null, workArea.display,
+            windowId = 82, zOrder = 2, touchableRegion = listOf(workArea.display), platformType = -1)
+        val reportedApps = listOf(auxiliary) + apps
+        val windows = reportedApps + launcher
+
+        val lookupTargets = requireNotNull(AppPairPolicy.splitAppWindows(reportedApps, windows, workArea))
+        assertEquals(null, launcher.samsungOwnerLookupGeometryIssue(lookupTargets, workArea))
+        assertEquals(listOf(17, 29), lookupTargets.map { it.windowId })
+        assertFalse(select(windows).allowed)
+
+        val verifiedLauncher = launcher.copy(packageName = SAMSUNG_LAUNCHER_PACKAGE, samsungChromeOwner = true)
+        val verifiedWindows = reportedApps + verifiedLauncher
+        val pair = requireNotNull(select(apps).pair)
+        val approval = AppPairApproval.fromPair(pair)
+        assertTrue(verify(verifiedWindows, approval).allowed)
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(pair.left, TapPoint(100f, 300f)), verifiedWindows))
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(pair.right, TapPoint(700f, 300f)), verifiedWindows))
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, verify(reportedApps + verifiedLauncher.copy(zOrder = 4), approval).issue)
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, verify(reportedApps + verifiedLauncher.copy(focused = true), approval).issue)
+        assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+            select(apps + verifiedLauncher + auxiliary.copy(packageName = "com.example.other")).issue)
+        assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+            select(apps + verifiedLauncher + auxiliary.copy(bounds = left, touchableRegion = listOf(left))).issue)
+    }
+
+    @Test fun aSystemDividerStillProvesASplitWithANarrowPaneAndAnAuxiliaryWindow() {
+        val narrow = ScreenRect(0, 48, 150, 1100)
+        val wide = ScreenRect(170, 48, 1020, 1100)
+        val caption = ScreenRect(0, 0, 150, 36)
+        val twoApps = listOf(
+            window("com.example.notes", 17, narrow, true)
+                .copy(zOrder = 4, touchableRegion = listOf(narrow)),
+            window("com.example.browser", 29, wide, false)
+                .copy(zOrder = 4, touchableRegion = listOf(wide)),
+        )
+        val auxiliary = window("com.example.notes", 81, caption, false)
+            .copy(zOrder = 1, touchableRegion = listOf(caption))
+        val divider = ObservedWindow(WindowLayer.SPLIT_DIVIDER, "android", ScreenRect(154, 48, 166, 1100))
+        val withAuxiliary = twoApps + auxiliary
+        val approval = AppPairApproval.fromPair(requireNotNull(select(twoApps + divider).pair))
+
+        assertTrue(verify(withAuxiliary + divider, approval).allowed)
+        assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, select(withAuxiliary).issue)
+        assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+            select(withAuxiliary + divider.copy(bounds = ScreenRect(80, 48, 92, 1100))).issue)
+        assertFalse(select(withAuxiliary + divider.copy(displayId = 1)).allowed)
+        assertFalse(select(withAuxiliary + listOf(divider, divider)).allowed)
+    }
+
     @Test fun samsungChromeExceptionRequiresIdentityAndSafeGeometry() {
         val apps = pair().map { it.copy(zOrder = 4, touchableRegion = listOf(it.bounds)) }
         val strip = ScreenRect(0, 48, 32, 1100)

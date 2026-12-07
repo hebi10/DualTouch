@@ -97,7 +97,7 @@ object AppPairPolicy {
     ): SafetyAssessment {
         val reportedApps = windows.filter { it.layer == WindowLayer.APPLICATION }
         if (reportedApps.any { it.pictureInPicture }) return SafetyAssessment(null, SafetyIssue.PICTURE_IN_PICTURE)
-        val apps = if (reportedApps.size > 2) findSplitTargets(reportedApps, workArea) else reportedApps
+        val apps = splitAppWindows(reportedApps, windows, workArea)
         if (apps == null) {
             val knownPackages = reportedApps.mapNotNull { it.packageName?.takeIf(String::isNotBlank) }
             return SafetyAssessment(
@@ -200,9 +200,24 @@ object AppPairPolicy {
         return SafetyAssessment(pair, SafetyIssue.NONE)
     }
 
-    // Resolve a unique full split before treating any same-owner app window as auxiliary.
+    internal fun splitAppWindows(
+        reportedApps: List<ObservedWindow>,
+        windows: List<ObservedWindow>,
+        workArea: SplitWorkArea,
+    ): List<ObservedWindow>? {
+        if (reportedApps.size <= 2) return reportedApps
+        val divider = windows.filter { it.layer == WindowLayer.SPLIT_DIVIDER && it.displayId == 0 }
+            .singleOrNull()?.bounds
+        return findSplitTargets(reportedApps, divider, workArea)
+    }
+
+    // Resolve a unique split before treating any same-owner app window as auxiliary.
     // A floating app cannot become a target merely because it has focus or a higher layer.
-    private fun findSplitTargets(apps: List<ObservedWindow>, workArea: SplitWorkArea): List<ObservedWindow>? {
+    private fun findSplitTargets(
+        apps: List<ObservedWindow>,
+        divider: ScreenRect?,
+        workArea: SplitWorkArea,
+    ): List<ObservedWindow>? {
         if (apps.any { it.displayId != 0 || it.windowId < 0 || it.packageName.isNullOrBlank() } ||
             apps.distinctBy { it.windowId }.size != apps.size) return null
         val focused = apps.singleOrNull { it.focused } ?: return null
@@ -210,7 +225,11 @@ object AppPairPolicy {
         var candidate: List<ObservedWindow>? = null
         for (i in snapshots.indices) {
             for (j in i + 1 until snapshots.size) {
-                if (SplitGeometry.detect(snapshots[i], snapshots[j], workArea = workArea) == null) continue
+                val fillsWorkArea = SplitGeometry.detect(snapshots[i], snapshots[j], workArea = workArea) != null
+                val matchesDivider = !fillsWorkArea && divider != null &&
+                    SplitGeometry.detect(snapshots[i], snapshots[j], systemDivider = divider) != null
+                if (!fillsWorkArea && !matchesDivider) continue
+                // Keep both layouts as ambiguity candidates. The final check still validates the reported divider.
                 // Even a lower unfocused full-size window can be the underlying pane of a modal.
                 if (candidate != null) return null
                 candidate = listOf(apps[i], apps[j])

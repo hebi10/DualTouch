@@ -1448,8 +1448,12 @@ class TouchMirrorService : AccessibilityService() {
         describeBlockers: Boolean,
     ): List<ReadWindow> {
         if (!android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return windows
-        val apps = windows.map { it.metadata }.filter { it.layer == WindowLayer.APPLICATION }
+        val snapshot = windows.map { it.metadata }
+        if (snapshot.none { it.layer == WindowLayer.OTHER && it.platformType == -1 }) return windows
+        val apps = snapshot.filter { it.layer == WindowLayer.APPLICATION }
         if (apps.size < 2) return windows
+        // Use the same pane candidates as the final safety assessment. Keep auxiliary windows in the snapshot.
+        val targets = AppPairPolicy.splitAppWindows(apps, snapshot, workArea) ?: return windows
         // Resolve OEM ownership only after the required app inspection. The
         // normal read deadline still applies to every selection and dispatch.
         return windows.map { observed ->
@@ -1457,10 +1461,7 @@ class TouchMirrorService : AccessibilityService() {
             if (window.layer != WindowLayer.OTHER || window.platformType != -1) return@map observed
             val candidateFailure = window.samsungCandidateBlockReason() ?: when {
                 SystemClock.uptimeMillis() >= deadline -> SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT
-                window.isOuterGestureStrip(workArea) -> null
-                window.isOutsideOrBehind(apps) -> SamsungWindowBlockReason.OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW
-                apps.any { it.zOrder <= window.zOrder } -> SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER
-                else -> null
+                else -> window.samsungOwnerLookupGeometryIssue(targets, workArea)
             }
             if (candidateFailure != null) {
                 return@map if (describeBlockers) {
