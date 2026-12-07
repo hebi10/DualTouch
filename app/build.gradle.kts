@@ -18,8 +18,8 @@ android {
         applicationId = "com.hebi.dualtouch"
         minSdk = 34
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.0.15-poc"
+        versionCode = 16
+        versionName = "0.0.16-poc"
     }
 
     compileOptions {
