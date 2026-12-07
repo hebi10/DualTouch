@@ -97,19 +97,24 @@ object AppPairPolicy {
     ): SafetyAssessment {
         val reportedApps = windows.filter { it.layer == WindowLayer.APPLICATION }
         if (reportedApps.any { it.pictureInPicture }) return SafetyAssessment(null, SafetyIssue.PICTURE_IN_PICTURE)
-        val apps = splitAppWindows(reportedApps, windows, workArea)
-        if (apps == null) {
-            val knownPackages = reportedApps.mapNotNull { it.packageName?.takeIf(String::isNotBlank) }
-            return SafetyAssessment(
-                pair = null,
-                issue = SafetyIssue.EXTRA_APPLICATION_WINDOWS,
-                extraAppWindows = ExtraAppWindowDetails(
-                    reportedWindowCount = reportedApps.size,
-                    knownAppCount = knownPackages.toSet().size,
-                    unidentifiedWindowCount = reportedApps.size - knownPackages.size,
-                ),
-                blockedWindows = if (describeBlockers) describeWindows(reportedApps, null) else null,
-            )
+        val apps = when (val selection = resolveSplitAppWindows(reportedApps, windows, workArea)) {
+            is SplitSelection.Selected -> selection.apps
+            is SplitSelection.Rejected -> {
+                val knownPackages = reportedApps.mapNotNull { it.packageName?.takeIf(String::isNotBlank) }
+                return SafetyAssessment(
+                    pair = null,
+                    issue = SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+                    extraAppWindows = ExtraAppWindowDetails(
+                        reportedWindowCount = reportedApps.size,
+                        knownAppCount = knownPackages.toSet().size,
+                        unidentifiedWindowCount = reportedApps.size - knownPackages.size,
+                        reason = selection.reason,
+                    ),
+                    blockedWindows = if (describeBlockers) {
+                        describeWindows(reportedApps, selection.candidatePair, requireVerifiedRegion = true)
+                    } else null,
+                )
+            }
         }
         if (apps.size != 2) return SafetyAssessment(null, SafetyIssue.MISSING_PAIR)
         if (windows.any { it.layer == WindowLayer.INPUT_METHOD }) {
@@ -200,54 +205,120 @@ object AppPairPolicy {
         return SafetyAssessment(pair, SafetyIssue.NONE)
     }
 
+    private sealed interface SplitSelection {
+        data class Selected(val apps: List<ObservedWindow>) : SplitSelection
+        data class Rejected(
+            val reason: ExtraAppWindowBlockReason,
+            val candidatePair: WindowPair? = null,
+        ) : SplitSelection
+    }
+
     internal fun splitAppWindows(
         reportedApps: List<ObservedWindow>,
         windows: List<ObservedWindow>,
         workArea: SplitWorkArea,
-    ): List<ObservedWindow>? {
-        if (reportedApps.size <= 2) return reportedApps
-        val divider = windows.filter { it.layer == WindowLayer.SPLIT_DIVIDER && it.displayId == 0 }
-            .singleOrNull()?.bounds
-        return findSplitTargets(reportedApps, divider, workArea)
-    }
+    ): List<ObservedWindow>? =
+        (resolveSplitAppWindows(reportedApps, windows, workArea) as? SplitSelection.Selected)?.apps
 
     // Resolve a unique split before treating any same-owner app window as auxiliary.
-    // A floating app cannot become a target merely because it has focus or a higher layer.
-    private fun findSplitTargets(
+    // Focus or a higher layer alone cannot prove which window is the split app.
+    private fun resolveSplitAppWindows(
         apps: List<ObservedWindow>,
-        divider: ScreenRect?,
+        windows: List<ObservedWindow>,
         workArea: SplitWorkArea,
-    ): List<ObservedWindow>? {
+    ): SplitSelection {
+        if (apps.size <= 2) return SplitSelection.Selected(apps)
         if (apps.any { it.displayId != 0 || it.windowId < 0 || it.packageName.isNullOrBlank() } ||
-            apps.distinctBy { it.windowId }.size != apps.size) return null
-        val focused = apps.singleOrNull { it.focused } ?: return null
+            apps.distinctBy { it.windowId }.size != apps.size) {
+            return SplitSelection.Rejected(ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED)
+        }
+        val focused = apps.singleOrNull { it.focused }
+            ?: return SplitSelection.Rejected(ExtraAppWindowBlockReason.FOCUS_UNVERIFIED)
+        val divider = windows.filter { it.layer == WindowLayer.SPLIT_DIVIDER && it.displayId == 0 }
+            .singleOrNull()?.bounds
         val snapshots = apps.map { WindowSnapshot(requireNotNull(it.packageName), it.bounds, it.displayId, it.windowId) }
-        var candidate: List<ObservedWindow>? = null
+        var targets = emptyList<ObservedWindow>()
+        var candidatePair: WindowPair? = null
         for (i in snapshots.indices) {
             for (j in i + 1 until snapshots.size) {
-                val fillsWorkArea = SplitGeometry.detect(snapshots[i], snapshots[j], workArea = workArea) != null
-                val matchesDivider = !fillsWorkArea && divider != null &&
-                    SplitGeometry.detect(snapshots[i], snapshots[j], systemDivider = divider) != null
-                if (!fillsWorkArea && !matchesDivider) continue
-                // Keep both layouts as ambiguity candidates. The final check still validates the reported divider.
+                val geometry = SplitGeometry.detect(snapshots[i], snapshots[j], workArea = workArea)
+                    ?: divider?.let { SplitGeometry.detect(snapshots[i], snapshots[j], systemDivider = it) }
+                    ?: continue
                 // Even a lower unfocused full-size window can be the underlying pane of a modal.
-                if (candidate != null) return null
-                candidate = listOf(apps[i], apps[j])
+                if (candidatePair != null) {
+                    return SplitSelection.Rejected(ExtraAppWindowBlockReason.MULTIPLE_SPLIT_CANDIDATES)
+                }
+                candidatePair = geometry
+                targets = listOf(apps[i], apps[j])
             }
         }
-        val targets = candidate ?: return null
-        if (targets.none { it === focused }) return null
-        return targets.takeIf {
-            apps.all { app ->
-                targets.any { it === app } ||
-                    (targets.any { it.packageName == app.packageName } && app.isOutsideOrBehind(targets))
+        val pair = candidatePair ?: return SplitSelection.Rejected(ExtraAppWindowBlockReason.NO_SPLIT_CANDIDATE)
+        if (targets.none { it === focused }) {
+            return SplitSelection.Rejected(ExtraAppWindowBlockReason.FOCUSED_WINDOW_OUTSIDE_PAIR, pair)
+        }
+        for (app in apps) {
+            if (targets.any { it === app }) continue
+            val reason = auxiliaryBlockReason(app, targets) ?: continue
+            return SplitSelection.Rejected(reason, pair)
+        }
+        return SplitSelection.Selected(targets)
+    }
+
+    private fun auxiliaryBlockReason(
+        app: ObservedWindow,
+        targets: List<ObservedWindow>,
+    ): ExtraAppWindowBlockReason? {
+        if (targets.none { it.packageName == app.packageName }) {
+            return ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW
+        }
+        val region = app.verifiedTouchableRegion
+            ?: return ExtraAppWindowBlockReason.AUXILIARY_TOUCH_REGION_UNVERIFIED
+        for (target in targets) {
+            for (part in region) {
+                val overlap = target.bounds.intersection(part) ?: continue
+                if (target.zOrder <= app.zOrder) {
+                    return ExtraAppWindowBlockReason.AUXILIARY_NOT_BEHIND_PANES
+                }
+                val covers = target.verifiedTouchableRegion
+                    ?: return ExtraAppWindowBlockReason.AUXILIARY_TOUCH_REGION_UNVERIFIED
+                if (!overlap.isCoveredBy(covers)) {
+                    return ExtraAppWindowBlockReason.AUXILIARY_TOUCH_AREA_EXPOSED
+                }
             }
+        }
+        return null
+    }
+
+    private fun ScreenRect.intersection(other: ScreenRect): ScreenRect? {
+        if (!overlaps(other)) return null
+        return ScreenRect(max(left, other.left), max(top, other.top),
+            min(right, other.right), min(bottom, other.bottom))
+    }
+
+    private fun ScreenRect.isCoveredBy(region: List<ScreenRect>): Boolean {
+        val fragments = region.mapNotNull { intersection(it) }
+        if (this in fragments) return true
+        if (fragments.isEmpty()) return false
+        // Between consecutive rectangle edges, the contributing rectangles never change.
+        val edges = (fragments.flatMap { listOf(it.left, it.right) } + left + right).distinct().sorted()
+        val byTop = fragments.sortedBy { it.top }
+        return edges.zipWithNext().all { (start, end) ->
+            var coveredTo = top
+            for (fragment in byTop) {
+                if (fragment.top > coveredTo) break
+                if (fragment.left <= start && fragment.right >= end) {
+                    coveredTo = max(coveredTo, fragment.bottom)
+                }
+                if (coveredTo == bottom) break
+            }
+            coveredTo == bottom
         }
     }
 
     private fun describeWindows(
         windows: List<ObservedWindow>,
         pair: WindowPair?,
+        requireVerifiedRegion: Boolean = false,
         samsungReasonFor: (ObservedWindow) -> SamsungWindowBlockReason? = { null },
     ): BlockedWindowsDetails =
         BlockedWindowsDetails(windows.size, windows.sortedByDescending { it.zOrder }
@@ -255,7 +326,7 @@ object AppPairPolicy {
                 val samsungReason = samsungReasonFor(window)
                 val touchableRegion = window.verifiedTouchableRegion
                 val area = if (pair == null || window.displayId != pair.left.displayId || !window.bounds.isValid ||
-                    (samsungReason != null && touchableRegion == null)) {
+                    ((requireVerifiedRegion || samsungReason != null) && touchableRegion == null)) {
                     BlockedWindowArea.UNDETERMINED
                 } else {
                     val region = touchableRegion ?: listOf(window.bounds)

@@ -130,7 +130,7 @@ class AppPairPolicyTest {
         val approval = AppPairApproval.fromPair(requireNotNull(select(twoApps + divider).pair))
 
         assertTrue(verify(withAuxiliary + divider, approval).allowed)
-        assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, select(withAuxiliary).issue)
+        assertEquals(ExtraAppWindowBlockReason.NO_SPLIT_CANDIDATE, select(withAuxiliary).extraAppWindows?.reason)
         assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS,
             select(withAuxiliary + divider.copy(bounds = ScreenRect(80, 48, 92, 1100))).issue)
         assertFalse(select(withAuxiliary + divider.copy(displayId = 1)).allowed)
@@ -225,13 +225,81 @@ class AppPairPolicyTest {
         }
     }
 
+    @Test fun verifiesASameOwnerBackgroundWindowAcrossSeveralTouchableRectangles() {
+        val (browser, rawShop) = pair()
+        val upper = ScreenRect(520, 48, 1020, 530)
+        val lower = ScreenRect(520, 530, 970, 1100)
+        val shop = rawShop.copy(zOrder = 6, touchableRegion = listOf(upper, lower))
+        val behind = ScreenRect(500, 440, 750, 620)
+        val extra = window(requireNotNull(shop.packageName), 47, behind, false)
+            .copy(zOrder = 4, touchableRegion = listOf(behind))
+        val windows = listOf(browser, shop, extra)
+        val approved = AppPairApproval.fromPair(requireNotNull(select(windows.take(2)).pair))
+
+        val result = select(windows)
+        assertEquals(SafetyIssue.NONE, result.issue)
+        assertEquals(approved, AppPairApproval.fromPair(requireNotNull(result.pair)))
+        assertTrue(verify(windows, approved).allowed)
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(
+            WindowTap(result.pair.right, TapPoint(620f, 565f)), windows,
+        ))
+
+        val hole = shop.copy(touchableRegion = listOf(upper, lower.copy(top = 531)))
+        val overlappingWithHole = shop.copy(touchableRegion = listOf(upper,
+            upper.copy(top = 515), lower.copy(top = 540)))
+        for (unsafe in listOf(
+            listOf(browser, hole, extra),
+            listOf(browser, overlappingWithHole, extra),
+            listOf(browser, shop.copy(touchableRegion = null), extra),
+            listOf(browser, shop, extra.copy(touchableRegion = null)),
+            listOf(browser, shop, extra.copy(zOrder = 6)),
+            listOf(browser, shop, extra.copy(zOrder = 7)),
+            listOf(browser, shop, extra.copy(packageName = "com.example.third")),
+            listOf(browser, shop, extra.copy(focused = true)),
+            listOf(browser, shop, extra.copy(inputInspection = InputInspection.SENSITIVE)),
+            listOf(browser, shop, extra.copy(bounds = behind.copy(left = 490),
+                touchableRegion = listOf(behind.copy(left = 490)))),
+        )) {
+            assertFalse(select(unsafe).allowed)
+            assertFalse(verify(unsafe, approved).allowed)
+        }
+    }
+
+    @Test fun explainsWhichAuxiliaryWindowCheckFailed() {
+        val (browser, rawShop) = pair()
+        val shop = rawShop.copy(zOrder = 6, touchableRegion = listOf(right))
+        val popup = ScreenRect(650, 300, 820, 450)
+        val extra = window(requireNotNull(shop.packageName), 47, popup, false)
+            .copy(zOrder = 6, touchableRegion = listOf(popup))
+        val hole = listOf(right.copy(bottom = 320), right.copy(top = 380))
+        val cases = listOf(
+            listOf(browser.copy(focused = false), shop, extra) to ExtraAppWindowBlockReason.FOCUS_UNVERIFIED,
+            listOf(browser.copy(focused = false), shop, extra.copy(focused = true)) to
+                ExtraAppWindowBlockReason.FOCUSED_WINDOW_OUTSIDE_PAIR,
+            listOf(browser, shop, extra) to ExtraAppWindowBlockReason.AUXILIARY_NOT_BEHIND_PANES,
+            listOf(browser, shop.copy(touchableRegion = null), extra.copy(zOrder = 5)) to
+                ExtraAppWindowBlockReason.AUXILIARY_TOUCH_REGION_UNVERIFIED,
+            listOf(browser, shop.copy(touchableRegion = hole), extra.copy(zOrder = 5)) to
+                ExtraAppWindowBlockReason.AUXILIARY_TOUCH_AREA_EXPOSED,
+        )
+        for ((windows, reason) in cases) {
+            val result = select(windows)
+            assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, result.issue)
+            assertEquals(reason, result.extraAppWindows?.reason)
+            assertFalse(result.allowed)
+        }
+    }
+
     @Test fun overlappingFullPaneWindowsRemainAmbiguousOnEitherSideOfTheSplit() {
         val (first, second) = pair().map { it.copy(zOrder = 4, touchableRegion = listOf(it.bounds)) }
         val approval = AppPairApproval.fromPair(select(listOf(first, second)).pair!!)
         for (pane in listOf(first, second)) {
             val underneath = pane.copy(windowId = 88, focused = false, zOrder = 3)
             val windows = listOf(first, underneath, second)
-            assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, select(windows).issue)
+            val search = select(windows)
+            assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, search.issue)
+            assertEquals(ExtraAppWindowBlockReason.MULTIPLE_SPLIT_CANDIDATES, search.extraAppWindows?.reason)
+            assertTrue(requireNotNull(search.blockedWindows).windows.all { it.area == BlockedWindowArea.UNDETERMINED })
             assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, verify(windows, approval).issue)
         }
     }
@@ -453,12 +521,14 @@ class AppPairPolicyTest {
         val rejected = verify(windows, approved)
         assertFalse(rejected.allowed)
         assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, rejected.issue)
-        assertEquals(ExtraAppWindowDetails(3, 1, 0), rejected.extraAppWindows)
+        assertEquals(ExtraAppWindowDetails(3, 1, 0, ExtraAppWindowBlockReason.AUXILIARY_TOUCH_REGION_UNVERIFIED),
+            rejected.extraAppWindows)
 
         val unidentified = select(windows.take(2) + windows.last().copy(packageName = null) +
             window("com.example.other", 31, ScreenRect(550, 90, 740, 410), false))
         assertFalse(unidentified.allowed)
-        assertEquals(ExtraAppWindowDetails(4, 2, 1), unidentified.extraAppWindows)
+        assertEquals(ExtraAppWindowDetails(4, 2, 1, ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED),
+            unidentified.extraAppWindows)
         assertEquals(null, select(windows.take(2)).extraAppWindows)
         assertEquals(null, select(windows.map {
             if (it.windowId == 30) it.copy(pictureInPicture = true) else it
@@ -502,16 +572,21 @@ class AppPairPolicyTest {
             describeBlockers = true).blockedWindows)
     }
 
-    @Test fun extraAppWindowDetailsDoNotGuessTheApprovedPair() {
-        val extra = window("com.example.floating", 57, ScreenRect(400, 500, 700, 600), false)
-            .copy(zOrder = 3)
-        val result = select((pair() + extra).map { it.copy(platformType = 1) })
+    @Test fun extraAppWindowDetailsShowCandidateAreasWithoutApprovingThem() {
+        val bounds = ScreenRect(400, 500, 700, 600)
+        val extra = window("com.example.floating", 57, bounds, false)
+            .copy(zOrder = 3, touchableRegion = listOf(bounds))
+        val apps = pair().map { it.copy(touchableRegion = listOf(it.bounds)) }
+        val result = select((apps + extra).map { it.copy(platformType = 1) })
         assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS, result.issue)
         val details = requireNotNull(result.blockedWindows)
         assertEquals(3, details.totalCount)
-        assertEquals(BlockedWindowDetail(1, "com.example.floating", BlockedWindowArea.UNDETERMINED),
-            details.windows.first())
-        assertTrue(details.windows.all { it.area == BlockedWindowArea.UNDETERMINED })
+        assertEquals(ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW, result.extraAppWindows?.reason)
+        assertEquals(BlockedWindowDetail(1, "com.example.floating", BlockedWindowArea.BOTH), details.windows.first())
+        assertEquals(listOf(BlockedWindowArea.BOTH, BlockedWindowArea.LEFT, BlockedWindowArea.RIGHT),
+            details.windows.map { it.area })
+        assertEquals(BlockedWindowArea.UNDETERMINED,
+            select(apps + extra.copy(touchableRegion = null)).blockedWindows?.windows?.first()?.area)
         assertFalse(result.allowed)
         assertEquals(null, select(pair()).blockedWindows)
     }
