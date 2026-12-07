@@ -170,7 +170,14 @@ object AppPairPolicy {
         fun blockingWindows(issue: SafetyIssue, blocks: (ObservedWindow) -> Boolean): SafetyAssessment? =
             if (windows.any(blocks)) SafetyAssessment(
                 null, issue,
-                blockedWindows = if (describeBlockers) describeWindows(windows.filter(blocks), pair) else null,
+                blockedWindows = if (describeBlockers) {
+                    describeWindows(windows.filter(blocks), pair) { window ->
+                        if (issue == SafetyIssue.UNKNOWN_WINDOW &&
+                            (window.samsungCheckFailure != null || window.samsungChromeOwner)) {
+                            window.samsungChromeBlockReason(apps, workArea)
+                        } else null
+                    }
+                } else null,
             ) else null
 
         blockingWindows(SafetyIssue.ACCESSIBILITY_OVERLAY) {
@@ -219,13 +226,20 @@ object AppPairPolicy {
         }
     }
 
-    private fun describeWindows(windows: List<ObservedWindow>, pair: WindowPair?): BlockedWindowsDetails =
+    private fun describeWindows(
+        windows: List<ObservedWindow>,
+        pair: WindowPair?,
+        samsungReasonFor: (ObservedWindow) -> SamsungWindowBlockReason? = { null },
+    ): BlockedWindowsDetails =
         BlockedWindowsDetails(windows.size, windows.sortedByDescending { it.zOrder }
             .take(BlockedWindowsDetails.MAX_ROWS).map { window ->
-                val area = if (pair == null || window.displayId != pair.left.displayId || !window.bounds.isValid) {
+                val samsungReason = samsungReasonFor(window)
+                val touchableRegion = window.verifiedTouchableRegion
+                val area = if (pair == null || window.displayId != pair.left.displayId || !window.bounds.isValid ||
+                    (samsungReason != null && touchableRegion == null)) {
                     BlockedWindowArea.UNDETERMINED
                 } else {
-                    val region = window.verifiedTouchableRegion ?: listOf(window.bounds)
+                    val region = touchableRegion ?: listOf(window.bounds)
                     val overlapsFirst = region.any { it.overlaps(pair.left.bounds) }
                     val overlapsSecond = region.any { it.overlaps(pair.right.bounds) }
                     val horizontal = pair.orientation == SplitOrientation.HORIZONTAL
@@ -236,7 +250,7 @@ object AppPairPolicy {
                         else -> BlockedWindowArea.OUTSIDE
                     }
                 }
-                BlockedWindowDetail(window.platformType, window.packageName?.takeIf(String::isNotBlank), area)
+                BlockedWindowDetail(window.platformType, window.packageName?.takeIf(String::isNotBlank), area, samsungReason)
             })
 
     fun verify(

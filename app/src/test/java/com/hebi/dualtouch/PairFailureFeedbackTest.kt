@@ -5,6 +5,7 @@ import com.hebi.dualtouch.core.BlockedWindowDetail
 import com.hebi.dualtouch.core.BlockedWindowsDetails
 import com.hebi.dualtouch.core.SafetyAssessment
 import com.hebi.dualtouch.core.SafetyIssue
+import com.hebi.dualtouch.core.SamsungWindowBlockReason
 import com.hebi.dualtouch.core.ScreenRect
 import com.hebi.dualtouch.core.WindowPair
 import com.hebi.dualtouch.core.WindowSnapshot
@@ -47,6 +48,18 @@ class PairFailureFeedbackTest {
         assertTrue(summary.contains("시스템 창"))
         assertTrue(summary.contains("시스템 도구"))
         assertTrue(summary.contains("위쪽 앱 영역과 겹침"))
+    }
+
+    @Test fun firstPanelShowsTheSafetyCheckFailureEvenWhenTheAppNameIsKnown() {
+        val window = BlockedWindowDetail(-1, "com.sec.android.app.launcher", BlockedWindowArea.BOTH,
+            samsungReason = SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH)
+        val assessment = SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW,
+            blockedWindows = BlockedWindowsDetails(1, listOf(window)))
+
+        val summary = blockedWindowSummary(assessment) { "One UI 홈" }
+
+        assertTrue(summary.contains("One UI 홈"))
+        assertTrue(summary.contains("다른 창의 정보"))
     }
 
     @Test fun unknownOwnerAndAreaAreShownWithoutGuessing() {
