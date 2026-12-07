@@ -103,6 +103,16 @@ data class ObservedWindow(
             (bounds.left <= display.left + tolerance || bounds.right >= display.right - tolerance)
     }
 
+    internal fun samsungOwnerLookupGeometryIssue(
+        targets: List<ObservedWindow>,
+        workArea: SplitWorkArea,
+    ): SamsungWindowBlockReason? = when {
+        isOuterGestureStrip(workArea) -> null
+        isOutsideOrBehind(targets) -> SamsungWindowBlockReason.OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW
+        targets.any { it.zOrder <= zOrder } -> SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER
+        else -> null
+    }
+
     internal fun isBenignSamsungChrome(targets: List<ObservedWindow>, workArea: SplitWorkArea): Boolean =
         samsungChromeOwner && samsungChromeBlockReason(targets, workArea) == null
 
