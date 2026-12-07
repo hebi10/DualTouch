@@ -3,6 +3,8 @@ package com.hebi.dualtouch
 import com.hebi.dualtouch.core.BlockedWindowArea
 import com.hebi.dualtouch.core.BlockedWindowDetail
 import com.hebi.dualtouch.core.BlockedWindowsDetails
+import com.hebi.dualtouch.core.ExtraAppWindowBlockReason
+import com.hebi.dualtouch.core.ExtraAppWindowDetails
 import com.hebi.dualtouch.core.SafetyAssessment
 import com.hebi.dualtouch.core.SafetyIssue
 import com.hebi.dualtouch.core.SamsungWindowBlockReason
@@ -10,10 +12,56 @@ import com.hebi.dualtouch.core.ScreenRect
 import com.hebi.dualtouch.core.WindowPair
 import com.hebi.dualtouch.core.WindowSnapshot
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PairFailureFeedbackTest {
+    @Test fun extraAppWindowGuidanceExplainsTheRecordedReason() {
+        val expected = mapOf(
+            ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED to "앱 창을 구분",
+            ExtraAppWindowBlockReason.FOCUS_UNVERIFIED to "입력을 받는 창을 하나로",
+            ExtraAppWindowBlockReason.NO_SPLIT_CANDIDATE to "창 배치에서 분할 화면",
+            ExtraAppWindowBlockReason.MULTIPLE_SPLIT_CANDIDATES to "창 조합이 여러 개",
+            ExtraAppWindowBlockReason.FOCUSED_WINDOW_OUTSIDE_PAIR to "분할 후보에 포함되지 않습니다",
+            ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW to "분할 후보에 없는 앱",
+            ExtraAppWindowBlockReason.AUXILIARY_TOUCH_REGION_UNVERIFIED to "터치 영역 정보가 부족",
+            ExtraAppWindowBlockReason.AUXILIARY_NOT_BEHIND_PANES to "창 순서가 같거나 더 앞",
+            ExtraAppWindowBlockReason.AUXILIARY_TOUCH_AREA_EXPOSED to "뒤쪽 추가 창의 터치 영역이 일부 남아",
+        )
+
+        assertEquals(ExtraAppWindowBlockReason.entries.toSet(), expected.keys)
+        expected.forEach { (reason, phrase) ->
+            val assessment = SafetyAssessment(null, SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+                extraAppWindows = ExtraAppWindowDetails(3, 2, 0, reason = reason))
+            val guidance = requireNotNull(extraAppWindowGuidance(assessment))
+            assertTrue(reason.name, guidance.contains(phrase))
+            assertFalse(guidance.contains("팝업"))
+        }
+    }
+
+    @Test fun extraAppWindowGuidanceFallsBackWhenNoCauseWasRecorded() {
+        val assessment = SafetyAssessment(null, SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+            extraAppWindows = ExtraAppWindowDetails(3, 2, 0))
+
+        assertEquals("사용할 분할 창 두 개를 확인하지 못했습니다. 분할 화면을 다시 연 뒤 검색해 주세요.",
+            extraAppWindowGuidance(assessment))
+        assertEquals(extraAppWindowGuidance(assessment), extraAppWindowGuidance(assessment.copy(extraAppWindows = null)))
+        assertEquals(null, extraAppWindowGuidance(assessment.copy(issue = SafetyIssue.UNKNOWN_WINDOW)))
+    }
+
+    @Test fun partialGeometryIsShownAsACandidateAreaWithoutAnUnverifiedLocationSummary() {
+        val window = BlockedWindowDetail(1, "probe.left", BlockedWindowArea.LEFT)
+        val assessment = SafetyAssessment(null, SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+            blockedWindows = BlockedWindowsDetails(3, listOf(window,
+                window.copy(area = BlockedWindowArea.UNDETERMINED),
+                window.copy(packageName = "probe.right", area = BlockedWindowArea.RIGHT))))
+
+        assertEquals("왼쪽 분할 후보 영역과 겹침", windowPositionLabel(window.area, candidate = true))
+        assertEquals("왼쪽 앱 영역과 겹침", windowPositionLabel(window.area))
+        assertFalse(blockedWindowSummary(assessment) { "왼쪽 앱" }.contains("위치 확인 불가"))
+    }
+
     @Test fun extraAppWindowsReportOwnersEvenWhenTheOtherPaneIsOnTop() {
         val left = BlockedWindowDetail(1, "probe.left", BlockedWindowArea.UNDETERMINED)
         val right = BlockedWindowDetail(1, "probe.right", BlockedWindowArea.UNDETERMINED)

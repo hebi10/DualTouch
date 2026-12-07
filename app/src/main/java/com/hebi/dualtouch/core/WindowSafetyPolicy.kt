@@ -210,7 +210,20 @@ data class ExtraAppWindowDetails(
     val reportedWindowCount: Int,
     val knownAppCount: Int,
     val unidentifiedWindowCount: Int,
+    val reason: ExtraAppWindowBlockReason? = null,
 )
+
+enum class ExtraAppWindowBlockReason {
+    WINDOW_IDENTITY_UNVERIFIED,
+    FOCUS_UNVERIFIED,
+    NO_SPLIT_CANDIDATE,
+    MULTIPLE_SPLIT_CANDIDATES,
+    FOCUSED_WINDOW_OUTSIDE_PAIR,
+    UNRELATED_APP_WINDOW,
+    AUXILIARY_TOUCH_REGION_UNVERIFIED,
+    AUXILIARY_NOT_BEHIND_PANES,
+    AUXILIARY_TOUCH_AREA_EXPOSED,
+}
 
 enum class BlockedWindowArea { LEFT, RIGHT, TOP, BOTTOM, BOTH, OUTSIDE, UNDETERMINED }
 
@@ -367,7 +380,7 @@ object WindowSafetyPolicy {
         SafetyIssue.NONE -> "두 테스트 창을 확인했습니다."
         SafetyIssue.MISSING_PAIR -> "앱 창 두 개를 확인할 수 없습니다. Android에서 좌우 또는 상하로 두 앱 창을 열어 주세요."
         SafetyIssue.EXTRA_APPLICATION_WINDOWS ->
-            "Android가 앱 창을 3개 이상 감지했습니다. 두 화면만 보여도 앱이 별도 창을 열 수 있습니다. 팝업이 열려 있으면 닫고 다시 검색해 주세요."
+            "사용할 분할 창 두 개를 확인하지 못했습니다. 분할 화면을 다시 연 뒤 검색해 주세요."
         SafetyIssue.NOT_SPLIT_LAYOUT -> "시스템 분할선이 없고 두 창이 화면을 채우지 않습니다. 팝업 대신 Android 분할 화면으로 열어 주세요."
         SafetyIssue.SPLIT_DIVIDER_MISMATCH -> "Android가 보고한 분할선이 두 앱 사이에 없거나 여러 개입니다. 분할 화면을 다시 설정해 주세요."
         SafetyIssue.PICTURE_IN_PICTURE -> "작은 동영상 창(PiP)을 닫고 다시 검색해 주세요."

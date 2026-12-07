@@ -32,6 +32,7 @@ import com.hebi.dualtouch.core.SafetyAssessment
 import com.hebi.dualtouch.core.AppPairApproval
 import com.hebi.dualtouch.core.BlockedWindowArea
 import com.hebi.dualtouch.core.BlockedWindowDetail
+import com.hebi.dualtouch.core.ExtraAppWindowBlockReason
 import com.hebi.dualtouch.core.SafetyIssue
 import com.hebi.dualtouch.core.SamsungWindowBlockReason
 import com.hebi.dualtouch.core.WindowSafetyPolicy
@@ -68,14 +69,38 @@ private fun windowTypeLabel(type: Int?): String? = when (type) {
     else -> null
 }
 
-private fun windowPositionLabel(area: BlockedWindowArea): String = when (area) {
-    BlockedWindowArea.LEFT -> "왼쪽 앱 영역과 겹침"
-    BlockedWindowArea.RIGHT -> "오른쪽 앱 영역과 겹침"
-    BlockedWindowArea.TOP -> "위쪽 앱 영역과 겹침"
-    BlockedWindowArea.BOTTOM -> "아래쪽 앱 영역과 겹침"
-    BlockedWindowArea.BOTH -> "두 분할 앱 영역과 겹침"
-    BlockedWindowArea.OUTSIDE -> "두 분할 앱 영역 밖"
-    BlockedWindowArea.UNDETERMINED -> "분할 앱 기준 위치 확인 불가"
+internal fun windowPositionLabel(area: BlockedWindowArea, candidate: Boolean = false): String {
+    val pane = if (candidate) "분할 후보" else "앱"
+    val pair = if (candidate) "분할 후보" else "분할 앱"
+    return when (area) {
+        BlockedWindowArea.LEFT -> "왼쪽 $pane 영역과 겹침"
+        BlockedWindowArea.RIGHT -> "오른쪽 $pane 영역과 겹침"
+        BlockedWindowArea.TOP -> "위쪽 $pane 영역과 겹침"
+        BlockedWindowArea.BOTTOM -> "아래쪽 $pane 영역과 겹침"
+        BlockedWindowArea.BOTH -> "두 $pair 영역과 겹침"
+        BlockedWindowArea.OUTSIDE -> "두 $pair 영역 밖"
+        BlockedWindowArea.UNDETERMINED -> "$pair 기준 위치 확인 불가"
+    }
+}
+
+internal fun extraAppWindowGuidance(assessment: SafetyAssessment): String? {
+    if (assessment.issue != SafetyIssue.EXTRA_APPLICATION_WINDOWS) return null
+    return when (assessment.extraAppWindows?.reason) {
+        ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED -> "앱 창을 구분하는 데 필요한 정보를 확인하지 못했습니다."
+        ExtraAppWindowBlockReason.FOCUS_UNVERIFIED -> "입력을 받는 창을 하나로 확인하지 못했습니다."
+        ExtraAppWindowBlockReason.NO_SPLIT_CANDIDATE -> "창 배치에서 분할 화면을 확인하지 못했습니다."
+        ExtraAppWindowBlockReason.MULTIPLE_SPLIT_CANDIDATES ->
+            "분할 화면으로 보이는 창 조합이 여러 개여서 연결할 두 창을 정할 수 없습니다."
+        ExtraAppWindowBlockReason.FOCUSED_WINDOW_OUTSIDE_PAIR -> "입력을 받는 창이 분할 후보에 포함되지 않습니다."
+        ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW -> "분할 후보에 없는 앱의 창이 있습니다."
+        ExtraAppWindowBlockReason.AUXILIARY_TOUCH_REGION_UNVERIFIED ->
+            "추가 창의 영향을 판단하는 데 필요한 터치 영역 정보가 부족합니다."
+        ExtraAppWindowBlockReason.AUXILIARY_NOT_BEHIND_PANES ->
+            "추가 창이 분할 후보와 겹치고 창 순서가 같거나 더 앞에 있습니다."
+        ExtraAppWindowBlockReason.AUXILIARY_TOUCH_AREA_EXPOSED ->
+            "분할 후보 안에 뒤쪽 추가 창의 터치 영역이 일부 남아 있습니다."
+        null -> WindowSafetyPolicy.message(assessment.issue)
+    }
 }
 
 private fun SamsungWindowBlockReason.message(): String = when (this) {
@@ -117,8 +142,10 @@ internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (Strin
                 val name = if (pkg != null && labels.values.count { it == label } > 1) "$label ($pkg)" else label
                 appendLine("$name ${count}개")
             }
-            append(windowPositionLabel(BlockedWindowArea.UNDETERMINED))
-        }
+            if (details.windows.all { it.area == BlockedWindowArea.UNDETERMINED }) {
+                append(windowPositionLabel(BlockedWindowArea.UNDETERMINED, candidate = true))
+            }
+        }.trimEnd()
     }
     val type = windowTypeLabel(first.platformType) ?: first.platformType?.let { "미분류 창 ($it)" } ?: "창 유형 확인 불가"
     val owner = first.packageName?.takeIf(String::isNotBlank)?.let(appLabel) ?: "소속 앱 확인 불가"
@@ -613,10 +640,11 @@ internal class ThumbOverlayController(
     }
 
     private fun failureGuidance(assessment: SafetyAssessment): String {
-        assessment.extraAppWindows?.let {
-            return "Android가 앱 창 ${it.reportedWindowCount}개를 보고했습니다. " +
-                "확인된 앱 ${it.knownAppCount}개 · 소속 미확인 창 ${it.unidentifiedWindowCount}개\n" +
-                "같은 앱의 팝업도 별도 창입니다. 팝업을 닫고 다시 검색해 주세요."
+        extraAppWindowGuidance(assessment)?.let { guidance ->
+            val details = assessment.extraAppWindows ?: return guidance
+            return "Android가 앱 창 ${details.reportedWindowCount}개를 보고했습니다. " +
+                "확인된 앱 ${details.knownAppCount}개 · 소속 미확인 창 ${details.unidentifiedWindowCount}개\n" +
+                guidance
         }
         return when (assessment.issue) {
             SafetyIssue.ACCESSIBILITY_OVERLAY -> "다른 접근성 오버레이가 있어 연결할 수 없습니다. 다른 앱의 플로팅 창을 닫고 다시 검색해 주세요."
@@ -650,8 +678,8 @@ internal class ThumbOverlayController(
         UiKit.add(column, UiKit.text(context, palette, "차단 창 정보", 18f, bold = true).apply {
             isAccessibilityHeading = true
         }, bottomDp = 6)
-        UiKit.add(column, UiKit.text(context, palette, WindowSafetyPolicy.message(displayed.issue), 13f,
-            secondary = true), bottomDp = 4)
+        val guidance = extraAppWindowGuidance(displayed) ?: WindowSafetyPolicy.message(displayed.issue)
+        UiKit.add(column, UiKit.text(context, palette, guidance, 13f, secondary = true), bottomDp = 4)
         val source = "${notice.label} 시점에 확인한 창입니다."
         UiKit.add(column, UiKit.text(context, palette, source, 13f, secondary = true), bottomDp = 4)
         val count = if (details.totalCount == details.windows.size) {
@@ -673,7 +701,9 @@ internal class ThumbOverlayController(
             window.samsungReason?.let { reason ->
                 UiKit.add(info, UiKit.text(context, palette, reason.message(), 14f), topDp = 4)
             }
-            val position = windowPositionLabel(window.area)
+            val position = windowPositionLabel(
+                window.area, candidate = displayed.issue == SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+            )
             UiKit.add(info, UiKit.text(context, palette, position, 13f, secondary = true), topDp = 4)
             UiKit.add(column, info, bottomDp = 6)
         }
