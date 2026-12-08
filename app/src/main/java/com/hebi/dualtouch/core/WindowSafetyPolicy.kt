@@ -109,7 +109,7 @@ data class ObservedWindow(
     ): SamsungWindowBlockReason? = when {
         isOuterGestureStrip(workArea) -> null
         isOutsideOrBehind(targets) -> SamsungWindowBlockReason.OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW
-        targets.any { it.zOrder <= zOrder } -> SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER
+        !isBehindOverlappingPanes(targets) -> SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER
         else -> null
     }
 
@@ -131,11 +131,19 @@ data class ObservedWindow(
         return when (packageName) {
             SAMSUNG_GESTURE_PACKAGE ->
                 SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP.takeUnless { isOuterGestureStrip(workArea) }
-            // A background launcher can span the divider and both panes. Never
-            // allow it at the same or a higher layer.
+            // A launcher can extend into the gutters around a pane. Its order
+            // must be strictly lower for every pane its region overlaps.
             SAMSUNG_LAUNCHER_PACKAGE ->
-                SamsungWindowBlockReason.NOT_BEHIND_TARGETS.takeUnless { targets.all { it.zOrder > zOrder } }
+                SamsungWindowBlockReason.NOT_BEHIND_TARGETS.takeUnless { isBehindOverlappingPanes(targets) }
             else -> SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED
+        }
+    }
+
+    private fun isBehindOverlappingPanes(targets: List<ObservedWindow>): Boolean {
+        val region = verifiedTouchableRegion ?: return false
+        return targets.size == 2 && targets.all { target ->
+            target.displayId == displayId &&
+                (target.zOrder > zOrder || region.none { it.overlaps(target.bounds) })
         }
     }
 
@@ -227,6 +235,10 @@ enum class ExtraAppWindowBlockReason {
 
 enum class BlockedWindowArea { LEFT, RIGHT, TOP, BOTTOM, BOTH, OUTSIDE, UNDETERMINED }
 
+enum class BlockedWindowLayerRelation { BEHIND, EQUAL, AHEAD }
+
+data class SamsungPaneLayer(val area: BlockedWindowArea, val relation: BlockedWindowLayerRelation)
+
 /** Local UI snapshot. No title, coordinates, window ID, or node content. */
 data class BlockedWindowDetail(
     val platformType: Int?,
@@ -235,6 +247,7 @@ data class BlockedWindowDetail(
     val samsungReason: SamsungWindowBlockReason? = null,
     val unrelatedAppWindow: Boolean = false,
     val atOrAboveSplitPane: Boolean = false,
+    val samsungPaneLayers: List<SamsungPaneLayer> = emptyList(),
 )
 
 data class BlockedWindowsDetails(val totalCount: Int, val windows: List<BlockedWindowDetail>) {
