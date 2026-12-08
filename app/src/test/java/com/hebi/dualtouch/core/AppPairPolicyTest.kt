@@ -535,6 +535,87 @@ class AppPairPolicyTest {
         }).extraAppWindows)
     }
 
+    @Test fun twoGameWindowsCanConnectOnlyWithAnExactVerifiedInputFocus() {
+        val packageName = "com.global.antgame"
+        val games = pair().map {
+            it.copy(packageName = packageName, focused = false, touchableRegion = listOf(it.bounds))
+        }
+        val (first, second) = games
+        assertEquals(SafetyIssue.NO_FOCUSED_TARGET, select(games).issue)
+
+        val focused = AppPairPolicy.windowWithVerifiedInputFocus(games, second.windowId, packageName)
+        assertEquals(second, focused)
+        val verified = listOf(first, requireNotNull(focused).copy(focused = true))
+        val split = requireNotNull(select(verified).pair)
+        assertEquals(listOf(first.windowId, second.windowId), listOf(split.left.windowId, split.right.windowId))
+        val approval = AppPairApproval.fromPair(split)
+        assertTrue(verify(verified, approval).allowed)
+        assertFalse(verify(games, approval).allowed)
+
+        assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(games, 99, packageName))
+        assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(games, second.windowId, "com.example.other"))
+        val possibleConflicts = listOf(
+            listOf(first, second.copy(windowId = first.windowId)),
+            listOf(first, second.copy(packageName = null)),
+            listOf(first, second.copy(touchableRegion = null)),
+            listOf(first, second.copy(displayId = 2)),
+            listOf(first, second.copy(pictureInPicture = true)),
+            games + second.copy(windowId = 55, packageName = "com.android.vending"),
+            games + ObservedWindow(WindowLayer.SYSTEM, null, left, focused = true, windowId = 52),
+            games + ObservedWindow(WindowLayer.INPUT_METHOD, null, left, windowId = 56),
+            games + ObservedWindow(WindowLayer.SYSTEM, null, left, windowId = second.windowId),
+        )
+        for (windows in possibleConflicts) {
+            assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(windows, second.windowId, packageName))
+        }
+        assertEquals(SafetyIssue.SENSITIVE_INPUT, select(listOf(first,
+            second.copy(focused = true, inputInspection = InputInspection.SENSITIVE))).issue)
+    }
+
+    @Test fun identifiesReportedPlayStoreWindowsAheadOfBothGamePanes() {
+        val game = "com.global.antgame"
+        val play = "com.android.vending"
+        val games = pair().map { it.copy(packageName = game, touchableRegion = listOf(it.bounds)) }
+        val storeWindows = games.mapIndexed { index, pane ->
+            val bounds = ScreenRect(pane.bounds.left + 55, pane.bounds.top + 55,
+                pane.bounds.left + 160, pane.bounds.top + 160)
+            window(play, 71 + index, bounds, false).copy(zOrder = 6, touchableRegion = listOf(bounds))
+        }
+        val result = select(games + storeWindows)
+        assertFalse(result.allowed)
+        assertEquals(ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW, result.extraAppWindows?.reason)
+        val details = requireNotNull(result.blockedWindows).windows
+        assertEquals(listOf(BlockedWindowArea.LEFT, BlockedWindowArea.RIGHT),
+            details.filter { it.unrelatedAppWindow && it.atOrAboveSplitPane }.map { it.area })
+        assertTrue(details.filter { it.packageName == game }.none { it.unrelatedAppWindow })
+        assertTrue(AppPairPolicy.isProtectedPackage(play, owner))
+        assertEquals(SafetyIssue.PROTECTED_APP, select(listOf(games[0], games[1].copy(packageName = play))).issue)
+
+        val lowerStore = storeWindows.map { it.copy(zOrder = -1) }
+        val lowerResult = select(games + lowerStore)
+        assertFalse(lowerResult.allowed)
+        assertTrue(requireNotNull(lowerResult.blockedWindows).windows.filter { it.unrelatedAppWindow }
+            .none { it.atOrAboveSplitPane })
+        val afterClosing = select(games)
+        assertTrue(afterClosing.allowed)
+        assertFalse(verify(games + storeWindows, AppPairApproval.fromPair(requireNotNull(afterClosing.pair))).allowed)
+    }
+
+    @Test fun noInputFocusIdentifiesAnActuallyFocusedWindowOutsideTheSplit() {
+        val games = pair().map {
+            it.copy(packageName = "com.global.antgame", focused = false, touchableRegion = listOf(it.bounds))
+        }
+        val overlay = ObservedWindow(WindowLayer.SYSTEM, null, ScreenRect(520, 100, 800, 200),
+            focused = true, platformType = 3)
+        val result = select(games + overlay)
+
+        assertEquals(SafetyIssue.NO_FOCUSED_TARGET, result.issue)
+        assertFalse(result.allowed)
+        assertEquals(BlockedWindowsDetails(1, listOf(BlockedWindowDetail(3, null, BlockedWindowArea.UNDETERMINED))),
+            result.blockedWindows)
+        assertEquals(null, select(games + overlay.copy(focused = false)).blockedWindows)
+    }
+
     @Test fun rejectsInvalidOverlapAndNoFocus() {
         val noFocus = pair().map { it.copy(focused = false) }
         assertEquals(SafetyIssue.NO_FOCUSED_TARGET,
@@ -582,7 +663,8 @@ class AppPairPolicyTest {
         val details = requireNotNull(result.blockedWindows)
         assertEquals(3, details.totalCount)
         assertEquals(ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW, result.extraAppWindows?.reason)
-        assertEquals(BlockedWindowDetail(1, "com.example.floating", BlockedWindowArea.BOTH), details.windows.first())
+        assertEquals(BlockedWindowDetail(1, "com.example.floating", BlockedWindowArea.BOTH,
+            unrelatedAppWindow = true, atOrAboveSplitPane = true), details.windows.first())
         assertEquals(listOf(BlockedWindowArea.BOTH, BlockedWindowArea.LEFT, BlockedWindowArea.RIGHT),
             details.windows.map { it.area })
         assertEquals(BlockedWindowArea.UNDETERMINED,

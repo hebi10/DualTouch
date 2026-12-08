@@ -17,6 +17,52 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PairFailureFeedbackTest {
+    @Test fun delayedPairSearchRefreshesOnlyUnsettledFocusOrUnrelatedWindows() {
+        assertTrue(shouldRefreshPairSearch(SafetyAssessment(null, SafetyIssue.NO_FOCUSED_TARGET)))
+        assertFalse(shouldRefreshPairSearch(SafetyAssessment(null, SafetyIssue.KEYBOARD)))
+        assertFalse(shouldRefreshPairSearch(SafetyAssessment(null, SafetyIssue.EXTRA_APPLICATION_WINDOWS)))
+        for (reason in ExtraAppWindowBlockReason.entries) {
+            val assessment = SafetyAssessment(null, SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+                extraAppWindows = ExtraAppWindowDetails(3, 2, 0, reason))
+            assertEquals(reason.name, reason == ExtraAppWindowBlockReason.FOCUS_UNVERIFIED ||
+                reason == ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW, shouldRefreshPairSearch(assessment))
+        }
+    }
+
+    @Test fun focusGuidanceDistinguishesUnconfirmedFocusFromAnotherFocusedWindow() {
+        val unconfirmed = SafetyAssessment(null, SafetyIssue.NO_FOCUSED_TARGET)
+        val outsideWindow = BlockedWindowDetail(3, null, BlockedWindowArea.UNDETERMINED)
+        val outside = unconfirmed.copy(blockedWindows = BlockedWindowsDetails(1, listOf(outsideWindow)))
+        val unconfirmedGuidance = requireNotNull(pairFocusGuidance(unconfirmed))
+        val outsideGuidance = requireNotNull(pairFocusGuidance(outside))
+        val commonLead = "Android가 두 분할 앱 중 입력을 받을 창을 확인하지 못했습니다."
+
+        assertTrue(unconfirmedGuidance.startsWith(commonLead))
+        assertFalse(unconfirmedGuidance.contains("다른 창에 입력 포커스"))
+        assertTrue(outsideGuidance.startsWith(commonLead))
+        assertTrue(outsideGuidance.contains("다른 창에 입력 포커스가 있습니다."))
+        assertTrue(blockedWindowSummary(outside) { error("Owner is unknown") }.contains("입력 포커스"))
+    }
+
+    @Test fun unrelatedWindowsAreMarkedWithoutInventingTheirOwnersOrLayer() {
+        val appWindow = BlockedWindowDetail(1, "probe.left", BlockedWindowArea.LEFT)
+        val blocker = BlockedWindowDetail(1, "store.example", BlockedWindowArea.LEFT,
+            unrelatedAppWindow = true, atOrAboveSplitPane = true)
+        val assessment = SafetyAssessment(null, SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+            extraAppWindows = ExtraAppWindowDetails(3, 2, 0, ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW),
+            blockedWindows = BlockedWindowsDetails(3, listOf(appWindow, blocker, blocker.copy(area = BlockedWindowArea.RIGHT))))
+        val labels = mapOf("probe.left" to "왼쪽 앱", "store.example" to "스토어")
+        val summary = blockedWindowSummary(assessment, labels::getValue)
+
+        assertTrue(summary.lineSequence().contains("왼쪽 앱 1개"))
+        assertTrue(summary.lineSequence().contains("스토어 2개 · 차단 2개"))
+        assertTrue(requireNotNull(blockedWindowDiagnostic(blocker, assessment.issue)).contains("창 순서가 같거나 앞"))
+        assertFalse(requireNotNull(blockedWindowDiagnostic(blocker.copy(atOrAboveSplitPane = false), assessment.issue))
+            .contains("앞"))
+        assertEquals(null, blockedWindowDiagnostic(appWindow, assessment.issue))
+        assertTrue(requireNotNull(extraAppWindowGuidance(assessment)).contains("분할 화면을 다시 구성"))
+    }
+
     @Test fun extraAppWindowGuidanceExplainsTheRecordedReason() {
         val expected = mapOf(
             ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED to "앱 창을 구분",

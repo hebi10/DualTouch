@@ -234,17 +234,17 @@ class TouchMirrorService : AccessibilityService() {
         return issue
     }
 
-    private fun candidateAppPair(includeUnknownWindowOwners: Boolean): SafetyAssessment {
+    private fun candidateAppPair(refreshWindows: Boolean): SafetyAssessment {
         gestureFlight.blockingIssue?.let { return SafetyAssessment(null, it) }
         if (captureFaulted || !environmentAllowsInput()) {
             return SafetyAssessment(null, SafetyIssue.CAPTURE_UNAVAILABLE)
         }
-        val environment = readWindowEnvironment(describeBlockers = true)
+        val environment = readWindowEnvironment(describeBlockers = true, refreshWindows = refreshWindows)
             ?: return SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
         val assessment = AppPairPolicy.select(
             environment.windows.map { it.metadata }, packageName, environment.workArea
         )
-        if (includeUnknownWindowOwners && assessment.issue == SafetyIssue.UNKNOWN_WINDOW) {
+        if (assessment.issue == SafetyIssue.UNKNOWN_WINDOW) {
             // Candidate discovery already denied connection. These optional reads
             // only enrich the diagnostics shown on request.
             val deadline = SystemClock.uptimeMillis() + BLOCKER_OWNER_READ_BUDGET_MS
@@ -1304,13 +1304,14 @@ class TouchMirrorService : AccessibilityService() {
         readInputTrees: Boolean = true,
         use: InspectionUse = InspectionUse.OTHER,
         describeBlockers: Boolean = false,
+        refreshWindows: Boolean = false,
     ): ReadEnvironment? {
         val started = SystemClock.uptimeMillis()
         val deadline = started + INSPECTION_BUDGET_MS
         val timing = if (inspectionDiagnosticsEnabled) InspectionTiming() else null
         var outcome = "exception"
         return try {
-            val observed = observeWindows(deadline, timing, readInputTrees)
+            val observed = observeWindows(deadline, timing, readInputTrees, refreshWindows)
             val workArea = timing.measure(InspectionPhase.WORK_AREA) { splitWorkArea() }
             val snapshot = identifySamsungChrome(observed, workArea, deadline, timing, describeBlockers)
             val treeTimedOut = snapshot.any { it.metadata.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED }
@@ -1372,8 +1373,35 @@ class TouchMirrorService : AccessibilityService() {
         }
     }
 
-    private fun observeWindows(deadline: Long, timing: InspectionTiming?, readInputTrees: Boolean): List<ReadWindow> {
-        return timing.measure(InspectionPhase.WINDOWS) { windows }.map { window ->
+    private fun List<AccessibilityWindowInfo>.needsInputFocusCheck(): Boolean =
+        none { it.isFocused || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } &&
+            count { it.type == AccessibilityWindowInfo.TYPE_APPLICATION } == 2
+
+    private fun observeWindows(
+        deadline: Long,
+        timing: InspectionTiming?,
+        readInputTrees: Boolean,
+        refreshWindows: Boolean,
+    ): List<ReadWindow> {
+        val clearedForSearch = refreshWindows && runCatching { clearCache() }.getOrDefault(false)
+        val initial = timing.measure(InspectionPhase.WINDOWS) { windows }
+        val checkInputFocus = mode == MirrorMode.THUMB && initial.needsInputFocusCheck() &&
+            SystemClock.uptimeMillis() < deadline
+        val cacheCleared = checkInputFocus &&
+            (clearedForSearch || runCatching { clearCache() }.getOrDefault(false))
+        val current = if (cacheCleared && !clearedForSearch) {
+            timing.measure(InspectionPhase.WINDOWS) { windows }
+        } else initial
+        // Query the platform before reading any app root, so a locally focused
+        // view cached during tree inspection cannot stand in for global input focus.
+        val focusNode = if (cacheCleared && current.needsInputFocusCheck() &&
+            SystemClock.uptimeMillis() < deadline) {
+            timing.measure(InspectionPhase.APP_ROOT) {
+                runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                    ?.takeIf { it.isFocused && it.isVisibleToUser && !it.isEditable && !it.isPassword }
+            }
+        } else null
+        val observed = current.map { window ->
             val bounds = Rect()
             window.getBoundsInScreen(bounds)
             val platformType = window.type
@@ -1422,7 +1450,9 @@ class TouchMirrorService : AccessibilityService() {
             }
             ReadWindow(window, ObservedWindow(
                 layer = layer,
-                packageName = root?.packageName?.toString(),
+                packageName = root?.takeIf {
+                    focusNode == null || layer != WindowLayer.APPLICATION || it.windowId == window.id
+                }?.packageName?.toString(),
                 bounds = ScreenRect(bounds.left, bounds.top, bounds.right, bounds.bottom),
                 displayId = window.displayId,
                 focused = window.isFocused,
@@ -1437,6 +1467,13 @@ class TouchMirrorService : AccessibilityService() {
                 },
                 platformType = platformType,
             ))
+        }
+        val focusedPackage = focusNode?.packageName?.toString() ?: return observed
+        val focused = AppPairPolicy.windowWithVerifiedInputFocus(
+            observed.map { it.metadata }, focusNode.windowId, focusedPackage,
+        ) ?: return observed
+        return observed.map { read ->
+            if (read.metadata === focused) read.copy(metadata = focused.copy(focused = true)) else read
         }
     }
 
