@@ -111,7 +111,11 @@ object AppPairPolicy {
                         reason = selection.reason,
                     ),
                     blockedWindows = if (describeBlockers) {
-                        describeWindows(reportedApps, selection.candidatePair, requireVerifiedRegion = true)
+                        describeWindows(
+                            reportedApps, selection.candidatePair,
+                            requireVerifiedRegion = true,
+                            identifyUnrelatedApps = selection.reason == ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW,
+                        )
                     } else null,
                 )
             }
@@ -170,7 +174,11 @@ object AppPairPolicy {
         })
 
         if (apps.none { it.focused }) {
-            return SafetyAssessment(null, SafetyIssue.NO_FOCUSED_TARGET)
+            val outsideFocus = if (describeBlockers) {
+                windows.filter { it.focused && it.displayId == first.displayId }
+                    .takeIf { it.isNotEmpty() }?.let { describeWindows(it, pair, requireVerifiedRegion = true) }
+            } else null
+            return SafetyAssessment(null, SafetyIssue.NO_FOCUSED_TARGET, blockedWindows = outsideFocus)
         }
         fun blockingWindows(issue: SafetyIssue, blocks: (ObservedWindow) -> Boolean): SafetyAssessment? =
             if (windows.any(blocks)) SafetyAssessment(
@@ -203,6 +211,25 @@ object AppPairPolicy {
                 blockedWindows = if (describeBlockers) describeWindows(listOf(window), knownArea) else null)
         }
         return SafetyAssessment(pair, SafetyIssue.NONE)
+    }
+
+    // Only a fresh, global Android input-focus lookup can supplement an absent window flag.
+    // Both candidate windows still need their own identities, geometry and regular safety checks.
+    internal fun windowWithVerifiedInputFocus(
+        windows: List<ObservedWindow>,
+        focusedWindowId: Int,
+        focusedPackage: String,
+    ): ObservedWindow? {
+        if (focusedWindowId < 0 || focusedPackage.isBlank() ||
+            windows.any { it.focused || it.layer == WindowLayer.INPUT_METHOD } ||
+            windows.count { it.windowId == focusedWindowId } != 1) return null
+        val apps = windows.filter { it.layer == WindowLayer.APPLICATION }
+        if (apps.size != 2 || apps[0].windowId == apps[1].windowId ||
+            apps.any {
+                it.displayId != 0 || it.windowId < 0 || it.packageName.isNullOrBlank() ||
+                    it.pictureInPicture || it.verifiedTouchableRegion == null
+            }) return null
+        return apps.singleOrNull { it.windowId == focusedWindowId && it.packageName == focusedPackage }
     }
 
     private sealed interface SplitSelection {
@@ -319,9 +346,13 @@ object AppPairPolicy {
         windows: List<ObservedWindow>,
         pair: WindowPair?,
         requireVerifiedRegion: Boolean = false,
+        identifyUnrelatedApps: Boolean = false,
         samsungReasonFor: (ObservedWindow) -> SamsungWindowBlockReason? = { null },
-    ): BlockedWindowsDetails =
-        BlockedWindowsDetails(windows.size, windows.sortedByDescending { it.zOrder }
+    ): BlockedWindowsDetails {
+        val panes = if (identifyUnrelatedApps && pair != null) {
+            windows.filter { it.windowId == pair.left.windowId || it.windowId == pair.right.windowId }
+        } else emptyList()
+        return BlockedWindowsDetails(windows.size, windows.sortedByDescending { it.zOrder }
             .take(BlockedWindowsDetails.MAX_ROWS).map { window ->
                 val samsungReason = samsungReasonFor(window)
                 val touchableRegion = window.verifiedTouchableRegion
@@ -340,8 +371,16 @@ object AppPairPolicy {
                         else -> BlockedWindowArea.OUTSIDE
                     }
                 }
-                BlockedWindowDetail(window.platformType, window.packageName?.takeIf(String::isNotBlank), area, samsungReason)
+                val unrelatedApp = panes.isNotEmpty() && panes.none { it.packageName == window.packageName }
+                val atOrAbovePane = unrelatedApp && touchableRegion != null && panes.any { pane ->
+                    window.zOrder >= pane.zOrder && touchableRegion.any { it.overlaps(pane.bounds) }
+                }
+                BlockedWindowDetail(
+                    window.platformType, window.packageName?.takeIf(String::isNotBlank), area, samsungReason,
+                    unrelatedAppWindow = unrelatedApp, atOrAboveSplitPane = atOrAbovePane,
+                )
             })
+    }
 
     fun verify(
         windows: List<ObservedWindow>,

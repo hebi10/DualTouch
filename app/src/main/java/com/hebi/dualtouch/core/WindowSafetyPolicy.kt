@@ -233,6 +233,8 @@ data class BlockedWindowDetail(
     val packageName: String?,
     val area: BlockedWindowArea,
     val samsungReason: SamsungWindowBlockReason? = null,
+    val unrelatedAppWindow: Boolean = false,
+    val atOrAboveSplitPane: Boolean = false,
 )
 
 data class BlockedWindowsDetails(val totalCount: Int, val windows: List<BlockedWindowDetail>) {
