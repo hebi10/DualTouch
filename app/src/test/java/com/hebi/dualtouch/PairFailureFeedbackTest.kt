@@ -2,11 +2,13 @@ package com.hebi.dualtouch
 
 import com.hebi.dualtouch.core.BlockedWindowArea
 import com.hebi.dualtouch.core.BlockedWindowDetail
+import com.hebi.dualtouch.core.BlockedWindowLayerRelation
 import com.hebi.dualtouch.core.BlockedWindowsDetails
 import com.hebi.dualtouch.core.ExtraAppWindowBlockReason
 import com.hebi.dualtouch.core.ExtraAppWindowDetails
 import com.hebi.dualtouch.core.SafetyAssessment
 import com.hebi.dualtouch.core.SafetyIssue
+import com.hebi.dualtouch.core.SamsungPaneLayer
 import com.hebi.dualtouch.core.SamsungWindowBlockReason
 import com.hebi.dualtouch.core.ScreenRect
 import com.hebi.dualtouch.core.WindowPair
@@ -27,6 +29,52 @@ class PairFailureFeedbackTest {
             assertEquals(reason.name, reason == ExtraAppWindowBlockReason.FOCUS_UNVERIFIED ||
                 reason == ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW, shouldRefreshPairSearch(assessment))
         }
+    }
+
+    @Test fun samsungLayerDiagnosticsTriggerARefreshEvenWithoutAnOwnerLabel() {
+        val blockers = setOf(SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER,
+            SamsungWindowBlockReason.NOT_BEHIND_TARGETS)
+        for (reason in SamsungWindowBlockReason.entries) {
+            val window = BlockedWindowDetail(-1, null, BlockedWindowArea.BOTH, samsungReason = reason)
+            val assessment = SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW,
+                blockedWindows = BlockedWindowsDetails(1, listOf(window)))
+            assertEquals(reason.name, reason in blockers, shouldRefreshPairSearch(assessment))
+            assertEquals(reason.name, reason in blockers, samsungSplitLayerRecovery(assessment) != null)
+            assertFalse(shouldRefreshPairSearch(assessment.copy(issue = SafetyIssue.COVERED_BY_SYSTEM)))
+        }
+        assertFalse(shouldRefreshPairSearch(SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW)))
+    }
+
+    @Test fun samsungLayerBlockerExplainsTheOrderAndOffersRecoveryWithoutGuessing() {
+        val window = BlockedWindowDetail(-1, "com.sec.android.app.launcher", BlockedWindowArea.BOTH,
+            samsungReason = SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER)
+        val assessment = SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW,
+            blockedWindows = BlockedWindowsDetails(1, listOf(window)))
+        val summary = blockedWindowSummary(assessment) { "One UI 홈" }
+        val recovery = requireNotNull(samsungSplitLayerRecovery(assessment))
+
+        assertTrue(summary.contains("순서에 있거나 그 앞"))
+        assertTrue(recovery.contains("분할 화면을 다시 연 뒤 검색"))
+        assertFalse((summary + recovery).contains("팝업"))
+    }
+
+    @Test fun samsungWindowDetailLabelsEachReportedOverlappingPane() {
+        val window = BlockedWindowDetail(-1, "com.sec.android.app.launcher", BlockedWindowArea.BOTH,
+            samsungReason = SamsungWindowBlockReason.NOT_BEHIND_TARGETS,
+            samsungPaneLayers = listOf(
+                SamsungPaneLayer(BlockedWindowArea.LEFT, BlockedWindowLayerRelation.BEHIND),
+                SamsungPaneLayer(BlockedWindowArea.RIGHT, BlockedWindowLayerRelation.EQUAL),
+            ))
+        assertEquals("겹친 앱 기준 · 왼쪽 앱보다 뒤 · 오른쪽 앱과 같은 순서",
+            samsungPaneOrderLabel(window.samsungPaneLayers))
+        assertEquals("겹친 앱 기준 · 아래쪽 앱보다 앞", samsungPaneOrderLabel(listOf(
+            SamsungPaneLayer(BlockedWindowArea.BOTTOM, BlockedWindowLayerRelation.AHEAD),
+        )))
+        assertEquals(null, samsungPaneOrderLabel(emptyList()))
+
+        val assessment = SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW,
+            blockedWindows = BlockedWindowsDetails(1, listOf(window)))
+        assertFalse(blockedWindowSummary(assessment) { "One UI 홈" }.contains("오른쪽 앱과 같은 순서"))
     }
 
     @Test fun focusGuidanceDistinguishesUnconfirmedFocusFromAnotherFocusedWindow() {

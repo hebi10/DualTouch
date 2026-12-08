@@ -184,7 +184,7 @@ object AppPairPolicy {
             if (windows.any(blocks)) SafetyAssessment(
                 null, issue,
                 blockedWindows = if (describeBlockers) {
-                    describeWindows(windows.filter(blocks), pair) { window ->
+                    describeWindows(windows.filter(blocks), pair, splitTargets = apps) { window ->
                         if (issue == SafetyIssue.UNKNOWN_WINDOW &&
                             (window.samsungCheckFailure != null || window.samsungChromeOwner)) {
                             window.samsungChromeBlockReason(apps, workArea)
@@ -347,6 +347,7 @@ object AppPairPolicy {
         pair: WindowPair?,
         requireVerifiedRegion: Boolean = false,
         identifyUnrelatedApps: Boolean = false,
+        splitTargets: List<ObservedWindow> = emptyList(),
         samsungReasonFor: (ObservedWindow) -> SamsungWindowBlockReason? = { null },
     ): BlockedWindowsDetails {
         val panes = if (identifyUnrelatedApps && pair != null) {
@@ -378,8 +379,39 @@ object AppPairPolicy {
                 BlockedWindowDetail(
                     window.platformType, window.packageName?.takeIf(String::isNotBlank), area, samsungReason,
                     unrelatedAppWindow = unrelatedApp, atOrAboveSplitPane = atOrAbovePane,
+                    samsungPaneLayers = if (pair != null && touchableRegion != null &&
+                        (samsungReason == SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER ||
+                            samsungReason == SamsungWindowBlockReason.NOT_BEHIND_TARGETS)) {
+                        describeSamsungPaneLayers(window, touchableRegion, pair, splitTargets)
+                    } else emptyList(),
                 )
             })
+    }
+
+    private fun describeSamsungPaneLayers(
+        window: ObservedWindow,
+        region: List<ScreenRect>,
+        pair: WindowPair,
+        targets: List<ObservedWindow>,
+    ): List<SamsungPaneLayer> {
+        val horizontal = pair.orientation == SplitOrientation.HORIZONTAL
+        return listOf(pair.left, pair.right).mapIndexedNotNull { index, pane ->
+            val target = targets.singleOrNull { it.windowId == pane.windowId } ?: return@mapIndexedNotNull null
+            if (window.displayId != target.displayId || region.none { it.overlaps(target.bounds) }) {
+                return@mapIndexedNotNull null
+            }
+            val area = if (index == 0) {
+                if (horizontal) BlockedWindowArea.LEFT else BlockedWindowArea.TOP
+            } else {
+                if (horizontal) BlockedWindowArea.RIGHT else BlockedWindowArea.BOTTOM
+            }
+            val relation = when {
+                window.zOrder < target.zOrder -> BlockedWindowLayerRelation.BEHIND
+                window.zOrder == target.zOrder -> BlockedWindowLayerRelation.EQUAL
+                else -> BlockedWindowLayerRelation.AHEAD
+            }
+            SamsungPaneLayer(area, relation)
+        }
     }
 
     fun verify(

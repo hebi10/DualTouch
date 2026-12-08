@@ -113,6 +113,78 @@ class AppPairPolicyTest {
             select(apps + verifiedLauncher + auxiliary.copy(bounds = left, touchableRegion = listOf(left))).issue)
     }
 
+    @Test fun oneUiHomeOnlyNeedsToBeBehindPanesItsRegionActuallyOverlaps() {
+        val (rawFirst, rawSecond) = pair()
+        val first = rawFirst.copy(zOrder = 8, touchableRegion = listOf(left))
+        val second = rawSecond.copy(zOrder = 2, touchableRegion = listOf(right))
+        val targets = listOf(first, second)
+        val bounds = ScreenRect(0, 0, 500, 76)
+        val launcher = ObservedWindow(WindowLayer.OTHER, null, bounds, windowId = 82,
+            zOrder = 4, touchableRegion = listOf(bounds), platformType = -1)
+        val verified = launcher.copy(packageName = SAMSUNG_LAUNCHER_PACKAGE, samsungChromeOwner = true)
+        val approval = AppPairApproval.fromPair(requireNotNull(select(targets).pair))
+
+        assertEquals(null, launcher.samsungOwnerLookupGeometryIssue(targets, workArea))
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, select(targets + launcher).issue)
+        val windows = targets + verified
+        val selection = select(windows)
+        assertTrue(selection.allowed)
+        val pair = requireNotNull(selection.pair)
+        assertTrue(verify(windows, approval).allowed)
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(pair.left, TapPoint(80f, 65f)), windows))
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(pair.right, TapPoint(600f, 65f)), windows))
+
+        val acrossBoth = bounds.copy(right = 700)
+        for (unsafe in listOf(
+            verified.copy(bounds = acrossBoth, touchableRegion = listOf(acrossBoth)),
+            verified.copy(zOrder = first.zOrder),
+            verified.copy(zOrder = first.zOrder + 1),
+            verified.copy(focused = true),
+            verified.copy(touchableRegion = null),
+        )) {
+            assertEquals(SafetyIssue.UNKNOWN_WINDOW, select(targets + unsafe).issue)
+            assertEquals(SafetyIssue.UNKNOWN_WINDOW, verify(targets + unsafe, approval).issue)
+        }
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, select(listOf(first, second.copy(touchableRegion = null), verified)).issue)
+    }
+
+    @Test fun keepsOrderBlockingWhenOneUiHomeIsAheadOfEitherOverlappedPane() {
+        val (rawFirst, rawSecond) = pair()
+        val first = rawFirst.copy(zOrder = 8, touchableRegion = listOf(left))
+        val second = rawSecond.copy(zOrder = 2, touchableRegion = listOf(right))
+        val apps = listOf(first, second)
+        val region = listOf(workArea.display)
+        val launcher = ObservedWindow(WindowLayer.OTHER, null, workArea.display, windowId = 82,
+            zOrder = 4, touchableRegion = region, platformType = -1)
+        val approval = AppPairApproval.fromPair(requireNotNull(select(apps).pair))
+
+        for ((layer, rightOrder) in listOf(
+            4 to BlockedWindowLayerRelation.AHEAD,
+            second.zOrder to BlockedWindowLayerRelation.EQUAL,
+        )) {
+            val window = launcher.copy(zOrder = layer)
+            val reason = window.samsungOwnerLookupGeometryIssue(apps, workArea)
+            assertEquals(SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER, reason)
+            val labelsOnly = window.copy(packageName = SAMSUNG_LAUNCHER_PACKAGE, samsungCheckFailure = reason)
+            val result = select(apps + labelsOnly)
+            assertEquals(SafetyIssue.UNKNOWN_WINDOW, result.issue)
+            val blocker = requireNotNull(result.blockedWindows).windows.single()
+            assertEquals(BlockedWindowArea.BOTH, blocker.area)
+            assertEquals(reason, blocker.samsungReason)
+            assertEquals(listOf(
+                SamsungPaneLayer(BlockedWindowArea.LEFT, BlockedWindowLayerRelation.BEHIND),
+                SamsungPaneLayer(BlockedWindowArea.RIGHT, rightOrder),
+            ), blocker.samsungPaneLayers)
+            assertFalse(verify(apps + labelsOnly, approval).allowed)
+
+            val verifiedOwner = labelsOnly.copy(samsungChromeOwner = true, samsungCheckFailure = null)
+            assertFalse(verify(apps + verifiedOwner, approval).allowed)
+            val rightSnapshot = requireNotNull(select(apps).pair).right
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(rightSnapshot, TapPoint(700f, 300f)),
+                apps + verifiedOwner))
+        }
+    }
+
     @Test fun aSystemDividerStillProvesASplitWithANarrowPaneAndAnAuxiliaryWindow() {
         val narrow = ScreenRect(0, 48, 150, 1100)
         val wide = ScreenRect(170, 48, 1020, 1100)
