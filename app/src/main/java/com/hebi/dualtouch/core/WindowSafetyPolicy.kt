@@ -484,9 +484,9 @@ class DispatchGeneration {
 
     fun valid(token: Long): Boolean = token == number
 
-    internal fun windowsChanged(now: Long) {
+    internal fun windowsChanged(now: Long, extendsReplicaQuiet: Boolean = true) {
         windowRevision += 1
-        lastWindowChangeAt = now
+        if (extendsReplicaQuiet) lastWindowChangeAt = now
     }
 
     internal fun nextWindowCheckAt(waitStartedAt: Long, quietMs: Long, maxWaitMs: Long): Long =

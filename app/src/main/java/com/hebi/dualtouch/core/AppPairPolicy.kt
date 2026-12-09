@@ -143,7 +143,16 @@ object AppPairPolicy {
             return SafetyAssessment(null, SafetyIssue.PROTECTED_APP)
         }
         if (requireInputTree) {
-            WindowSafetyPolicy.inputIssue(reportedApps)?.let { return SafetyAssessment(null, it) }
+            // A proven auxiliary remains in the obstruction snapshot. Only an inconclusive
+            // tree for an entirely covered auxiliary can be disregarded.
+            val inputWindows = if (reportedApps.size == apps.size) reportedApps else {
+                reportedApps.filterNot { window ->
+                    (window.inputInspection == InputInspection.UNAVAILABLE ||
+                        window.inputInspection == InputInspection.LIMIT_REACHED) &&
+                        apps.none { it === window } && window.isFullyCoveredBy(apps)
+                }
+            }
+            WindowSafetyPolicy.inputIssue(inputWindows)?.let { return SafetyAssessment(null, it) }
         }
         // Retain an explicit final identity check for every accepted snapshot.
         if (apps.any { it.packageName.isNullOrBlank() }) {
@@ -219,17 +228,23 @@ object AppPairPolicy {
         windows: List<ObservedWindow>,
         focusedWindowId: Int,
         focusedPackage: String,
+        workArea: SplitWorkArea,
     ): ObservedWindow? {
         if (focusedWindowId < 0 || focusedPackage.isBlank() ||
             windows.any { it.focused || it.layer == WindowLayer.INPUT_METHOD } ||
             windows.count { it.windowId == focusedWindowId } != 1) return null
         val apps = windows.filter { it.layer == WindowLayer.APPLICATION }
-        if (apps.size != 2 || apps[0].windowId == apps[1].windowId ||
+        if (apps.size < 2 || apps.distinctBy { it.windowId }.size != apps.size ||
             apps.any {
                 it.displayId != 0 || it.windowId < 0 || it.packageName.isNullOrBlank() ||
                     it.pictureInPicture || it.verifiedTouchableRegion == null
             }) return null
-        return apps.singleOrNull { it.windowId == focusedWindowId && it.packageName == focusedPackage }
+        val focused = apps.singleOrNull { it.windowId == focusedWindowId && it.packageName == focusedPackage }
+            ?: return null
+        return when (resolveSplitAppWindows(apps, windows, workArea, verifiedFocusedApp = focused)) {
+            is SplitSelection.Selected -> focused
+            is SplitSelection.Rejected -> null
+        }
     }
 
     private sealed interface SplitSelection {
@@ -253,13 +268,14 @@ object AppPairPolicy {
         apps: List<ObservedWindow>,
         windows: List<ObservedWindow>,
         workArea: SplitWorkArea,
+        verifiedFocusedApp: ObservedWindow? = null,
     ): SplitSelection {
         if (apps.size <= 2) return SplitSelection.Selected(apps)
         if (apps.any { it.displayId != 0 || it.windowId < 0 || it.packageName.isNullOrBlank() } ||
             apps.distinctBy { it.windowId }.size != apps.size) {
             return SplitSelection.Rejected(ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED)
         }
-        val focused = apps.singleOrNull { it.focused }
+        val focused = verifiedFocusedApp ?: apps.singleOrNull { it.focused }
             ?: return SplitSelection.Rejected(ExtraAppWindowBlockReason.FOCUS_UNVERIFIED)
         val divider = windows.filter { it.layer == WindowLayer.SPLIT_DIVIDER && it.displayId == 0 }
             .singleOrNull()?.bounds
@@ -314,6 +330,12 @@ object AppPairPolicy {
             }
         }
         return null
+    }
+
+    private fun ObservedWindow.isFullyCoveredBy(panes: List<ObservedWindow>): Boolean {
+        val region = verifiedTouchableRegion ?: return false
+        val coverage = panes.filter { it.zOrder > zOrder }.flatMap { it.verifiedTouchableRegion.orEmpty() }
+        return region.all { it.isCoveredBy(coverage) }
     }
 
     private fun ScreenRect.intersection(other: ScreenRect): ScreenRect? {

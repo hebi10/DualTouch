@@ -337,6 +337,55 @@ class AppPairPolicyTest {
         }
     }
 
+    @Test fun fullyCoveredAuxiliaryTreeDoesNotBlockAnOtherwiseSafePairWhenInconclusive() {
+        val (first, rawSecond) = pair()
+        val second = rawSecond.copy(zOrder = 6, touchableRegion = listOf(
+            right.copy(bottom = 530), right.copy(top = 530),
+        ))
+        val bounds = ScreenRect(550, 450, 740, 610)
+        val auxiliary = second.copy(windowId = 47, bounds = bounds, zOrder = 4, touchableRegion = listOf(bounds))
+        val approval = AppPairApproval.fromPair(requireNotNull(select(listOf(first, second)).pair))
+
+        for (inspection in listOf(InputInspection.UNAVAILABLE, InputInspection.LIMIT_REACHED)) {
+            val windows = listOf(first, second, auxiliary.copy(inputInspection = inspection))
+            assertEquals(inspection.name, SafetyIssue.NONE, select(windows).issue)
+            assertTrue(inspection.name, verify(windows, approval).allowed)
+        }
+    }
+
+    @Test fun aPartlyExposedAuxiliaryStillNeedsACompleteInputTree() {
+        val (first, second) = pair().map { it.copy(zOrder = 6, touchableRegion = listOf(it.bounds)) }
+        val bounds = ScreenRect(500, 450, 740, 610)
+        val auxiliary = second.copy(windowId = 47, bounds = bounds, zOrder = 4, touchableRegion = listOf(bounds))
+        val windows = listOf(first, second, auxiliary)
+        val approval = AppPairApproval.fromPair(requireNotNull(select(windows).pair))
+
+        for ((inspection, issue) in listOf(
+            InputInspection.UNAVAILABLE to SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
+            InputInspection.LIMIT_REACHED to SafetyIssue.INPUT_INSPECTION_LIMIT,
+        )) {
+            val incomplete = listOf(first, second, auxiliary.copy(inputInspection = inspection))
+            assertEquals(issue, select(incomplete).issue)
+            assertEquals(issue, verify(incomplete, approval).issue)
+        }
+    }
+
+    @Test fun aFullyCoveredAuxiliaryStillBlocksOnSensitiveInputOrTimeout() {
+        val (first, second) = pair().map { it.copy(zOrder = 6, touchableRegion = listOf(it.bounds)) }
+        val bounds = ScreenRect(550, 450, 740, 610)
+        val auxiliary = second.copy(windowId = 47, bounds = bounds, zOrder = 4, touchableRegion = listOf(bounds))
+        val approval = AppPairApproval.fromPair(requireNotNull(select(listOf(first, second, auxiliary)).pair))
+
+        for ((inspection, issue) in listOf(
+            InputInspection.SENSITIVE to SafetyIssue.SENSITIVE_INPUT,
+            InputInspection.TIME_BUDGET_EXCEEDED to SafetyIssue.INPUT_INSPECTION_TIMEOUT,
+        )) {
+            val windows = listOf(first, second, auxiliary.copy(inputInspection = inspection))
+            assertEquals(issue, select(windows).issue)
+            assertEquals(issue, verify(windows, approval).issue)
+        }
+    }
+
     @Test fun explainsWhichAuxiliaryWindowCheckFailed() {
         val (browser, rawShop) = pair()
         val shop = rawShop.copy(zOrder = 6, touchableRegion = listOf(right))
@@ -615,7 +664,7 @@ class AppPairPolicyTest {
         val (first, second) = games
         assertEquals(SafetyIssue.NO_FOCUSED_TARGET, select(games).issue)
 
-        val focused = AppPairPolicy.windowWithVerifiedInputFocus(games, second.windowId, packageName)
+        val focused = AppPairPolicy.windowWithVerifiedInputFocus(games, second.windowId, packageName, workArea)
         assertEquals(second, focused)
         val verified = listOf(first, requireNotNull(focused).copy(focused = true))
         val split = requireNotNull(select(verified).pair)
@@ -624,8 +673,8 @@ class AppPairPolicyTest {
         assertTrue(verify(verified, approval).allowed)
         assertFalse(verify(games, approval).allowed)
 
-        assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(games, 99, packageName))
-        assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(games, second.windowId, "com.example.other"))
+        assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(games, 99, packageName, workArea))
+        assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(games, second.windowId, "com.example.other", workArea))
         val possibleConflicts = listOf(
             listOf(first, second.copy(windowId = first.windowId)),
             listOf(first, second.copy(packageName = null)),
@@ -638,10 +687,46 @@ class AppPairPolicyTest {
             games + ObservedWindow(WindowLayer.SYSTEM, null, left, windowId = second.windowId),
         )
         for (windows in possibleConflicts) {
-            assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(windows, second.windowId, packageName))
+            assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(windows, second.windowId, packageName, workArea))
         }
         assertEquals(SafetyIssue.SENSITIVE_INPUT, select(listOf(first,
             second.copy(focused = true, inputInspection = InputInspection.SENSITIVE))).issue)
+    }
+
+    @Test fun platformInputFocusCanIdentifyAPaneAlongsideACoveredAuxiliary() {
+        val (first, second) = pair().map {
+            it.copy(focused = false, zOrder = 6, touchableRegion = listOf(it.bounds))
+        }
+        val bounds = ScreenRect(550, 450, 740, 610)
+        val auxiliary = second.copy(windowId = 47, bounds = bounds, zOrder = 4, touchableRegion = listOf(bounds))
+        val windows = listOf(auxiliary, first, second)
+        assertEquals(ExtraAppWindowBlockReason.FOCUS_UNVERIFIED, select(windows).extraAppWindows?.reason)
+
+        val focused = AppPairPolicy.windowWithVerifiedInputFocus(windows, 29, requireNotNull(second.packageName), workArea)
+        assertEquals(second, focused)
+        val verified = listOf(auxiliary, first, requireNotNull(focused).copy(focused = true))
+        val split = requireNotNull(select(verified).pair)
+        assertEquals(listOf(17, 29), listOf(split.left.windowId, split.right.windowId))
+        assertTrue(verify(verified, AppPairApproval.fromPair(split)).allowed)
+    }
+
+    @Test fun platformInputFocusCannotUseAnAuxiliaryOrResolveAnUnsafeSplit() {
+        val (first, second) = pair().map {
+            it.copy(focused = false, zOrder = 6, touchableRegion = listOf(it.bounds))
+        }
+        val bounds = ScreenRect(550, 450, 740, 610)
+        val auxiliary = second.copy(windowId = 47, bounds = bounds, zOrder = 4, touchableRegion = listOf(bounds))
+        val focusedPackage = requireNotNull(second.packageName)
+        assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(listOf(first, second, auxiliary), 47, focusedPackage, workArea))
+
+        for (unsafe in listOf(
+            auxiliary.copy(zOrder = second.zOrder),
+            auxiliary.copy(bounds = right, touchableRegion = listOf(right)),
+            auxiliary.copy(packageName = "com.example.other"),
+            auxiliary.copy(touchableRegion = null),
+        )) {
+            assertEquals(null, AppPairPolicy.windowWithVerifiedInputFocus(listOf(first, second, unsafe), 29, focusedPackage, workArea))
+        }
     }
 
     @Test fun identifiesReportedPlayStoreWindowsAheadOfBothGamePanes() {

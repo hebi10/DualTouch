@@ -219,6 +219,25 @@ internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (Strin
     return "$type · $owner$more\n$explanation"
 }
 
+// Touch tracking uses verified geometry until the service invalidates the session.
+internal class CalibrationDragPreview(
+    private val isCurrent: () -> Boolean,
+    private val verifyLayout: () -> Boolean,
+) {
+    private var verifiedTracking: Boolean? = null
+
+    fun startTracking() {
+        verifiedTracking = isCurrent() && verifyLayout()
+    }
+
+    fun stopTracking() {
+        verifiedTracking = null
+    }
+
+    // A keyboard or accessibility adjustment does not start touch tracking.
+    fun allowUpdate(): Boolean = isCurrent() && (verifiedTracking ?: verifyLayout())
+}
+
 /**
  * Only the small controller, calibration markers and menus receive overlay input.
  * Window focus stays with the underlying independent test applications.
@@ -252,6 +271,12 @@ internal class ThumbOverlayController(
         val layout: WindowManager.LayoutParams,
     )
 
+    private class CalibrationSession(
+        val pair: WindowPair,
+        val side: TouchSide,
+        val insetPx: Float,
+    )
+
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val appearanceSettings = AppearanceSettings(context)
     private val palette: UiPalette get() = UiPalette(context)
@@ -279,7 +304,8 @@ internal class ThumbOverlayController(
     private var menu: View? = null
     private var red: Marker? = null
     private var white: Marker? = null
-    private var calibrating = false
+    private var calibrationSession: CalibrationSession? = null
+    private val calibrating: Boolean get() = calibrationSession != null
     private var draftOffset = CalibrationOffset.ZERO
     private var guideAxis = GuideAxis.VERTICAL
     private var guidePercent = CalibrationGuide.DEFAULT_PERCENT
@@ -502,12 +528,12 @@ internal class ThumbOverlayController(
         displayHandler.removeCallbacks(displayTick)
         menuStateLabel = null
         menuRunButton = null
+        calibrationSession = null
         clearCalibration()
         closeMenu()
         thumb?.let { safeRemove(it.view) }
         thumb = null
         thumbWasMoved = false
-        calibrating = false
     }
 
     private fun toggleMenu() {
@@ -901,6 +927,11 @@ internal class ThumbOverlayController(
             return
         }
         val side = sideProvider()
+        val session = CalibrationSession(pair, side, safeInsetPx())
+        fun newDragPreview() = CalibrationDragPreview(
+            isCurrent = { isCurrentCalibration(session) },
+            verifyLayout = { verifyCalibration(session) },
+        )
         val saved = calibrationSavedProvider(pair, side)
         var feedback: TextView? = null
         fun offsetText(): String = String.format(Locale.KOREA,
@@ -909,7 +940,7 @@ internal class ThumbOverlayController(
             feedback?.text = if (message == null) offsetText() else offsetText() + "\n" + message
         }
         // Never notify an input-resume transition between two modal overlays.
-        calibrating = true
+        calibrationSession = session
         closeMenu(notifyVisibility = false)
         // Keep the real control's accessibility root available. The existing
         // "보정" state is shown and menu/drag input is disabled during editing.
@@ -936,7 +967,7 @@ internal class ThumbOverlayController(
             return
         }
         val startWhite = CoordinateMapper.map(source, target, startRed.x, startRed.y,
-            safeInsetPx(), draftOffset)
+            session.insetPx, draftOffset)
         if (startWhite == null || !showGuides(pair)) {
             endCalibration()
             Toast.makeText(context, "기준점이 안전 영역을 벗어났습니다. 창 크기와 기준선 위치를 확인해 주세요.", Toast.LENGTH_LONG).show()
@@ -955,40 +986,29 @@ internal class ThumbOverlayController(
         }
 
         red?.let { marker ->
+            val preview = newDragPreview()
             configureDrag(marker.view, marker.layout, onMove = { x, y ->
-                val current = pairProvider().pair
-                if (current != pair || side != sideProvider()) {
-                    endCalibration()
-                    return@configureDrag
-                }
+                if (!preview.allowUpdate()) return@configureDrag
                 val requestedRed = TapPoint(
                     x + marker.view.width / 2f,
                     y + marker.view.height / 2f)
                 val proposed = ThumbReferenceMotion.moveSourceTogether(
-                    current.source(side).bounds,
-                    current.target(side).bounds,
-                    requestedRed, draftOffset, safeInsetPx()) ?: run {
+                    source, target, requestedRed, draftOffset, session.insetPx,
+                ) ?: run {
                     showFeedback("직접점과 자동점을 모두 안전 영역 안에 놓아 주세요.")
                     return@configureDrag
                 }
                 moveCenter(marker, proposed.first)
                 white?.let { moveCenter(it, proposed.second) }
                 showFeedback()
-            }, onTap = {})
+            }, onTap = {}, onDragStart = preview::startTracking, onDragEnd = preview::stopTracking)
         }
         fun moveAutomatic(request: (Marker) -> TapPoint) {
-            if (!calibrating) return
-            val current = pairProvider().pair
-            if (current != pair || side != sideProvider()) {
-                endCalibration()
-                return
-            }
             val direct = red?.let(::center) ?: return
             val automatic = white ?: return
             val requested = request(automatic)
             val offset = ThumbReferenceMotion.moveAutomaticOnly(
-                current.source(side).bounds, current.target(side).bounds,
-                direct, requested, safeInsetPx(),
+                source, target, direct, requested, session.insetPx,
             ) ?: run {
                 showFeedback("자동점이 안전 영역 또는 허용 보정 범위를 벗어났습니다.")
                 return
@@ -999,9 +1019,11 @@ internal class ThumbOverlayController(
         }
 
         white?.let { marker ->
+            val preview = newDragPreview()
             configureDrag(marker.view, marker.layout, onMove = { x, y ->
+                if (!preview.allowUpdate()) return@configureDrag
                 moveAutomatic { TapPoint(x + it.view.width / 2f, y + it.view.height / 2f) }
-            }, onTap = {})
+            }, onTap = {}, onDragStart = preview::startTracking, onDragEnd = preview::stopTracking)
         }
 
         val bounds = safeWindowBounds()
@@ -1141,7 +1163,7 @@ internal class ThumbOverlayController(
                 "position_${pair.orientation.name}_${next.name}",
                 CalibrationGuide.DEFAULT_PERCENT,
             ))
-            if (changeGuide(pair, next, nextPercent)) {
+            if (verifyCalibration(session) && previewGuide(session, next, nextPercent)) {
                 positionSlider.progress = guidePercent - CalibrationGuide.MIN_PERCENT
                 positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
                 axisButton.text = "가로/세로 기준선 변경 · " + axisLabel()
@@ -1151,13 +1173,14 @@ internal class ThumbOverlayController(
                 guideNotice.text = "보정 범위 또는 창 위치가 유효하지 않습니다."
             }
         }
+        val guidePreview = newDragPreview()
         positionSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = guidePreview.startTracking()
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = guidePreview.stopTracking()
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
+                if (!fromUser || !guidePreview.allowUpdate()) return
                 val requested = CalibrationGuide.MIN_PERCENT + progress
-                if (changeGuide(pair, guideAxis, requested)) {
+                if (previewGuide(session, guideAxis, requested)) {
                     positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
                     guideNotice.text = "기준선 변경됨. 저장 시 반영됩니다."
                 } else {
@@ -1173,7 +1196,7 @@ internal class ThumbOverlayController(
         range.addView(UiKit.text(context, palette, "80%", 12f, secondary = true))
         UiKit.add(column, range, bottomDp = 4)
         addButton(column, "중앙 기준선 50%") {
-            if (changeGuide(pair, guideAxis, CalibrationGuide.DEFAULT_PERCENT)) {
+            if (verifyCalibration(session) && previewGuide(session, guideAxis, CalibrationGuide.DEFAULT_PERCENT)) {
                 positionSlider.progress = guidePercent - CalibrationGuide.MIN_PERCENT
                 positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
                 guideNotice.text = "중앙 기준선 50%로 이동했습니다."
@@ -1188,6 +1211,7 @@ internal class ThumbOverlayController(
         val nudge = dp(2).toFloat()
         fun addNudge(parent: LinearLayout, direction: String, dx: Float, dy: Float) {
             addButton(parent, direction) {
+                if (!verifyCalibration(session)) return@addButton
                 moveAutomatic { marker ->
                     val position = center(marker)
                     TapPoint(position.x + dx, position.y + dy)
@@ -1204,18 +1228,12 @@ internal class ThumbOverlayController(
         UiKit.add(column, vertical.row)
         val actions = UiKit.panePair(context, 8, 0.60f)
         val saveButton = addButton(actions.primary, "영점 저장", primary = true) {
-            val current = pairProvider().pair
+            if (!verifyCalibration(session)) return@addButton
             val redPoint = red?.let(::center)
             val whitePoint = white?.let(::center)
-            if (current != pair || side != sideProvider()) {
-                endCalibration()
-                return@addButton
-            }
             val corrected = if (redPoint != null && whitePoint != null) {
                 ThumbReferenceMotion.moveAutomaticOnly(
-                    current.source(side).bounds,
-                    current.target(side).bounds,
-                    redPoint, whitePoint, safeInsetPx())
+                    source, target, redPoint, whitePoint, safeInsetPx())
             } else null
             if (corrected == null) {
                 val message = "터치점을 앱의 안전 입력 영역 안에 놓아 주세요."
@@ -1242,6 +1260,7 @@ internal class ThumbOverlayController(
         }
         UiKit.add(frame, actions.row, topDp = 4)
         addButton(column, "영점 초기화") {
+            if (!isCurrentCalibration(session)) return@addButton
             val reset = onCalibrationReset(pair, side)
             if (reset) {
                 guidePrefs.edit()
@@ -1263,36 +1282,61 @@ internal class ThumbOverlayController(
         }
     }
 
-    private fun changeGuide(
-        original: WindowPair,
+    private fun isCurrentCalibration(session: CalibrationSession): Boolean {
+        if (calibrationSession !== session) return false
+        if (connectedProvider() && session.side == sideProvider()) return true
+        endCalibration()
+        return false
+    }
+
+    private fun verifyCalibration(session: CalibrationSession): Boolean {
+        if (!isCurrentCalibration(session)) return false
+        val assessment = pairProvider()
+        if (assessment.allowed && assessment.pair == session.pair) return true
+        endCalibration()
+        return false
+    }
+
+    private fun previewGuide(
+        session: CalibrationSession,
         nextAxis: GuideAxis,
         nextPercent: Int,
     ): Boolean {
-        val current = pairProvider().pair
-        if (current != original) {
-            endCalibration()
-            return false
-        }
-        val source = current.source(sideProvider()).bounds
-        val target = current.target(sideProvider()).bounds
+        val pair = session.pair
+        val source = pair.source(session.side).bounds
+        val target = pair.target(session.side).bounds
         val requestedRed = CalibrationGuide.reference(source, nextAxis, nextPercent)
             ?: return false
         val proposed = ThumbReferenceMotion.moveSourceTogether(
-            source, target, requestedRed, draftOffset, safeInsetPx()
+            source, target, requestedRed, draftOffset, session.insetPx,
         ) ?: return false
-        val formerAxis = guideAxis
-        val formerPercent = guidePercent
-        guideAxis = nextAxis
-        guidePercent = CalibrationGuide.clampPercent(nextPercent)
-        if (!showGuides(current)) {
-            guideAxis = formerAxis
-            guidePercent = formerPercent
-            showGuides(current)
+        val thickness = dp(2)
+        val leftLine = CalibrationGuide.line(pair.left.bounds, nextAxis, nextPercent, thickness) ?: return false
+        val rightLine = CalibrationGuide.line(pair.right.bounds, nextAxis, nextPercent, thickness) ?: return false
+        try {
+            // Keep the existing guide window identities during slider updates.
+            moveGuide(guideSegments[0], leftLine)
+            moveGuide(guideSegments[1], rightLine)
+        } catch (_: RuntimeException) {
+            endCalibration()
             return false
         }
+        guideAxis = nextAxis
+        guidePercent = CalibrationGuide.clampPercent(nextPercent)
         red?.let { moveCenter(it, proposed.first) }
         white?.let { moveCenter(it, proposed.second) }
         return true
+    }
+
+    private fun moveGuide(segment: GuideSegment, line: ScreenRect) {
+        val layout = segment.layout
+        if (layout.x == line.left && layout.y == line.top &&
+            layout.width == line.width && layout.height == line.height) return
+        layout.x = line.left
+        layout.y = line.top
+        layout.width = line.width
+        layout.height = line.height
+        windowManager.updateViewLayout(segment.view, layout)
     }
 
     private fun clearGuides() {
@@ -1370,7 +1414,7 @@ internal class ThumbOverlayController(
 
     private fun endCalibration() {
         cancelCalibrationExit()
-        calibrating = false
+        calibrationSession = null
         clearCalibration()
         closeMenu(notifyVisibility = false)
         val selectedThumb = thumb ?: return
@@ -1408,8 +1452,9 @@ internal class ThumbOverlayController(
     }
 
     private fun moveCenter(marker: Marker, center: TapPoint) {
-        move(marker, (center.x - marker.view.width / 2f).toInt(),
-            (center.y - marker.view.height / 2f).toInt())
+        val x = (center.x - marker.view.width / 2f).toInt()
+        val y = (center.y - marker.view.height / 2f).toInt()
+        if (marker.layout.x != x || marker.layout.y != y) move(marker, x, y)
     }
 
     private fun move(marker: Marker, x: Int, y: Int) {
@@ -1451,6 +1496,8 @@ internal class ThumbOverlayController(
         layout: WindowManager.LayoutParams,
         onMove: (Int, Int) -> Unit,
         onTap: () -> Unit,
+        onDragStart: () -> Unit = {},
+        onDragEnd: () -> Unit = {},
     ) {
         var downX = 0f
         var downY = 0f
@@ -1470,9 +1517,12 @@ internal class ThumbOverlayController(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (abs(event.rawX - downX) > dp(7) ||
+                    val pastSlop = abs(event.rawX - downX) > dp(7) ||
                         abs(event.rawY - downY) > dp(7)
-                    ) moved = true
+                    if (!moved && pastSlop) {
+                        moved = true
+                        onDragStart()
+                    }
                     if (moved) {
                         onMove(
                             initialX + (event.rawX - downX).toInt(),
@@ -1481,10 +1531,13 @@ internal class ThumbOverlayController(
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) view.performClick()
+                    if (moved) onDragEnd() else view.performClick()
                     true
                 }
-                MotionEvent.ACTION_CANCEL -> true
+                MotionEvent.ACTION_CANCEL -> {
+                    if (moved) onDragEnd()
+                    true
+                }
                 else -> false
             }
         }
