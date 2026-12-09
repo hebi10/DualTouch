@@ -75,6 +75,13 @@ enum class MirrorMode {
     NODE_CLICK,
 }
 
+internal fun isPresentationOnlyContentChange(changeTypes: Int): Boolean {
+    val presentationChanges = AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT or
+        AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION or
+        AccessibilityEvent.CONTENT_CHANGE_TYPE_STATE_DESCRIPTION
+    return changeTypes != 0 && (changeTypes and presentationChanges.inv()) == 0
+}
+
 class TouchMirrorService : AccessibilityService() {
     companion object {
         var current: TouchMirrorService? = null
@@ -424,10 +431,10 @@ class TouchMirrorService : AccessibilityService() {
             recordEnvironmentStop()
             return false
         }
-        if (lastThumbIssue == SafetyIssue.TOUCH_EXPLORATION_ENABLED) lastThumbIssue = null
         if (armed) stop("이전 기술 실험 종료")
         dispatchGeneration.invalidate()
         mode = MirrorMode.THUMB
+        lastThumbIssue = null
         sourceSide = runCatching {
             TouchSide.valueOf(
                 calibrationPrefs.getString("source_side", TouchSide.LEFT.name)
@@ -622,10 +629,15 @@ class TouchMirrorService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!armed) return
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
-            event.packageName?.toString() == packageName) return
-        if (dispatching) dispatchGeneration.windowsChanged(SystemClock.uptimeMillis())
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+        val contentChange = event?.takeIf { it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED }
+        if (contentChange?.packageName?.toString() == packageName) return
+        if (dispatching) {
+            // An event can accompany an unreported change to a node's safety properties.
+            // Even presentation updates invalidate an inspection already in handoff.
+            val extendsReplicaQuiet = contentChange == null || !isApprovedPanePresentationUpdate(contentChange)
+            dispatchGeneration.windowsChanged(SystemClock.uptimeMillis(), extendsReplicaQuiet)
+        }
+        if (contentChange != null) {
             // The first-tap callback revalidates before a replica. Completion
             // revalidates before capture is restored, even for a single tap.
             if (dispatching) return
@@ -634,6 +646,18 @@ class TouchMirrorService : AccessibilityService() {
             handler.removeCallbacks(contentRefresh)
             checkActiveWindows()
         }
+    }
+
+    private fun isApprovedPanePresentationUpdate(event: AccessibilityEvent): Boolean {
+        val pair = activeWindowPair ?: return false
+        if (mode != MirrorMode.THUMB || event.isPassword ||
+            !isPresentationOnlyContentChange(event.contentChangeTypes)) return false
+        val window = when (event.windowId) {
+            pair.left.windowId -> pair.left
+            pair.right.windowId -> pair.right
+            else -> return false
+        }
+        return event.packageName?.toString() == window.packageName
     }
 
     private fun checkActiveWindows() {
@@ -836,6 +860,7 @@ class TouchMirrorService : AccessibilityService() {
         if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
         val issue = activePairIssue(inspection.assessment)
         if (issue != null) {
+            logDispatchBlock("direct", issue.name)
             stopForInspection(issue)
             return
         }
@@ -1263,11 +1288,10 @@ class TouchMirrorService : AccessibilityService() {
         )
     }
 
-    // Numeric timing only, restricted to debuggable emulator builds. No
-    // packages, window identifiers, bounds, text, nodes, or touch data.
+    // Only numeric timings and fixed outcome labels in debuggable builds.
+    // No packages, window identifiers, bounds, text, nodes, or touch data.
     private val inspectionDiagnosticsEnabled by lazy {
-        (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
-            android.os.Build.HARDWARE in setOf("ranchu", "goldfish")
+        (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
     }
     private fun logDispatchBlock(stage: String, reason: String) {
         if (inspectionDiagnosticsEnabled) {
@@ -1311,8 +1335,8 @@ class TouchMirrorService : AccessibilityService() {
         val timing = if (inspectionDiagnosticsEnabled) InspectionTiming() else null
         var outcome = "exception"
         return try {
-            val observed = observeWindows(deadline, timing, readInputTrees, refreshWindows)
             val workArea = timing.measure(InspectionPhase.WORK_AREA) { splitWorkArea() }
+            val observed = observeWindows(deadline, timing, readInputTrees, refreshWindows, workArea)
             val snapshot = identifySamsungChrome(observed, workArea, deadline, timing, describeBlockers)
             val treeTimedOut = snapshot.any { it.metadata.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED }
             val overBudget = SystemClock.uptimeMillis() >= deadline
@@ -1375,13 +1399,14 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun List<AccessibilityWindowInfo>.needsInputFocusCheck(): Boolean =
         none { it.isFocused || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } &&
-            count { it.type == AccessibilityWindowInfo.TYPE_APPLICATION } == 2
+            count { it.type == AccessibilityWindowInfo.TYPE_APPLICATION } >= 2
 
     private fun observeWindows(
         deadline: Long,
         timing: InspectionTiming?,
         readInputTrees: Boolean,
         refreshWindows: Boolean,
+        workArea: SplitWorkArea,
     ): List<ReadWindow> {
         val clearedForSearch = refreshWindows && runCatching { clearCache() }.getOrDefault(false)
         val initial = timing.measure(InspectionPhase.WINDOWS) { windows }
@@ -1470,7 +1495,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         val focusedPackage = focusNode?.packageName?.toString() ?: return observed
         val focused = AppPairPolicy.windowWithVerifiedInputFocus(
-            observed.map { it.metadata }, focusNode.windowId, focusedPackage,
+            observed.map { it.metadata }, focusNode.windowId, focusedPackage, workArea,
         ) ?: return observed
         return observed.map { read ->
             if (read.metadata === focused) read.copy(metadata = focused.copy(focused = true)) else read
@@ -1589,10 +1614,12 @@ class TouchMirrorService : AccessibilityService() {
                 return false
             }
             info.setMotionEventSources(if (enabled) InputDevice.SOURCE_TOUCHSCREEN else 0)
+            // The framework can begin accepting a new touch before the binder call returns.
+            val startTime = if (enabled) SystemClock.uptimeMillis() else 0L
             serviceInfo = info
             capturing = enabled
             tapStart = null
-            captureStartedAt = if (enabled) SystemClock.uptimeMillis() else 0L
+            captureStartedAt = startTime
             true
         } catch (_: RuntimeException) {
             failCapture()

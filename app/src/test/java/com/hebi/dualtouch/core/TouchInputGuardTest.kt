@@ -1,5 +1,7 @@
 package com.hebi.dualtouch.core
 
+import android.view.accessibility.AccessibilityEvent
+import com.hebi.dualtouch.isPresentationOnlyContentChange
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -95,6 +97,34 @@ class TouchInputGuardTest {
         assertTrue(generation.valid(latest, now = 600L))
         generation.invalidate()
         assertFalse(generation.valid(latest, now = 601L))
+    }
+
+    @Test fun textAndDescriptionUpdatesDoNotExtendTheQuietWait() {
+        val text = AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT
+        val description = AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION
+        val stateDescription = AccessibilityEvent.CONTENT_CHANGE_TYPE_STATE_DESCRIPTION
+
+        assertTrue(isPresentationOnlyContentChange(text))
+        assertTrue(isPresentationOnlyContentChange(description or stateDescription))
+    }
+
+    @Test fun presentationUpdatesStillInvalidateAQueuedTap() {
+        val generation = DispatchGeneration()
+        val checked = generation.snapshot(deadline = 500L)
+        generation.windowsChanged(now = 140L, extendsReplicaQuiet = false)
+        assertFalse(generation.valid(checked, now = 145L))
+        assertEquals(164L, generation.nextWindowCheckAt(100L, 64L, 160L))
+    }
+
+    @Test fun ambiguousAndStructuralUpdatesStillRequireAnInspection() {
+        val text = AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT
+        val subtree = AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE
+        val pane = AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED
+
+        assertFalse(isPresentationOnlyContentChange(AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED))
+        assertFalse(isPresentationOnlyContentChange(text or subtree))
+        assertFalse(isPresentationOnlyContentChange(pane))
+        assertFalse(isPresentationOnlyContentChange(text or (1 shl 30)))
     }
 
     @Test fun aQuietWindowCheckWaitsForNewEventsButKeepsItsOriginalBound() {
