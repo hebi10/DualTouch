@@ -4,7 +4,7 @@ import struct
 import subprocess
 import unittest
 from unittest.mock import Mock
-from capture_evidence import PNG, read_verified_png
+from capture_evidence import PNG, pending_touch_cycle, read_verified_png, verify_reapproval_cycles, verify_touch_cycles
 
 # Only the header matters here; the expected digest binds the full byte sequence.
 DATA = PNG + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 1680, 1440) + bytes(9)
@@ -30,6 +30,77 @@ class CaptureEvidenceTest(unittest.TestCase):
     def test_wrong_size_never_passes_even_with_matching_hash(self):
         with self.assertRaises(AssertionError):
             read_verified_png(lambda _: DATA, "screen.png", DIGEST, 1, 1, lambda _: None)
+
+
+class RepeatedProbeTest(unittest.TestCase):
+    def setUp(self):
+        self.approvals = []
+        self.commands = []
+        self.proofs = []
+        self.timings = []
+        for cycle in (1, 2):
+            self.approvals.extend([
+                dict(cycle=cycle, complex_sensitive_approval_blocked=True, nested_probe_labels=48),
+                dict(cycle=cycle, complex_reapproval_verified=True, nested_probe_labels=48,
+                     same_split_windows=True),
+            ])
+            self.commands.append(dict(cycle=cycle, press_ok=True, release_ok=True))
+            self.proofs.append(dict(
+                cycle=cycle, upper_package="com.hebi.dualtouch.probeleft",
+                lower_package="com.hebi.dualtouch.proberight", upper_center_before=cycle - 1,
+                lower_center_before=cycle - 1, upper_center_after=cycle, lower_center_after=cycle,
+                approved_window_identity_preserved=True, duplicate_observation_ms=1500,
+                session_expired=True,
+            ))
+            self.timings.extend(dict(stage=stage, outcome="complete", total_ms=25)
+                                for stage in ("direct", "replica"))
+
+    def test_two_explicit_reapprovals_and_two_expired_sessions(self):
+        verify_reapproval_cycles(self.approvals)
+        self.timings.insert(2, dict(stage="replica_recheck", outcome="complete", total_ms=74))
+        verify_touch_cycles(self.commands, self.proofs, self.timings)
+
+    def test_stale_or_out_of_order_approval_evidence_fails(self):
+        a, b, c, d = self.approvals
+        for events in ([a, b], [a, b, a, b], [a, b, d, c], [a, b, c, dict(d, same_split_windows=False)]):
+            with self.assertRaises(AssertionError):
+                verify_reapproval_cycles(events)
+
+    def test_one_sided_duplicate_or_early_stop_in_either_session_fails(self):
+        for index in range(2):
+            for change in (dict(lower_center_after=index), dict(upper_center_after=index + 2),
+                           dict(session_expired=False), dict(duplicate_observation_ms=1499)):
+                proofs = self.proofs.copy()
+                proofs[index] = dict(proofs[index], **change)
+                with self.assertRaises(AssertionError):
+                    verify_touch_cycles(self.commands, proofs, self.timings)
+
+    def test_failed_or_repeated_host_touch_cannot_pass(self):
+        one, two = self.commands
+        for commands in ([one], [one, one], [one, dict(two, release_ok=False)]):
+            with self.assertRaises(AssertionError):
+                verify_touch_cycles(commands, self.proofs, self.timings)
+
+    def test_only_one_touch_per_complete_marker_and_no_retry_after_failure(self):
+        marker = b"INSTRUMENTATION_STATUS: dualtouch_touch_ready=source:vertical-touch"
+        first, second = marker + b":1\r\n", marker + b":2\n"
+        self.assertIsNone(pending_touch_cycle(first[:-1], marker, []))
+        self.assertEqual(pending_touch_cycle(first, marker, []), 1)
+        self.assertIsNone(pending_touch_cycle(first, marker, self.commands[:1]))
+        self.assertEqual(pending_touch_cycle(first + second, marker, self.commands[:1]), 2)
+        self.assertIsNone(pending_touch_cycle(first + second, marker, self.commands))
+        for stream in (second, first + first, first + second + second):
+            with self.assertRaises(AssertionError):
+                pending_touch_cycle(stream, marker, self.commands[:1])
+        with self.assertRaises(AssertionError):
+            pending_touch_cycle(first + second, marker, [dict(self.commands[0], release_ok=False)])
+
+    def test_extra_check_missing_replica_or_timeout_fails(self):
+        direct, replica = self.timings[:2]
+        for timings in (self.timings[:-1], self.timings + [replica], [direct, direct, replica, replica],
+                        self.timings[:-1] + [dict(replica, outcome="timeout")]):
+            with self.assertRaises(AssertionError):
+                verify_touch_cycles(self.commands, self.proofs, timings)
 
 
 class CaptureFocusTest(unittest.TestCase):

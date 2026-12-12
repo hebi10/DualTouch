@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from overlay_hardware_stop import press_and_release, observe_guest_volume_events
-from capture_evidence import read_verified_png
+from capture_evidence import pending_touch_cycle, read_verified_png, verify_reapproval_cycles, verify_touch_cycles
 
 ROOT = Path("qa/overlay-apk")
 OUT = Path("qa/overlay-screenshots")
@@ -27,6 +27,7 @@ INSPECTION_TIMING = re.compile(
     r"tree_ms=\d+ work_area_ms=\d+ other_ms=\d+ outcome=(?P<outcome>complete|timeout|exception)"
     r"(?: stage=(?P<stage>direct(?:_recheck)?|replica(?:_recheck)?|event_layout|other|search|refresh|approval|start|idle))?"
 )
+REPLICA_BUDGET = re.compile(r"replica remaining_ms=\d+ recheck=(?:true|false)")
 DISPATCH_BLOCK = re.compile(r"dispatch_block stage=(?:direct|replica|replica_recheck|event) reason=[A-Z_]+")
 assert SCENARIO in set(SCENARIO_CAPTURE) | IDLE_SCENARIOS | {VERTICAL_TOUCH}
 EXPECTED = COMMON | ({SCENARIO_CAPTURE[SCENARIO]} if SCENARIO in SCENARIO_CAPTURE else set())
@@ -116,7 +117,7 @@ def stop_evidence():
 def inspection_timing_lines(include_blocks=False):
     raw = adb("logcat", "-d", "-v", "raw", "-s", "DualTouchInspection:I")
     return [line for line in raw.decode("utf-8", errors="replace").splitlines()
-            if INSPECTION_TIMING.fullmatch(line) or (include_blocks and DISPATCH_BLOCK.fullmatch(line))]
+            if INSPECTION_TIMING.fullmatch(line) or (include_blocks and (DISPATCH_BLOCK.fullmatch(line) or REPLICA_BUDGET.fullmatch(line)))]
 
 
 def send_hardware_volume_down():
@@ -138,8 +139,8 @@ def send_hardware_volume_down():
     return evidence
 
 
-def send_guest_touch():
-    evidence = {"scenario": SCENARIO, "source_commit": SOURCE,
+def send_guest_touch(cycle):
+    evidence = {"scenario": SCENARIO, "source_commit": SOURCE, "cycle": cycle,
                 "method": "emulator_grpc_send_touch", "press_ok": False, "release_ok": False}
     try:
         serial = adb("get-serialno", timeout=3).decode().strip()
@@ -150,6 +151,7 @@ def send_guest_touch():
         assert height > width, "Natural portrait emulator panel required"
         request = json.loads(read_private("touch-request.json").decode("utf-8"))
         assert request["source_commit"] == SOURCE and request["scenario"] == SCENARIO
+        assert request["cycle"] == cycle, "Stale emulator touch request"
         x, y = request["x"], request["y"]
         assert type(x) is int and type(y) is int and 0 < x < width and 0 < y < height
         proto_dir = Path(os.environ["ANDROID_SDK_ROOT"]) / "emulator" / "lib"
@@ -173,7 +175,7 @@ def send_guest_touch():
     except Exception as error:
         evidence["transport_error"] = type(error).__name__
     finally:
-        (OUT / "guest-touch-command.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+        (OUT / f"guest-touch-command-{cycle}.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
     return evidence
 
 
@@ -183,7 +185,7 @@ def execute_scenario():
     marker = f"INSTRUMENTATION_STATUS: {marker_name}={SOURCE}:{SCENARIO}".encode()
     baseline = stop_evidence()
     requested = False
-    command = None
+    command = [] if SCENARIO == VERTICAL_TOUCH else None
     deadline = time.monotonic() + 480
     with stream.open("wb") as stdout:
         process = subprocess.Popen(
@@ -193,14 +195,16 @@ def execute_scenario():
         )
         try:
             while process.poll() is None:
-                if not requested and marker in stream.read_bytes().splitlines():
+                if SCENARIO == VERTICAL_TOUCH:
+                    cycle = pending_touch_cycle(stream.read_bytes(), marker, command)
+                    if cycle is not None:
+                        requested = True
+                        command.append(send_guest_touch(cycle))
+                elif not requested and marker in stream.read_bytes().splitlines():
+                    assert SCENARIO in SCENARIO_CAPTURE, "Unexpected hardware stop in idle home scenario"
                     requested = True
-                    if SCENARIO == VERTICAL_TOUCH:
-                        command = send_guest_touch()
-                    else:
-                        assert SCENARIO in SCENARIO_CAPTURE, "Unexpected hardware stop in idle home scenario"
-                        # Let instrumentation save its evidence after transport failure.
-                        command = send_hardware_volume_down()
+                    # Let instrumentation save its evidence after transport failure.
+                    command = send_hardware_volume_down()
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Instrumentation scenario exceeded host deadline")
                 time.sleep(0.2)
@@ -258,13 +262,7 @@ def collect():
                    for item in observations), "Home reconnection guidance not verified"
         assert not (verified & HOME_EVIDENCE), "Alternate home state must not count as a connected-design match"
     if SCENARIO == "home-return":
-        denied = [i for i, item in enumerate(observations)
-                  if item.get("complex_sensitive_approval_blocked") is True and item.get("nested_probe_labels") == 48]
-        approved = [i for i, item in enumerate(observations)
-                    if item.get("complex_reapproval_verified") is True and item.get("nested_probe_labels") == 48
-                    and item.get("same_split_windows") is True]
-        assert len(denied) == len(approved) == 1 and denied[0] < approved[0], (
-            "Expected a sensitive descendant to block approval before manual reapproval of the same panes")
+        verify_reapproval_cycles(observations)
     if SCENARIO == "vertical-idle":
         assert any(item.get("actual_vertical_bounds_verified") is True and
                    item.get("split_orientation") == "vertical" for item in observations), "No actual upper/lower split evidence"
@@ -289,7 +287,7 @@ def collect():
 
 
 def verify_vertical_touch(report, command, requested, callbacks):
-    assert requested and command and command["press_ok"] and command["release_ok"], "Guest touchscreen tap failed"
+    assert requested, "No guest touchscreen request received"
     assert not callbacks, "Unexpected emergency-stop callback during focused touch trial"
     assert report["android_api"] == 36, "Focused touch trial requires API 36"
     observations = report["observations"]
@@ -298,28 +296,10 @@ def verify_vertical_touch(report, command, requested, callbacks):
     assert any(item.get("approval_outcome") == "ready" for item in observations), "Successful probe pair approval missing"
     assert any(item.get("approved_direction") == "upper_to_lower" for item in observations), "Upper-to-lower approval missing"
     proofs = [item for item in observations if item.get("vertical_touch_verified") is True]
-    assert len(proofs) == 1, "Expected one completed probe counter trial"
-    proof = proofs[0]
-    assert {proof["upper_package"], proof["lower_package"]} == {
-        "com.hebi.dualtouch.probeleft", "com.hebi.dualtouch.proberight"
-    }, "Unexpected probe counter packages"
-    for side in ("upper", "lower"):
-        assert proof[f"{side}_center_before"] == 0 and proof[f"{side}_center_after"] == 1, "Expected exactly one click per probe"
-    assert proof["approved_window_identity_preserved"] is True, "Approved windows changed during the touchscreen trial"
-    assert proof["duplicate_observation_ms"] >= 1500 and proof["session_expired"] is True, "Duplicate observation or expiry missing"
-
     timings = [INSPECTION_TIMING.fullmatch(line).groupdict() for line in inspection_timing_lines()]
     touch_timings = [{"stage": item["stage"], "outcome": item["outcome"], "total_ms": int(item["total_ms"])}
                      for item in timings if item["stage"] in ("direct", "direct_recheck", "replica", "replica_recheck")]
-    stages = tuple(item["stage"] for item in touch_timings)
-    assert stages in {
-        ("direct", "replica"),
-        ("direct", "direct_recheck", "replica"),
-        ("direct", "replica", "replica_recheck"),
-        ("direct", "direct_recheck", "replica", "replica_recheck"),
-    }, "Expected one direct and one replica inspection with at most one recheck each"
-    assert all(item["outcome"] == "complete" and item["total_ms"] <= 500
-               for item in touch_timings), "Touch inspection did not complete within 500ms"
+    verify_touch_cycles(command, proofs, touch_timings)
     report["touch_inspection_timings"] = touch_timings
 
 

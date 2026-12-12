@@ -1,4 +1,4 @@
-"""Verify immutable, already captured emulator PNG bytes; do not take a new screenshot."""
+"""Verify emulator capture bytes and the evidence of completed probe trials."""
 import hashlib
 import re
 import struct
@@ -6,6 +6,60 @@ import subprocess
 import time
 
 PNG = b"\x89PNG\r\n\x1a\n"
+PROBE_CYCLES = (1, 2)
+
+
+def pending_touch_cycle(stream, marker, commands):
+    # Only a complete, fresh line can request a tap. Never retry a lost reply.
+    lines = stream.split(b"\n")[:-1]
+    seen = [line.rstrip(b"\r") for line in lines if line.startswith(marker)]
+    expected = [marker + f":{cycle}".encode() for cycle in PROBE_CYCLES]
+    assert seen == expected[:len(seen)], "Unexpected emulator touch request"
+    if len(seen) == len(commands):
+        return None
+    assert len(seen) == len(commands) + 1, "Skipped or stale emulator touch request"
+    assert all(item["press_ok"] and item["release_ok"] for item in commands), "Previous touch command failed"
+    return PROBE_CYCLES[len(commands)]
+
+
+def verify_reapproval_cycles(observations):
+    denial = "complex_sensitive_approval_blocked"
+    approval = "complex_reapproval_verified"
+    events = [item for item in observations if denial in item or approval in item]
+    assert len(events) == 2 * len(PROBE_CYCLES), "Incomplete or duplicate approval evidence"
+    for cycle in PROBE_CYCLES:
+        blocked, approved = events[2 * (cycle - 1):2 * cycle]
+        assert blocked.get("cycle") == approved.get("cycle") == cycle, "Approval cycle mismatch"
+        assert blocked.get("nested_probe_labels") == approved.get("nested_probe_labels") == 48
+        assert blocked.get(denial) is True and approval not in blocked, "Sensitive field did not block approval"
+        assert approved.get(approval) is True and denial not in approved and approved.get("same_split_windows") is True, (
+            "Manual reapproval of the same panes missing")
+
+
+def verify_touch_cycles(commands, proofs, timings):
+    assert len(commands) == len(proofs) == len(PROBE_CYCLES), "Expected two complete probe sessions"
+    packages = {"com.hebi.dualtouch.probeleft", "com.hebi.dualtouch.proberight"}
+    cursor = 0
+    for cycle, command, proof in zip(PROBE_CYCLES, commands, proofs):
+        assert command.get("cycle") == proof.get("cycle") == cycle, "Touch cycle mismatch"
+        assert command["press_ok"] is True and command["release_ok"] is True, "Guest touchscreen command failed"
+        pair = (proof["upper_package"], proof["lower_package"])
+        assert set(pair) == packages, "Unexpected probe counter packages"
+        assert pair == (proofs[0]["upper_package"], proofs[0]["lower_package"]), "Split order changed"
+        for side in ("upper", "lower"):
+            assert proof[f"{side}_center_before"] == cycle - 1 and proof[f"{side}_center_after"] == cycle, (
+                f"Expected exactly one new {side} center click in session {cycle}")
+        assert proof["approved_window_identity_preserved"] is True, "Approved windows changed"
+        assert proof["duplicate_observation_ms"] >= 1500 and proof["session_expired"] is True, (
+            "Duplicate observation or session expiry missing")
+        for stage in ("direct", "replica"):
+            assert cursor < len(timings) and timings[cursor]["stage"] == stage, f"Missing {stage} in session {cycle}"
+            cursor += 1
+            if cursor < len(timings) and timings[cursor]["stage"] == stage + "_recheck":
+                cursor += 1
+    assert cursor == len(timings), "Unexpected touch inspection"
+    assert all(item["outcome"] == "complete" and 0 <= item["total_ms"] <= 500 for item in timings), (
+        "Touch inspection did not complete within 500ms")
 
 
 def read_verified_png(reader, name, expected_hash, width, height, pause=time.sleep):

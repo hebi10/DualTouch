@@ -312,7 +312,7 @@ internal class ThumbOverlayController(
     private val onRunRequest: (Boolean) -> SafetyIssue,
     private val candidateProvider: (refreshWindows: Boolean, active: () -> Boolean, done: (SafetyAssessment) -> Unit) -> Unit,
     private val failureAssessmentProvider: (SafetyIssue) -> SafetyAssessment,
-    private val onConnectApps: (TouchSide, AppPairApproval) -> SafetyIssue,
+    private val onConnectApps: (TouchSide, AppPairApproval, () -> Boolean, (SafetyIssue) -> Unit) -> Unit,
     private val onCalibrationStart: () -> SafetyIssue,
     private val onCalibrationSaved: (WindowPair, TouchSide, CalibrationOffset) -> Boolean,
     private val onCalibrationReset: (WindowPair, TouchSide) -> Boolean,
@@ -340,6 +340,7 @@ internal class ThumbOverlayController(
     private val palette: UiPalette get() = UiPalette(context)
     private val displayHandler = Handler(Looper.getMainLooper())
     private val pairSearch = PairSearch()
+    val isReadingPair: Boolean get() = pairSearch.pending
     private var delayedSearch: Runnable? = null
     private var pendingPairConfirmation: Runnable? = null
     private var pendingRunRequest: Runnable? = null
@@ -982,13 +983,17 @@ internal class ThumbOverlayController(
                 if (pendingPairConfirmation !== this) return
                 pendingPairConfirmation = null
                 if (thumb !== selectedThumb || menu != null || calibrating) return
-                val issue = onConnectApps(side, approval)
-                if (thumb !== selectedThumb) return
-                if (issue == SafetyIssue.NONE) {
-                    positionThumb(approval.leftBounds, approval.rightBounds, side)
-                    onMenuVisibilityChanged(false)
-                } else {
-                    showRequestFailure(PairFailureNotice("직전 연결 승인 실패", failureAssessmentProvider(issue)))
+                val ticket = pairSearch.begin()
+                updateThumbState()
+                onConnectApps(side, approval, { pairSearch.isCurrent(ticket) }) { issue ->
+                    if (pairSearch.accept(ticket) && thumb === selectedThumb && menu == null && !calibrating) {
+                        if (issue == SafetyIssue.NONE) {
+                            positionThumb(approval.leftBounds, approval.rightBounds, side)
+                            onMenuVisibilityChanged(false)
+                        } else {
+                            showRequestFailure(PairFailureNotice("직전 연결 승인 실패", failureAssessmentProvider(issue)))
+                        }
+                    }
                 }
             }
         }

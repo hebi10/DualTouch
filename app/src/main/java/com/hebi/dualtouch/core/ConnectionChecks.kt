@@ -131,3 +131,25 @@ internal fun mayAwaitMenuRemoval(
     }
     return unknownOverlay || apps.none { it.focused }
 }
+
+/** A successful worker read is usable only by this selection, in the original session. */
+internal fun SafetyAssessment.forApproval(
+    selected: AppPairApproval,
+    generation: DispatchGeneration,
+    snapshot: DispatchSnapshot,
+    startedAt: Long,
+    now: Long,
+): SafetyAssessment {
+    val elapsed = now - startedAt
+    val expired = now >= snapshot.deadline
+    val timing = diagnostics?.copy(elapsedMs = elapsed, timedOut = expired || diagnostics.timedOut)
+    if (!allowed) return copy(diagnostics = timing)
+    val failure = when {
+        diagnostics?.stage != ConnectionStage.APPROVAL -> SafetyIssue.INPUT_INSPECTION_INCOMPLETE
+        !selected.matches(requireNotNull(pair)) -> SafetyIssue.PAIR_CHANGED
+        expired -> SafetyIssue.INPUT_INSPECTION_TIMEOUT
+        !generation.valid(snapshot, now) -> SafetyIssue.INPUT_INSPECTION_INCOMPLETE
+        else -> return copy(diagnostics = timing)
+    }
+    return copy(pair = null, issue = failure, diagnostics = timing)
+}
