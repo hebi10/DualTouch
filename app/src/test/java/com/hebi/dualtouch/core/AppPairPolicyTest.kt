@@ -142,7 +142,7 @@ class AppPairPolicyTest {
         val split = requireNotNull(AppPairPolicy.discover(windows, owner, workArea).pair)
         val approval = AppPairApproval.fromPair(split)
         assertTrue(verify(windows, approval).allowed)
-        assertTrue(AppPairPolicy.verifyLayoutForCalibration(windows, owner, workArea, approval).allowed)
+        assertTrue(AppPairPolicy.verifyLayout(windows, owner, workArea, approval).allowed)
         assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(60f, 300f)), windows))
         assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(60f, 76f)), windows))
         assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.right, TapPoint(600f, 1068f)), windows))
@@ -192,7 +192,7 @@ class AppPairPolicyTest {
         val split = requireNotNull(result.pair)
         val approval = AppPairApproval.fromPair(split)
         assertTrue(verify(windows, approval).allowed)
-        assertTrue(AppPairPolicy.verifyLayoutForCalibration(windows, owner, workArea, approval).allowed)
+        assertTrue(AppPairPolicy.verifyLayout(windows, owner, workArea, approval).allowed)
         assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(100f, 300f)), windows))
         assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.right, TapPoint(700f, 300f)), windows))
         assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(15f, 300f)), windows))
@@ -406,7 +406,7 @@ class AppPairPolicyTest {
         val windows = listOf(extra, second, first)
         assertEquals(SafetyIssue.NONE, select(windows).issue)
         assertEquals(approval, AppPairApproval.fromPair(requireNotNull(verify(windows, approval).pair)))
-        assertTrue(AppPairPolicy.verifyLayoutForCalibration(windows, owner, workArea, approval).allowed)
+        assertTrue(AppPairPolicy.verifyLayout(windows, owner, workArea, approval).allowed)
         val keyboard = ObservedWindow(WindowLayer.INPUT_METHOD, null, left)
         assertEquals(SafetyIssue.KEYBOARD, verify(windows + keyboard, approval).issue)
         for (unsafe in listOf(extra.copy(packageName = null), extra.copy(packageName = "com.example.third"),
@@ -727,17 +727,17 @@ class AppPairPolicyTest {
         val windows = listOf(first, unreadableTree)
         val keyboard = ObservedWindow(WindowLayer.INPUT_METHOD, null, ScreenRect(0, 700, 1020, 1100))
 
-        assertTrue(AppPairPolicy.verifyLayoutForCalibration(windows, owner, workArea, approval).allowed)
+        assertTrue(AppPairPolicy.verifyLayout(windows, owner, workArea, approval).allowed)
         assertFalse(verify(windows, approval).allowed)
         val limit = verify(listOf(first, second.copy(inputInspection = InputInspection.LIMIT_REACHED)), approval)
         assertEquals(SafetyIssue.INPUT_INSPECTION_LIMIT, limit.issue)
         assertTrue(limit.issue.canRetrySamePair())
         assertFalse(limit.allowed)
         assertEquals(SafetyIssue.KEYBOARD,
-            AppPairPolicy.verifyLayoutForCalibration(windows + keyboard, owner, workArea, approval).issue)
-        assertFalse(AppPairPolicy.verifyLayoutForCalibration(
+            AppPairPolicy.verifyLayout(windows + keyboard, owner, workArea, approval).issue)
+        assertFalse(AppPairPolicy.verifyLayout(
             listOf(first, unreadableTree.copy(packageName = null)), owner, workArea, approval).allowed)
-        assertEquals(SafetyIssue.PAIR_CHANGED, AppPairPolicy.verifyLayoutForCalibration(
+        assertEquals(SafetyIssue.PAIR_CHANGED, AppPairPolicy.verifyLayout(
             listOf(first, unreadableTree.copy(windowId = 42)), owner, workArea, approval).issue)
     }
 

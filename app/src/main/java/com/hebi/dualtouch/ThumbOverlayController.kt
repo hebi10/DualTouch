@@ -33,7 +33,9 @@ import com.hebi.dualtouch.core.AppPairApproval
 import com.hebi.dualtouch.core.BlockedWindowArea
 import com.hebi.dualtouch.core.BlockedWindowDetail
 import com.hebi.dualtouch.core.BlockedWindowLayerRelation
+import com.hebi.dualtouch.core.AttachedOverlay
 import com.hebi.dualtouch.core.ConnectionStage
+import com.hebi.dualtouch.core.PairSearch
 import com.hebi.dualtouch.core.MENU_SETTLE_MS
 import com.hebi.dualtouch.core.mayRefreshUnresolvedSearch
 import com.hebi.dualtouch.core.ExtraAppWindowBlockReason
@@ -55,10 +57,19 @@ import com.hebi.dualtouch.core.target
 import kotlin.math.abs
 import kotlin.math.max
 
+// Read only live, locally attached top-level controls. Never infer ownership from position.
+internal fun View.attachedOverlay(controllerPackage: String): AttachedOverlay? {
+    if (!isAttachedToWindow || !isShown) return null
+    val displayId = display?.displayId ?: return null
+    val node = runCatching { createAccessibilityNodeInfo() }.getOrNull() ?: return null
+    if (node.windowId < 0 || node.packageName?.toString() != controllerPackage) return null
+    return AttachedOverlay(node.windowId, displayId)
+}
+
 internal data class PairFailureNotice(val label: String, val assessment: SafetyAssessment)
 
 private fun SafetyAssessment.withoutInspectionTime() =
-    if (diagnostics == null) this else copy(diagnostics = diagnostics.copy(elapsedMs = 0))
+    if (diagnostics == null) this else copy(diagnostics = diagnostics.copy(elapsedMs = 0, breakdown = null))
 
 internal fun pairFailureNotices(current: SafetyAssessment, previous: PairFailureNotice?): List<PairFailureNotice> =
     buildList {
@@ -81,7 +92,16 @@ internal fun connectionInspectionSummary(assessment: SafetyAssessment): String? 
     val timing = if (info.timedOut) "${info.elapsedMs}ms · 시간 초과" else "${info.elapsedMs}ms"
     val counts = if (info.appWindows < 0 || info.focusedApps < 0) "창 목록 확인 불가"
         else "앱 창 ${info.appWindows}개 · 포커스 ${info.focusedApps}개"
-    return "$stage $timing · $counts"
+    val summary = "$stage $timing · $counts"
+    val work = info.breakdown ?: return summary
+    return buildString {
+        append(summary)
+        append("\n창 목록 ${work.windowsMs}ms · 앱 확인 ${work.appRootMs}ms · 오버레이 ${work.overlayRootMs}ms")
+        if (info.stage.requiresInputTrees) {
+            append("\n화면 검사 ${work.treeMs}ms · ${work.visitedNodes}개 확인")
+            if (work.missingChildren > 0) append(" · ${work.missingChildren}개 읽기 실패")
+        }
+    }
 }
 
 internal fun overlayGuidance(assessment: SafetyAssessment): String =
@@ -290,7 +310,7 @@ internal class ThumbOverlayController(
     private val calibrationProvider: (WindowPair, TouchSide) -> CalibrationOffset,
     private val calibrationSavedProvider: (WindowPair, TouchSide) -> Boolean,
     private val onRunRequest: (Boolean) -> SafetyIssue,
-    private val candidateProvider: (refreshWindows: Boolean) -> SafetyAssessment,
+    private val candidateProvider: (refreshWindows: Boolean, active: () -> Boolean, done: (SafetyAssessment) -> Unit) -> Unit,
     private val failureAssessmentProvider: (SafetyIssue) -> SafetyAssessment,
     private val onConnectApps: (TouchSide, AppPairApproval) -> SafetyIssue,
     private val onCalibrationStart: () -> SafetyIssue,
@@ -319,7 +339,8 @@ internal class ThumbOverlayController(
     private val appearanceSettings = AppearanceSettings(context)
     private val palette: UiPalette get() = UiPalette(context)
     private val displayHandler = Handler(Looper.getMainLooper())
-    private var pendingPairSearch: Runnable? = null
+    private val pairSearch = PairSearch()
+    private var delayedSearch: Runnable? = null
     private var pendingPairConfirmation: Runnable? = null
     private var pendingRunRequest: Runnable? = null
     private var pendingCalibrationExit: Runnable? = null
@@ -354,6 +375,10 @@ internal class ThumbOverlayController(
     val isMenuOpen: Boolean get() = menu != null
     val isStartPending: Boolean get() = pendingRunRequest != null
 
+    fun attachedWindows(): List<AttachedOverlay> =
+        (listOfNotNull(thumb?.view, menu, red?.view, white?.view) + guideSegments.map { it.view })
+            .mapNotNull { it.attachedOverlay(context.packageName) }
+
     fun show(pair: WindowPair?): Boolean {
         if (thumb != null) return true
         displayedOrientation = pair?.orientation
@@ -369,10 +394,11 @@ internal class ThumbOverlayController(
         val layout = params(size, size, x, y)
         configureDrag(view, layout, onMove = { nextX, nextY ->
             if (calibrating) return@configureDrag
-            if (pendingPairSearch != null || pendingPairConfirmation != null || pendingRunRequest != null) {
+            if (pairSearch.pending || pendingPairConfirmation != null || pendingRunRequest != null) {
                 cancelPairSearch()
                 cancelPairConfirmation()
                 cancelRunRequest()
+                closeMenu(notifyVisibility = false)
                 onMenuVisibilityChanged(false)
             }
             val screen = safeWindowBounds()
@@ -395,7 +421,7 @@ internal class ThumbOverlayController(
     }
 
     private fun updateThumbState() {
-        val state = stateProvider()
+        val state = if (pairSearch.pending) ThumbUiState("검색", "두 앱 확인 중") else stateProvider()
         thumb?.view?.let { view ->
             if (view.text.toString() != state.label) view.text = state.label
             val action = when {
@@ -424,7 +450,7 @@ internal class ThumbOverlayController(
             val waiting = state.recovery == InputRecovery.WAIT_FOR_ANDROID
             val unchanged = menuRunStarts == !runningProvider()
             val requiresPair = menuRunStarts && !connectedProvider()
-            val enabled = needsSettings || (!waiting && unchanged && !requiresPair)
+            val enabled = !pairSearch.pending && (needsSettings || (!waiting && unchanged && !requiresPair))
             val label = when {
                 needsSettings -> "시스템 접근성 설정"
                 waiting -> "이전 터치 종료 대기"
@@ -438,7 +464,7 @@ internal class ThumbOverlayController(
                 button.isEnabled = enabled
                 UiKit.styleAction(button, palette, primary = enabled, danger = enabled && !menuRunStarts)
             }
-            val canSelectPair = !needsSettings && !waiting
+            val canSelectPair = !pairSearch.pending && !needsSettings && !waiting
             menuPairActions.forEach { it.isEnabled = canSelectPair }
             val highlightConnect = canSelectPair && requiresPair
             if (menuConnectHighlighted != highlightConnect) {
@@ -662,35 +688,47 @@ internal class ThumbOverlayController(
         cancelPairSearch()
         cancelPairConfirmation()
         cancelRunRequest()
-        // Inspect while the current overlay is still attached. Removing it first
-        // can leave a window with no readable root in the framework snapshot.
-        // Keep capture paused across the replacement; approval revalidates the pair.
+        // Keep the existing window attached while reading. Dismissing it can briefly
+        // leave an ownerless window in the framework snapshot. Input stays paused.
         onMenuVisibilityChanged(true)
         val selectedThumb = thumb ?: return
-        val snapshot = candidateProvider(refreshWindows)
-        closeMenu(notifyVisibility = false)
-        if (thumb !== selectedThumb) return
-        if (shouldRefreshPairSearch(snapshot)) {
-            val search = object : Runnable {
-                override fun run() {
-                    if (pendingPairSearch !== this) return
-                    pendingPairSearch = null
-                    if (thumb !== selectedThumb || menu != null || calibrating) return
-                    // One read-only refresh. No approval or start is retried.
-                    val latest = candidateProvider(true)
-                    if (thumb === selectedThumb) showPairSelection(latest, previous)
+        // Remove stale approval actions and failure text without detaching the window.
+        if (refreshWindows) (menu as? ScrollView)?.let { host ->
+            val loading = panel()
+            UiKit.add(loading, UiKit.text(context, palette, "두 앱 확인 중", 15f, bold = true))
+            addButton(loading, "닫기") { closeMenu() }
+            host.removeAllViews()
+            host.addView(loading)
+            host.scrollTo(0, 0)
+        }
+        fun search(refresh: Boolean, allowOneRefresh: Boolean) {
+            val ticket = pairSearch.begin()
+            updateThumbState()
+            candidateProvider(refresh, { pairSearch.isCurrent(ticket) }) { result ->
+                if (pairSearch.accept(ticket) && thumb === selectedThumb && !calibrating) {
+                    closeMenu(notifyVisibility = false)
+                    if (allowOneRefresh && shouldRefreshPairSearch(result)) {
+                        val delay = pairSearch.begin()
+                        delayedSearch = Runnable {
+                            delayedSearch = null
+                            if (pairSearch.accept(delay) && thumb === selectedThumb && menu == null && !calibrating) {
+                                search(refresh = true, allowOneRefresh = false)
+                            }
+                        }.also { displayHandler.postDelayed(it, MENU_SETTLE_MS) }
+                    } else {
+                        updateThumbState()
+                        showPairSelection(result, previous)
+                    }
                 }
             }
-            pendingPairSearch = search
-            displayHandler.postDelayed(search, MENU_SETTLE_MS)
-        } else {
-            showPairSelection(snapshot, previous)
         }
+        search(refreshWindows, allowOneRefresh = true)
     }
 
     private fun cancelPairSearch() {
-        pendingPairSearch?.let { displayHandler.removeCallbacks(it) }
-        pendingPairSearch = null
+        pairSearch.cancel()
+        delayedSearch?.let { displayHandler.removeCallbacks(it) }
+        delayedSearch = null
     }
 
     private fun showRequestFailure(failure: PairFailureNotice) {
@@ -925,6 +963,7 @@ internal class ThumbOverlayController(
     }
 
     private fun confirmPair(side: TouchSide, approval: AppPairApproval) {
+        if (pairSearch.pending) return
         cancelPairConfirmation()
         val selectedThumb = thumb ?: return
         if (menu == null || calibrating) return
@@ -1527,6 +1566,7 @@ internal class ThumbOverlayController(
     }
 
     private fun closeMenu(notifyVisibility: Boolean = true) {
+        cancelPairSearch()
         val target = menu ?: return
         menuStateLabel = null
         menuRunButton = null

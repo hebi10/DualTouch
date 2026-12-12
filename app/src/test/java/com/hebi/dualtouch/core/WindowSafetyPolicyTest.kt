@@ -216,6 +216,12 @@ class WindowSafetyPolicyTest {
         }
 
         assertEquals(InputInspection.CLEAR, inspect(lastChild = 300))
+        // 513 nodes fit the time budget but the old per-window limit rejected them.
+        assertEquals(InputInspection.CLEAR, inspect(lastChild = 512))
+        assertEquals(InputInspection.SENSITIVE, inspect(lastChild = 512, sensitive = 512))
+        assertEquals(InputInspection.SENSITIVE, inspect(lastChild = MAX_INPUT_NODES_PER_WINDOW - 1,
+            sensitive = MAX_INPUT_NODES_PER_WINDOW - 1))
+        assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, inspect(lastChild = 640, deadlineAt = 512))
         assertEquals(InputInspection.SENSITIVE, inspect(lastChild = 300, sensitive = 299))
         assertEquals(InputInspection.LIMIT_REACHED, inspect(lastChild = MAX_INPUT_NODES_PER_WINDOW))
         assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, inspect(lastChild = 300, deadlineAt = 275))

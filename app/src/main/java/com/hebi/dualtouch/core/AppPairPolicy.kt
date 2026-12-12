@@ -8,6 +8,7 @@ internal fun SafetyIssue.canRetrySamePair(): Boolean = when (this) {
     SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE,
     SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
     SafetyIssue.INPUT_INSPECTION_LIMIT,
+    SafetyIssue.TAP_DELIVERY_TIMEOUT,
     SafetyIssue.INPUT_INSPECTION_TIMEOUT -> true
     else -> false
 }
@@ -474,7 +475,7 @@ object AppPairPolicy {
         describeBlockers = describeBlockers)
 
     // Read-only layout checks cannot authorize a tap or restore input capture.
-    internal fun verifyLayoutForCalibration(
+    internal fun verifyLayout(
         windows: List<ObservedWindow>,
         controllerPackage: String,
         workArea: SplitWorkArea,

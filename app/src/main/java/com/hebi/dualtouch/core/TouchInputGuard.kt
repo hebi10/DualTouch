@@ -2,6 +2,17 @@ package com.hebi.dualtouch.core
 
 import kotlin.math.abs
 
+/** One clock for an unsent gesture, including callbacks, quiet time and the single recheck. */
+internal class DispatchBudget(private val startedAt: Long, durationMs: Long) {
+    val deadline = startedAt + durationMs
+
+    fun snapshot(generation: DispatchGeneration, now: Long): DispatchSnapshot? =
+        if (startedAt >= 0L && now >= startedAt && now < deadline) generation.snapshot(deadline) else null
+
+    fun nextWindowCheckAt(generation: DispatchGeneration, quietMs: Long, maxWaitMs: Long): Long =
+        minOf(deadline, generation.nextWindowCheckAt(startedAt, quietMs, maxWaitMs))
+}
+
 internal enum class DispatchPermission {
     ALLOWED,
     BLOCKED,

@@ -6,6 +6,15 @@ enum class ConnectionStage(val requiresInputTrees: Boolean) {
     SEARCH(false), REFRESH(false), APPROVAL(true), START(true),
 }
 
+data class InspectionBreakdown(
+    val windowsMs: Long,
+    val appRootMs: Long,
+    val overlayRootMs: Long,
+    val treeMs: Long,
+    val visitedNodes: Int,
+    val missingChildren: Int,
+)
+
 /** On-device feedback only. No identifiers, window text or coordinates. */
 data class ConnectionDiagnostics(
     val stage: ConnectionStage,
@@ -15,13 +24,16 @@ data class ConnectionDiagnostics(
     val timedOut: Boolean,
     val unknownOverlayOwner: Boolean,
     val confirmedForeignOverlay: Boolean,
+    val breakdown: InspectionBreakdown? = null,
 )
 
-internal fun failedConnectionRead(stage: ConnectionStage, elapsedMs: Long, expired: Boolean) =
+internal fun failedConnectionRead(
+    stage: ConnectionStage, elapsedMs: Long, expired: Boolean, breakdown: InspectionBreakdown? = null,
+) =
     SafetyAssessment(
         null,
         if (expired) SafetyIssue.INPUT_INSPECTION_TIMEOUT else SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
-        diagnostics = ConnectionDiagnostics(stage, elapsedMs, -1, -1, expired, false, false),
+        diagnostics = ConnectionDiagnostics(stage, elapsedMs, -1, -1, expired, false, false, breakdown),
     )
 
 internal fun assessConnection(
@@ -32,6 +44,7 @@ internal fun assessConnection(
     approval: AppPairApproval?,
     elapsedMs: Long,
     expired: Boolean,
+    breakdown: InspectionBreakdown? = null,
 ): SafetyAssessment {
     // Discovery is for the direction picker only. Both transitions require a new,
     // complete inspection against the exact pair the user actually saw.
@@ -42,7 +55,7 @@ internal fun assessConnection(
             AppPairPolicy.verify(windows, controllerPackage, workArea, approval, describeBlockers = true)
     }
     return WindowSafetyPolicy.enforceReadDeadline(assessment, expired)
-        .withDiagnostics(stage, windows, controllerPackage, elapsedMs, expired)
+        .withDiagnostics(stage, windows, controllerPackage, elapsedMs, expired, breakdown)
 }
 
 internal fun SafetyAssessment.withDiagnostics(
@@ -51,6 +64,7 @@ internal fun SafetyAssessment.withDiagnostics(
     controllerPackage: String,
     elapsedMs: Long,
     expired: Boolean,
+    breakdown: InspectionBreakdown? = null,
 ): SafetyAssessment {
     val apps = windows.filter { it.layer == WindowLayer.APPLICATION }
     val overlays = windows.filter { it.layer == WindowLayer.ACCESSIBILITY }
@@ -61,6 +75,7 @@ internal fun SafetyAssessment.withDiagnostics(
             confirmedForeignOverlay = overlays.any {
                 !it.packageName.isNullOrBlank() && it.packageName != controllerPackage
             },
+            breakdown = breakdown,
         ),
     )
 }

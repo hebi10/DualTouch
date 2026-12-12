@@ -12,13 +12,19 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.text.InputType
 import android.view.Display
 import android.view.Gravity
 import android.view.Surface
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -910,6 +916,100 @@ class OverlayCaptureRunner : Instrumentation() {
         awaitNode("pair selection title after removing blocker") { it.pkg == APP && it.text == "현재 분할 앱 연결" }
     }
 
+    // Change the pane's children after discovery, leaving both Android window identities intact.
+    // Only this idle fixture uses the extra views. Never enter text or request execution.
+    private fun verifyComplexReapproval(probe: Activity, direction: String) {
+        stage = "home-return / nested content after discovery"
+        val original = exactProbeWindows()
+        val leftId = original.single { it.pkg == LEFT }.id
+        val labels = (1..48).map { "QA-$it" }.toSet()
+        var installed: Result<Pair<LinearLayout, EditText>>? = null
+        runOnMainSync {
+            installed = runCatching {
+                check(probe.isInMultiWindowMode && !probe.isFinishing && !probe.isDestroyed)
+                val panel = LinearLayout(probe).apply {
+                    orientation = LinearLayout.VERTICAL
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                }
+                for (cells in labels.chunked(6)) {
+                    val row = LinearLayout(probe).apply {
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    }
+                    for (label in cells) {
+                        row.addView(TextView(probe).apply { text = label },
+                            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    }
+                    panel.addView(row)
+                }
+                val field = EditText(probe).apply {
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    isFocusable = false
+                    showSoftInputOnFocus = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                }
+                panel.addView(field)
+                probe.addContentView(panel, ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                panel to field
+            }
+        }
+        val (panel, field) = checkNotNull(installed).getOrThrow()
+        fun awaitFixture(passwordExpected: Boolean) {
+            waitFor("observed nested probe content, password expected=$passwordExpected") {
+                automation.clearCache()
+                val root = automation.windows.singleOrNull { it.id == leftId }?.root ?: return@waitFor false
+                if (root.packageName?.toString() != LEFT) return@waitFor false
+                val seen = mutableSetOf<String>()
+                var passwords = 0
+                fun inspect(node: AccessibilityNodeInfo, depth: Int) {
+                    check(depth <= 40 && node.windowId == leftId)
+                    if (node.isPassword) passwords++ else {
+                        node.text?.toString()?.takeIf { it in labels }?.let { seen.add(it) }
+                    }
+                    for (index in 0 until node.childCount) {
+                        val child = node.getChild(index) ?: continue
+                        inspect(child, depth + 1)
+                    }
+                }
+                inspect(root, 0)
+                seen == labels && passwords == (if (passwordExpected) 1 else 0)
+            }
+            check(exactProbeWindows() == original) { "Nested probe changed the approved window candidates" }
+            check(automation.windows.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD })
+        }
+        try {
+            awaitFixture(passwordExpected = true)
+            stage = "home-return / refuse approval after sensitive content change"
+            tap(awaitNode("original approval direction") { it.isNativeAction(direction) })
+            awaitNode("actual sensitive input denial") {
+                it.pkg == APP && it.text.contains("비밀번호나 활성 입력 칸이 있습니다.")
+            }
+            val denied = visibleNodes().filter { it.pkg == APP }
+            check(denied.any { it.text == "직전 연결 승인 실패" } &&
+                denied.none { it.isReadyThumb() || it.text.endsWith("자동 연결") || it.text == "실행" })
+            check(exactProbeWindows() == original)
+            observations.put(JSONObject().put("complex_sensitive_approval_blocked", true)
+                .put("nested_probe_labels", labels.size))
+
+            stage = "home-return / manual reapproval of unchanged nested probe"
+            runOnMainSync { panel.removeView(field) }
+            awaitFixture(passwordExpected = false)
+            tapWithScroll(APP, "다시 검색", allowOverlay = true)
+            val retry = awaitWithScroll(APP, "manual direction approval after removal", allowOverlay = true) {
+                it.isNativeAction(direction)
+            }
+            check(visibleNodes().none { it.isReadyThumb() }) { "Unexpected automatic approval" }
+            tap(retry)
+            awaitNode("approved nested probe without sensitive fields") { it.isReadyThumb() }
+            check(exactProbeWindows() == original)
+            observations.put(JSONObject().put("complex_reapproval_verified", true)
+                .put("nested_probe_labels", labels.size).put("same_split_windows", true))
+        } finally {
+            runOnMainSync { (panel.parent as? ViewGroup)?.removeView(panel) }
+        }
+    }
+
     private fun connectAndOpenReadyMenu(captureDesigns: Boolean, probeForBlockerCheck: Activity? = null) {
         stage = "app connection"
         SystemClock.sleep(1500)
@@ -946,7 +1046,9 @@ class OverlayCaptureRunner : Instrumentation() {
             observations.put(JSONObject().put("vertical_directions_verified", true))
         }
         if (captureDesigns) screenshot("DES-08-pair-selection", "two actual probe windows and explicit approval")
-        tap(approval)
+        if (scenario == "home-return") {
+            verifyComplexReapproval(checkNotNull(probeForBlockerCheck), approval.text)
+        } else tap(approval)
 
         stage = "ready thumb and menu"
         val result = awaitNode("actual approval result", 15000) {

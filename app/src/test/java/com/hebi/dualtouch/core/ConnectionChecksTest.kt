@@ -75,7 +75,7 @@ class ConnectionChecksTest {
 
     @Test fun rejectionDuringPausedStartRetainsTheOverlayAndTheReadTime() {
         val blocked = panes + overlay.copy(packageName = "other")
-        val rejection = AppPairPolicy.verifyLayoutForCalibration(blocked, owner, area, approval, describeBlockers = true)
+        val rejection = AppPairPolicy.verifyLayout(blocked, owner, area, approval, describeBlockers = true)
             .withDiagnostics(ConnectionStage.START, blocked, owner, 37, false)
         assertEquals(SafetyIssue.ACCESSIBILITY_OVERLAY, rejection.issue)
         assertEquals("other", requireNotNull(rejection.blockedWindows).windows.single().packageName)
@@ -113,5 +113,65 @@ class ConnectionChecksTest {
         assertFalse(canWait(listOf(first, overlay)))
         assertFalse(canWait(panes + overlay.copy(focused = true)))
         assertFalse(canWait(panes + overlay.copy(layer = WindowLayer.APPLICATION)))
+    }
+
+    private fun plan(windows: List<ObservedWindow>, expired: Boolean = false) =
+        planWindowInspection(windows, owner, area, approval, describeBlockers = true, expired = expired)
+
+    @Test fun onlyKnownUnobstructedPanesCanReachTheTreeReader() {
+        val unread = panes.map { it.copy(inputInspection = InputInspection.UNAVAILABLE) }
+        val ok = plan(unread)
+        assertEquals(null, ok.denied)
+        assertEquals(listOf(0, 1), ok.applicationIndices)
+        assertFalse(check(ConnectionStage.START, unread).allowed)
+        val blocked = listOf(
+            plan(unread + overlay) to SafetyIssue.ACCESSIBILITY_OVERLAY,
+            plan(unread + overlay.copy(layer = WindowLayer.INPUT_METHOD)) to SafetyIssue.KEYBOARD,
+            plan(unread + overlay.copy(layer = WindowLayer.SYSTEM, bounds = area.display)) to SafetyIssue.COVERED_BY_SYSTEM,
+            plan(unread, expired = true) to SafetyIssue.INPUT_INSPECTION_TIMEOUT,
+            plan(listOf(first.copy(windowId = 28), second)) to SafetyIssue.PAIR_CHANGED,
+            plan(listOf(first.copy(packageName = "com.android.vending"), second)) to SafetyIssue.PROTECTED_APP,
+            plan(listOf(first.copy(inputInspection = InputInspection.SENSITIVE), second)) to SafetyIssue.SENSITIVE_INPUT,
+        )
+        for ((inspection, reason) in blocked) {
+            assertEquals(reason, inspection.denied?.issue)
+            assertTrue(inspection.applicationIndices.isEmpty())
+        }
+    }
+
+    @Test fun approvedPanesAreScannedBeforeCoveredAuxiliariesWithoutDroppingTheLatter() {
+        val apps = panes.map { it.copy(zOrder = 4, touchableRegion = listOf(it.bounds)) }
+        val small = ScreenRect(550, 100, 590, 120)
+        val extra = second.copy(windowId = 39, bounds = small, zOrder = 1, touchableRegion = listOf(small))
+        val inspection = plan(listOf(extra, overlay.copy(packageName = owner)) + apps)
+        assertEquals(listOf(2, 3, 0), inspection.applicationIndices)
+        val sensitive = listOf(extra.copy(inputInspection = InputInspection.SENSITIVE)) + apps
+        assertEquals(SafetyIssue.SENSITIVE_INPUT, check(ConnectionStage.APPROVAL, sensitive).issue)
+    }
+
+    @Test fun localOverlayRequiresAUniqueLiveIdAndStandardTypeOnTheDefaultDisplay() {
+        val live = listOf(AttachedOverlay(33, 0), AttachedOverlay(47, 0))
+        assertTrue(isOwnOverlay(true, 33, 0, true, live))
+        assertFalse(isOwnOverlay(false, 33, 0, true, live))
+        assertFalse(isOwnOverlay(true, 34, 0, true, live))
+        assertFalse(isOwnOverlay(true, 33, 1, true, live))
+        assertFalse(isOwnOverlay(true, 33, 0, false, live))
+        assertFalse(isOwnOverlay(true, 33, 0, true, live + live))
+        assertFalse(isOwnOverlay(true, 33, 0, true, emptyList()))
+        assertFalse(isOwnOverlay(true, -1, 0, true, listOf(AttachedOverlay(-1, 0))))
+    }
+
+    @Test fun latePickerResultsCannotReopenMenusOrReplaceANewerSearch() {
+        val search = PairSearch()
+        val dismissed = search.begin()
+        search.cancel()
+        assertFalse(search.accept(dismissed))
+        val old = search.begin()
+        val newest = search.begin()
+        assertFalse(search.accept(old))
+        assertTrue(search.pending)
+        assertTrue(search.accept(newest))
+        assertFalse(search.pending)
+        assertFalse(search.accept(newest))
     }
 }

@@ -25,7 +25,7 @@ VERTICAL_TOUCH = "vertical-touch"
 INSPECTION_TIMING = re.compile(
     r"inspection total_ms=(?P<total_ms>\d+) windows_ms=\d+ app_root_ms=\d+ overlay_root_ms=\d+ "
     r"tree_ms=\d+ work_area_ms=\d+ other_ms=\d+ outcome=(?P<outcome>complete|timeout|exception)"
-    r"(?: stage=(?P<stage>direct(?:_recheck)?|replica(?:_recheck)?|event_layout|other))?"
+    r"(?: stage=(?P<stage>direct(?:_recheck)?|replica(?:_recheck)?|event_layout|other|search|refresh|approval|start|idle))?"
 )
 DISPATCH_BLOCK = re.compile(r"dispatch_block stage=(?:direct|replica|replica_recheck|event) reason=[A-Z_]+")
 assert SCENARIO in set(SCENARIO_CAPTURE) | IDLE_SCENARIOS | {VERTICAL_TOUCH}
@@ -257,6 +257,14 @@ def collect():
         assert any(item.get("home_reconnection_guide_verified") is True
                    for item in observations), "Home reconnection guidance not verified"
         assert not (verified & HOME_EVIDENCE), "Alternate home state must not count as a connected-design match"
+    if SCENARIO == "home-return":
+        denied = [i for i, item in enumerate(observations)
+                  if item.get("complex_sensitive_approval_blocked") is True and item.get("nested_probe_labels") == 48]
+        approved = [i for i, item in enumerate(observations)
+                    if item.get("complex_reapproval_verified") is True and item.get("nested_probe_labels") == 48
+                    and item.get("same_split_windows") is True]
+        assert len(denied) == len(approved) == 1 and denied[0] < approved[0], (
+            "Expected a sensitive descendant to block approval before manual reapproval of the same panes")
     if SCENARIO == "vertical-idle":
         assert any(item.get("actual_vertical_bounds_verified") is True and
                    item.get("split_orientation") == "vertical" for item in observations), "No actual upper/lower split evidence"
@@ -302,7 +310,7 @@ def verify_vertical_touch(report, command, requested, callbacks):
 
     timings = [INSPECTION_TIMING.fullmatch(line).groupdict() for line in inspection_timing_lines()]
     touch_timings = [{"stage": item["stage"], "outcome": item["outcome"], "total_ms": int(item["total_ms"])}
-                     for item in timings if item["stage"] not in (None, "event_layout", "other")]
+                     for item in timings if item["stage"] in ("direct", "direct_recheck", "replica", "replica_recheck")]
     stages = tuple(item["stage"] for item in touch_timings)
     assert stages in {
         ("direct", "replica"),
