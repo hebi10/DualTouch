@@ -44,6 +44,7 @@ class OverlayCaptureRunner : Instrumentation() {
         private const val UPPER_TO_LOWER = "위쪽 직접 → 아래쪽 자동 연결"
         private const val CENTER = "중앙"
         private const val DUPLICATE_OBSERVATION_MS = 1500L
+        private const val PROBE_CYCLES = 2
         private val LOCAL_DIRECTIONS = mapOf(
             "left-to-right" to "왼쪽 직접 → 오른쪽 자동 연결",
             "right-to-left" to "오른쪽 직접 → 왼쪽 자동 연결",
@@ -774,7 +775,8 @@ class OverlayCaptureRunner : Instrumentation() {
         } else if (usesVerticalSplit) {
             setOf(UPPER_TO_LOWER)
         } else setOf("왼쪽 직접 → 오른쪽 자동 연결", UPPER_TO_LOWER)
-        repeat(3) { attempt ->
+        val attempts = if (scenario == VERTICAL_TOUCH || scenario == "home-return") 1 else 3
+        repeat(attempts) { attempt ->
             requireSplit()
             val result = awaitNode("pair selection outcome", 12000) {
                 it.pkg == APP && (
@@ -809,7 +811,7 @@ class OverlayCaptureRunner : Instrumentation() {
             if (overlayBlocked || ownerUnknown) recordOverlayInventory("pair_selection_rejected")
             // Retry only an explicit pre-approval timeout through the existing UI.
             // Never re-arm input or accept incomplete/sensitive/unknown windows.
-            if (!timeout || attempt == 2) error("Candidate inspection blocked: " + result.text)
+            if (!timeout || attempt + 1 == attempts) error("Candidate inspection blocked: " + result.text)
             SystemClock.sleep(1500)
             requireSplit()
             tapText(APP, "다시 검색")
@@ -918,9 +920,11 @@ class OverlayCaptureRunner : Instrumentation() {
 
     // Change the pane's children after discovery, leaving both Android window identities intact.
     // Only this idle fixture uses the extra views. Never enter text or request execution.
-    private fun verifyComplexReapproval(probe: Activity, direction: String) {
-        stage = "home-return / nested content after discovery"
-        val original = exactProbeWindows()
+    private fun verifyComplexReapproval(
+        probe: Activity, direction: String, original: Set<ProbeWindowIdentity>, cycle: Int,
+    ) {
+        stage = "home-return $cycle / nested content after discovery"
+        check(exactProbeWindows() == original)
         val leftId = original.single { it.pkg == LEFT }.id
         val labels = (1..48).map { "QA-$it" }.toSet()
         var installed: Result<Pair<LinearLayout, EditText>>? = null
@@ -980,19 +984,21 @@ class OverlayCaptureRunner : Instrumentation() {
         }
         try {
             awaitFixture(passwordExpected = true)
-            stage = "home-return / refuse approval after sensitive content change"
+            stage = "home-return $cycle / refuse approval after sensitive content change"
             tap(awaitNode("original approval direction") { it.isNativeAction(direction) })
             awaitNode("actual sensitive input denial") {
                 it.pkg == APP && it.text.contains("비밀번호나 활성 입력 칸이 있습니다.")
             }
+            // The floating button's display tick can follow the denial panel.
+            awaitNode("approval denial on floating button") { it.isBlockedThumb() }
             val denied = visibleNodes().filter { it.pkg == APP }
             check(denied.any { it.text == "직전 연결 승인 실패" } &&
                 denied.none { it.isReadyThumb() || it.text.endsWith("자동 연결") || it.text == "실행" })
             check(exactProbeWindows() == original)
-            observations.put(JSONObject().put("complex_sensitive_approval_blocked", true)
+            observations.put(JSONObject().put("cycle", cycle).put("complex_sensitive_approval_blocked", true)
                 .put("nested_probe_labels", labels.size))
 
-            stage = "home-return / manual reapproval of unchanged nested probe"
+            stage = "home-return $cycle / manual reapproval of unchanged nested probe"
             runOnMainSync { panel.removeView(field) }
             awaitFixture(passwordExpected = false)
             tapWithScroll(APP, "다시 검색", allowOverlay = true)
@@ -1003,7 +1009,7 @@ class OverlayCaptureRunner : Instrumentation() {
             tap(retry)
             awaitNode("approved nested probe without sensitive fields") { it.isReadyThumb() }
             check(exactProbeWindows() == original)
-            observations.put(JSONObject().put("complex_reapproval_verified", true)
+            observations.put(JSONObject().put("cycle", cycle).put("complex_reapproval_verified", true)
                 .put("nested_probe_labels", labels.size).put("same_split_windows", true))
         } finally {
             runOnMainSync { (panel.parent as? ViewGroup)?.removeView(panel) }
@@ -1047,7 +1053,16 @@ class OverlayCaptureRunner : Instrumentation() {
         }
         if (captureDesigns) screenshot("DES-08-pair-selection", "two actual probe windows and explicit approval")
         if (scenario == "home-return") {
-            verifyComplexReapproval(checkNotNull(probeForBlockerCheck), approval.text)
+            val original = exactProbeWindows()
+            for (cycle in 1..PROBE_CYCLES) {
+                if (cycle > 1) {
+                    stage = "home-return $cycle / reopen picker from approved state"
+                    tap(awaitNode("ready thumb after reapproval") { it.isReadyThumb() })
+                    tap(awaitNode("connection menu") { it.text in CONNECTION_LABELS && it.isNativeAction(it.text) })
+                    awaitNode("new approval direction") { it.isNativeAction(approval.text) }
+                }
+                verifyComplexReapproval(checkNotNull(probeForBlockerCheck), approval.text, original, cycle)
+            }
         } else tap(approval)
 
         stage = "ready thumb and menu"
@@ -1345,6 +1360,24 @@ class OverlayCaptureRunner : Instrumentation() {
         stage = "split touch fixture"
         if (usesVerticalSplit) requireVerticalSplit() else requireSplit()
         val approvedSplit = exactProbeWindows()
+        val sessions = if (localTrial) 1 else PROBE_CYCLES
+        for (cycle in 1..sessions) {
+            if (cycle > 1) {
+                stage = "split touch $cycle / reopen menu after verified expiry"
+                check(exactProbeWindows() == approvedSplit)
+                tap(awaitNode("expired floating button") { it.isExpiredThumb() })
+                awaitNode("enabled manual restart") { it.isNativeAction("실행") }
+            }
+            verifyTouchSession(approvedSplit, cycle)
+        }
+    }
+
+    private fun VisibleNode.isExpiredThumb() = pkg == APP && text == "대기" &&
+        description.startsWith("DualTouch 플로팅 버튼. 20초 실행 시간이 끝났습니다.")
+
+    private fun verifyTouchSession(approvedSplit: Set<ProbeWindowIdentity>, cycle: Int) {
+        stage = "split touch $cycle / counters before arming"
+        check(exactProbeWindows() == approvedSplit)
         val windows = approvedSplit.associate { it.pkg to it.bounds }
         val sorted = windows.entries.sortedBy { if (usesVerticalSplit) it.value.top else it.value.left }
         val (first, second) = sorted
@@ -1355,8 +1388,9 @@ class OverlayCaptureRunner : Instrumentation() {
         val reverse = scenario in setOf("right-to-left", "bottom-to-top")
         val (direct, replica) = if (reverse) second to first else first to second
         val before = visibleNodes()
-        check(probeCenterCount(before, direct.key) == 0 && probeCenterCount(before, replica.key) == 0) {
-            "Both visible probes must start at zero"
+        val previous = cycle - 1
+        check(probeCenterCount(before, direct.key) == previous && probeCenterCount(before, replica.key) == previous) {
+            "Both visible probes must start at $previous"
         }
         val sourceButton = before.single { it.pkg == direct.key && it.text == CENTER }.bounds
         val targetButton = before.single { it.pkg == replica.key && it.text == CENTER }.bounds
@@ -1368,12 +1402,12 @@ class OverlayCaptureRunner : Instrumentation() {
         check(targetButton.contains(projectedX, projectedY)) { "Projected point does not hit the replica probe center" }
         if (localTrial) screenshot("before", "approved split probes at zero", false)
 
-        stage = "split touch input"
+        stage = "split touch $cycle / input"
         startCountdown()
         val countdownObservedAt = SystemClock.uptimeMillis()
         check(exactProbeWindows() == approvedSplit) { "Approved split changed after arming" }
         val ready = visibleNodes()
-        check(probeCenterCount(ready, direct.key) == 0 && probeCenterCount(ready, replica.key) == 0) {
+        check(probeCenterCount(ready, direct.key) == previous && probeCenterCount(ready, replica.key) == previous) {
             "Probe counts changed before the test touch"
         }
         check(ready.single { it.pkg == direct.key && it.text == CENTER }.bounds == sourceButton &&
@@ -1381,9 +1415,10 @@ class OverlayCaptureRunner : Instrumentation() {
             "Probe buttons moved after arming"
         }
         writeJson("touch-request.json", JSONObject()
-            .put("source_commit", source).put("scenario", scenario)
+            .put("source_commit", source).put("scenario", scenario).put("cycle", cycle)
             .put("x", x).put("y", y))
-        sendStatus(1, Bundle().apply { putString("dualtouch_touch_ready", "$source:$scenario") })
+        val marker = if (localTrial) "$source:$scenario" else "$source:$scenario:$cycle"
+        sendStatus(1, Bundle().apply { putString("dualtouch_touch_ready", marker) })
         // Leave the guest touch and the direct, replica, completion and
         // coalesced content inspections free of competing UiAutomation reads.
         SystemClock.sleep(4500)
@@ -1394,16 +1429,16 @@ class OverlayCaptureRunner : Instrumentation() {
             return probeCenterCount(nodes, direct.key) to probeCenterCount(nodes, replica.key)
         }
 
-        val expected = 1 to 1
-        waitFor("one center click in each approved probe", 7000) {
+        val expected = cycle to cycle
+        waitFor("one new center click in each approved probe", 7000) {
             val (upperCount, lowerCount) = readCounts()
-            check(upperCount <= 1 && lowerCount <= 1) { "A probe received duplicate clicks" }
+            check(upperCount in previous..cycle && lowerCount in previous..cycle) { "Unexpected probe counts" }
             upperCount to lowerCount == expected
         }
         val observationEnd = SystemClock.uptimeMillis() + DUPLICATE_OBSERVATION_MS
         do {
             SystemClock.sleep(250)
-            check(readCounts() == expected) { "Probe counts did not remain at one" }
+            check(readCounts() == expected) { "Probe counts did not remain at $cycle" }
         } while (SystemClock.uptimeMillis() < observationEnd)
 
         val proof = if (localTrial) {
@@ -1411,9 +1446,9 @@ class OverlayCaptureRunner : Instrumentation() {
                 .put("direct_center_before", 0).put("replica_center_before", 0)
                 .put("direct_center_after", expected.first).put("replica_center_after", expected.second)
         } else {
-            JSONObject().put("vertical_touch_verified", true)
+            JSONObject().put("cycle", cycle).put("vertical_touch_verified", true)
                 .put("upper_package", direct.key).put("lower_package", replica.key)
-                .put("upper_center_before", 0).put("lower_center_before", 0)
+                .put("upper_center_before", previous).put("lower_center_before", previous)
                 .put("upper_center_after", expected.first).put("lower_center_after", expected.second)
         }
         proof.put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
@@ -1422,14 +1457,13 @@ class OverlayCaptureRunner : Instrumentation() {
         observations.put(proof)
         if (localTrial) screenshot("after", "one center click per probe after duplicate observation", false)
 
-        stage = "split touch session expiry"
+        stage = "split touch $cycle / session expiry"
         // Allow the actual timer to reach its deadline without a loop of app
         // and overlay accessibility-tree reads throughout the active session.
         val expirySampleAt = countdownObservedAt + 20_750
         SystemClock.sleep((expirySampleAt - SystemClock.uptimeMillis()).coerceAtLeast(0))
         val terminal = awaitNode("20-second session expiry", 5000) {
-            it.isBlockedThumb() || (it.pkg == APP && it.text == "대기" &&
-                it.description.startsWith("DualTouch 플로팅 버튼. 20초 실행 시간이 끝났습니다."))
+            it.isBlockedThumb() || it.isExpiredThumb()
         }
         check(!terminal.isBlockedThumb()) { "Session paused before expiry: ${terminal.description}" }
         check(readCounts() == expected) { "Probe counts changed before session expiry" }
