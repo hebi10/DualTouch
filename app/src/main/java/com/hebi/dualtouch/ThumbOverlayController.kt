@@ -33,6 +33,9 @@ import com.hebi.dualtouch.core.AppPairApproval
 import com.hebi.dualtouch.core.BlockedWindowArea
 import com.hebi.dualtouch.core.BlockedWindowDetail
 import com.hebi.dualtouch.core.BlockedWindowLayerRelation
+import com.hebi.dualtouch.core.ConnectionStage
+import com.hebi.dualtouch.core.MENU_SETTLE_MS
+import com.hebi.dualtouch.core.mayRefreshUnresolvedSearch
 import com.hebi.dualtouch.core.ExtraAppWindowBlockReason
 import com.hebi.dualtouch.core.SafetyIssue
 import com.hebi.dualtouch.core.SamsungPaneLayer
@@ -54,10 +57,38 @@ import kotlin.math.max
 
 internal data class PairFailureNotice(val label: String, val assessment: SafetyAssessment)
 
+private fun SafetyAssessment.withoutInspectionTime() =
+    if (diagnostics == null) this else copy(diagnostics = diagnostics.copy(elapsedMs = 0))
+
 internal fun pairFailureNotices(current: SafetyAssessment, previous: PairFailureNotice?): List<PairFailureNotice> =
     buildList {
-        if (!current.allowed && current != previous?.assessment) add(PairFailureNotice("현재 검색", current))
-        if (previous != null) add(previous)
+        if (previous != null && current.withoutInspectionTime() == previous.assessment.withoutInspectionTime()) {
+            add(previous.copy(assessment = current))
+        } else {
+            if (!current.allowed) add(PairFailureNotice("현재 검색", current))
+            if (previous != null) add(previous)
+        }
+    }
+
+internal fun connectionInspectionSummary(assessment: SafetyAssessment): String? {
+    val info = assessment.diagnostics ?: return null
+    val stage = when (info.stage) {
+        ConnectionStage.SEARCH -> "첫 검색"
+        ConnectionStage.REFRESH -> "재검색"
+        ConnectionStage.APPROVAL -> "연결 승인"
+        ConnectionStage.START -> "실행"
+    }
+    val timing = if (info.timedOut) "${info.elapsedMs}ms · 시간 초과" else "${info.elapsedMs}ms"
+    val counts = if (info.appWindows < 0 || info.focusedApps < 0) "창 목록 확인 불가"
+        else "앱 창 ${info.appWindows}개 · 포커스 ${info.focusedApps}개"
+    return "$stage $timing · $counts"
+}
+
+internal fun overlayGuidance(assessment: SafetyAssessment): String =
+    if (assessment.diagnostics?.confirmedForeignOverlay == true) {
+        "다른 접근성 오버레이가 있어 연결할 수 없습니다. 다른 앱의 플로팅 창을 닫고 다시 검색해 주세요."
+    } else {
+        "플로팅 창이 어느 앱에 속하는지 확인하지 못했습니다. 잠시 후 다시 검색해 주세요."
     }
 
 private fun windowTypeLabel(type: Int?): String? = when (type) {
@@ -94,14 +125,19 @@ private fun SafetyAssessment.hasSamsungSplitLayerBlocker(): Boolean =
 internal fun samsungSplitLayerRecovery(assessment: SafetyAssessment): String? =
     if (assessment.hasSamsungSplitLayerBlocker()) "분할 화면을 다시 연 뒤 검색해 주세요." else null
 
-internal fun shouldRefreshPairSearch(assessment: SafetyAssessment): Boolean = when (assessment.issue) {
-    SafetyIssue.NO_FOCUSED_TARGET -> true
-    SafetyIssue.UNKNOWN_WINDOW -> assessment.hasSamsungSplitLayerBlocker()
-    SafetyIssue.EXTRA_APPLICATION_WINDOWS -> when (assessment.extraAppWindows?.reason) {
-        ExtraAppWindowBlockReason.FOCUS_UNVERIFIED, ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW -> true
+internal fun shouldRefreshPairSearch(assessment: SafetyAssessment): Boolean {
+    if (assessment.diagnostics?.confirmedForeignOverlay == true ||
+        assessment.diagnostics?.stage?.requiresInputTrees == true) return false
+    if (assessment.mayRefreshUnresolvedSearch()) return true
+    return when (assessment.issue) {
+        SafetyIssue.NO_FOCUSED_TARGET -> true
+        SafetyIssue.UNKNOWN_WINDOW -> assessment.hasSamsungSplitLayerBlocker()
+        SafetyIssue.EXTRA_APPLICATION_WINDOWS -> when (assessment.extraAppWindows?.reason) {
+            ExtraAppWindowBlockReason.FOCUS_UNVERIFIED, ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW -> true
+            else -> false
+        }
         else -> false
     }
-    else -> false
 }
 
 internal fun pairFocusGuidance(assessment: SafetyAssessment): String? {
@@ -117,7 +153,9 @@ internal fun pairFocusGuidance(assessment: SafetyAssessment): String? {
 internal fun extraAppWindowGuidance(assessment: SafetyAssessment): String? {
     if (assessment.issue != SafetyIssue.EXTRA_APPLICATION_WINDOWS) return null
     return when (assessment.extraAppWindows?.reason) {
-        ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED -> "앱 창을 구분하는 데 필요한 정보를 확인하지 못했습니다."
+        ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED -> if (assessment.diagnostics?.timedOut == true) {
+            "창 정보를 확인하는 중 검사 시간이 초과되었습니다. 화면이 안정되면 다시 검색해 주세요."
+        } else "앱 창을 구분하는 데 필요한 정보를 확인하지 못했습니다."
         ExtraAppWindowBlockReason.FOCUS_UNVERIFIED ->
             "입력을 받는 창을 하나로 확인하지 못했습니다. 분할 앱 한쪽을 직접 누른 뒤 다시 검색해 주세요."
         ExtraAppWindowBlockReason.NO_SPLIT_CANDIDATE -> "창 배치에서 분할 화면을 확인하지 못했습니다."
@@ -314,6 +352,7 @@ internal class ThumbOverlayController(
     val isCalibrating: Boolean get() = calibrating
     val isClosingCalibration: Boolean get() = pendingCalibrationExit != null
     val isMenuOpen: Boolean get() = menu != null
+    val isStartPending: Boolean get() = pendingRunRequest != null
 
     fun show(pair: WindowPair?): Boolean {
         if (thumb != null) return true
@@ -632,16 +671,18 @@ internal class ThumbOverlayController(
         closeMenu(notifyVisibility = false)
         if (thumb !== selectedThumb) return
         if (shouldRefreshPairSearch(snapshot)) {
-            val search = Runnable {
-                pendingPairSearch = null
-                if (thumb !== selectedThumb || menu != null || calibrating) return@Runnable
-                // Allow one fresh search after the panel is removed. Capture
-                // stays paused and the user must still explicitly approve.
-                val latest = candidateProvider(true)
-                if (thumb === selectedThumb) showPairSelection(latest, previous)
+            val search = object : Runnable {
+                override fun run() {
+                    if (pendingPairSearch !== this) return
+                    pendingPairSearch = null
+                    if (thumb !== selectedThumb || menu != null || calibrating) return
+                    // One read-only refresh. No approval or start is retried.
+                    val latest = candidateProvider(true)
+                    if (thumb === selectedThumb) showPairSelection(latest, previous)
+                }
             }
             pendingPairSearch = search
-            displayHandler.postDelayed(search, 300L)
+            displayHandler.postDelayed(search, MENU_SETTLE_MS)
         } else {
             showPairSelection(snapshot, previous)
         }
@@ -740,7 +781,7 @@ internal class ThumbOverlayController(
                 guidance
         }
         return when (assessment.issue) {
-            SafetyIssue.ACCESSIBILITY_OVERLAY -> "다른 접근성 오버레이가 있어 연결할 수 없습니다. 다른 앱의 플로팅 창을 닫고 다시 검색해 주세요."
+            SafetyIssue.ACCESSIBILITY_OVERLAY -> overlayGuidance(assessment)
             SafetyIssue.COVERED_BY_SYSTEM -> "시스템 창이 앱을 덮고 있습니다. 알림창이나 시스템 팝업을 닫고 다시 검색해 주세요."
             SafetyIssue.UNKNOWN_WINDOW -> if (assessment.blockedWindows?.windows?.any { it.samsungReason != null } == true) {
                 "알림창이나 팝업이 열려 있으면 닫고, 두 앱이 모두 보일 때 다시 검색해 주세요."
@@ -755,10 +796,16 @@ internal class ThumbOverlayController(
     }
 
     private fun addWindowFeedback(column: LinearLayout, notice: PairFailureNotice, previous: PairFailureNotice?) {
+        addInspectionSummary(column, notice.assessment)
         val summary = blockedWindowSummary(notice.assessment) { appDisplayLabel(context, it) }
         if (summary.isEmpty()) return
         UiKit.add(column, UiKit.text(context, palette, summary, 14f, bold = true), topDp = 4)
         addButton(column, "차단 창 정보") { openBlockedWindowDetails(notice, previous) }
+    }
+
+    private fun addInspectionSummary(column: LinearLayout, assessment: SafetyAssessment) {
+        val summary = connectionInspectionSummary(assessment) ?: return
+        UiKit.add(column, UiKit.text(context, palette, summary, 12f, secondary = true), topDp = 3)
     }
 
     private fun openBlockedWindowDetails(notice: PairFailureNotice, previous: PairFailureNotice?) {
@@ -771,11 +818,9 @@ internal class ThumbOverlayController(
         UiKit.add(column, UiKit.text(context, palette, "차단 창 정보", 18f, bold = true).apply {
             isAccessibilityHeading = true
         }, bottomDp = 6)
-        val guidance = pairFocusGuidance(displayed)
-            ?: extraAppWindowGuidance(displayed)
-            ?: samsungSplitLayerRecovery(displayed)
-            ?: WindowSafetyPolicy.message(displayed.issue)
+        val guidance = extraAppWindowGuidance(displayed) ?: failureGuidance(displayed)
         UiKit.add(column, UiKit.text(context, palette, guidance, 13f, secondary = true), bottomDp = 4)
+        addInspectionSummary(column, displayed)
         val source = "${notice.label} 시점에 확인한 창입니다."
         UiKit.add(column, UiKit.text(context, palette, source, 13f, secondary = true), bottomDp = 4)
         val count = if (details.totalCount == details.windows.size) {
@@ -834,6 +879,13 @@ internal class ThumbOverlayController(
         pendingRunRequest = null
     }
 
+    fun rejectPendingStart(failure: SafetyAssessment) {
+        if (pendingRunRequest == null) return
+        cancelRunRequest()
+        val notice = PairFailureNotice("직전 실행 실패", failure)
+        if (stateProvider().canRetry) openMenu(notice) else showRequestFailure(notice)
+    }
+
     private fun requestRunAfterMenuRemoval() {
         cancelRunRequest()
         val selectedThumb = thumb ?: return
@@ -864,7 +916,7 @@ internal class ThumbOverlayController(
         }
         pendingRunRequest = start
         // Input stays paused while the removed menu window leaves the snapshot.
-        displayHandler.postDelayed(start, 300L)
+        displayHandler.postDelayed(start, MENU_SETTLE_MS)
     }
 
     private fun cancelPairConfirmation() {
@@ -904,7 +956,7 @@ internal class ThumbOverlayController(
         pendingPairConfirmation = confirm
         // Let WindowManager publish the new topology; no capture is permitted
         // during this interval. Do not retry a rejected approval automatically.
-        displayHandler.postDelayed(confirm, 300L)
+        displayHandler.postDelayed(confirm, MENU_SETTLE_MS)
     }
 
     private fun beginCalibration() {

@@ -35,6 +35,12 @@ import com.hebi.dualtouch.core.AppPairApproval
 import com.hebi.dualtouch.core.AppPairPolicy
 import com.hebi.dualtouch.core.MAX_INPUT_NODES_PER_WINDOW
 import com.hebi.dualtouch.core.CalibrationOffset
+import com.hebi.dualtouch.core.ConnectionStage
+import com.hebi.dualtouch.core.MENU_SETTLE_MS
+import com.hebi.dualtouch.core.assessConnection
+import com.hebi.dualtouch.core.failedConnectionRead
+import com.hebi.dualtouch.core.mayAwaitMenuRemoval
+import com.hebi.dualtouch.core.withDiagnostics
 import com.hebi.dualtouch.core.InputInspection
 import com.hebi.dualtouch.core.DispatchGeneration
 import com.hebi.dualtouch.core.DispatchPermission
@@ -133,6 +139,14 @@ class TouchMirrorService : AccessibilityService() {
     private var thumbRunning = false
     private var thumbRunExpired = false
     private var menuPaused = false
+    private var menuSettleUntil = 0L
+    private val menuLayoutCheck = Runnable {
+        menuSettleUntil = 0L
+        if (armed && !thumbRunning && !capturing && !dispatching && approvedAppPair != null &&
+            overlay?.isStartPending != true) {
+            refreshCapture(refreshLayout = true)
+        }
+    }
     private val dispatchGeneration = DispatchGeneration()
     private var receiverRegistered = false
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -192,10 +206,11 @@ class TouchMirrorService : AccessibilityService() {
         if (captureFaulted) return SafetyIssue.CAPTURE_UNAVAILABLE
         if (enabled) {
             clearStopNotice()
+            resetMenuSettle()
             gestureFlight.blockingIssue?.let { return it }
             val token = dispatchGeneration.current()
             if (!checkCaptureConditions(token)) return SafetyIssue.CAPTURE_UNAVAILABLE
-            val assessment = inspectWindows(describeBlockers = true).assessment
+            val assessment = readConnection(ConnectionStage.START, approvedAppPair)
             if (!checkCaptureConditions(token)) return SafetyIssue.CAPTURE_UNAVAILABLE
             val issue = activePairIssue(assessment)
             if (issue != null) {
@@ -246,12 +261,23 @@ class TouchMirrorService : AccessibilityService() {
         if (captureFaulted || !environmentAllowsInput()) {
             return SafetyAssessment(null, SafetyIssue.CAPTURE_UNAVAILABLE)
         }
-        val environment = readWindowEnvironment(describeBlockers = true, refreshWindows = refreshWindows)
-            ?: return SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
-        val assessment = AppPairPolicy.select(
-            environment.windows.map { it.metadata }, packageName, environment.workArea
+        return readConnection(if (refreshWindows) ConnectionStage.REFRESH else ConnectionStage.SEARCH, null)
+    }
+
+    private fun readConnection(stage: ConnectionStage, approval: AppPairApproval?): SafetyAssessment {
+        val started = SystemClock.uptimeMillis()
+        val environment = readWindowEnvironment(
+            readInputTrees = stage.requiresInputTrees,
+            describeBlockers = true,
+            refreshWindows = stage != ConnectionStage.SEARCH,
         )
-        if (assessment.issue == SafetyIssue.UNKNOWN_WINDOW) {
+        val elapsed = SystemClock.uptimeMillis() - started
+        if (environment == null) return failedConnectionRead(stage, elapsed, elapsed >= INSPECTION_BUDGET_MS)
+        val assessment = assessConnection(
+            stage, environment.windows.map { it.metadata }, packageName, environment.workArea, approval,
+            elapsed, environment.expired || elapsed >= INSPECTION_BUDGET_MS,
+        )
+        if (!stage.requiresInputTrees && assessment.issue == SafetyIssue.UNKNOWN_WINDOW) {
             // Candidate discovery already denied connection. These optional reads
             // only enrich the diagnostics shown on request.
             val deadline = SystemClock.uptimeMillis() + BLOCKER_OWNER_READ_BUDGET_MS
@@ -276,11 +302,11 @@ class TouchMirrorService : AccessibilityService() {
                     if (owner != null && window.layer == WindowLayer.OTHER) window.copy(packageName = owner)
                     else window
                 }
-                val details = AppPairPolicy.select(forDisplay, packageName, environment.workArea).blockedWindows
+                val details = AppPairPolicy.discover(forDisplay, packageName, environment.workArea).blockedWindows
                 return assessment.copy(blockedWindows = details)
             }
         }
-        return WindowSafetyPolicy.enforceReadDeadline(assessment, environment.expired)
+        return assessment
     }
 
     private fun connectVisibleApps(side: TouchSide, displayedPair: AppPairApproval): SafetyIssue {
@@ -288,15 +314,7 @@ class TouchMirrorService : AccessibilityService() {
         if (!armed || mode != MirrorMode.THUMB) return SafetyIssue.UNAPPROVED_PAIR
         if (captureFaulted || !environmentAllowsInput()) return SafetyIssue.CAPTURE_UNAVAILABLE
         gestureFlight.blockingIssue?.let { return it }
-        val environment = readWindowEnvironment(describeBlockers = true)
-            ?: return SafetyIssue.INPUT_INSPECTION_INCOMPLETE
-        val assessment = WindowSafetyPolicy.enforceReadDeadline(
-            AppPairPolicy.verify(
-                environment.windows.map { it.metadata }, packageName, environment.workArea, displayedPair,
-                describeBlockers = true,
-            ),
-            environment.expired,
-        )
+        val assessment = readConnection(ConnectionStage.APPROVAL, displayedPair)
         val pair = assessment.pair
         if (!assessment.allowed || pair == null) {
             lastFailedRequest = assessment
@@ -347,8 +365,17 @@ class TouchMirrorService : AccessibilityService() {
         return false
     }
 
+    private fun resetMenuSettle() {
+        handler.removeCallbacks(menuLayoutCheck)
+        menuSettleUntil = 0L
+    }
+
     private fun setMenuVisible(visible: Boolean) {
         if (!visible && !menuPaused) return
+        resetMenuSettle()
+        if (armed && !thumbRunning && approvedAppPair != null) {
+            menuSettleUntil = SystemClock.uptimeMillis() + MENU_SETTLE_MS
+        }
         menuPaused = visible
         if (visible) {
             val interrupted = thumbRunning && (dispatching || gestureFlight.pending)
@@ -558,6 +585,7 @@ class TouchMirrorService : AccessibilityService() {
         recordInterruptedTap()
         dispatchGeneration.invalidate()
         armed = false
+        resetMenuSettle()
         activeStarted = false
         activeWindowPair = null
         calibration.setPair(null)
@@ -708,6 +736,7 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun holdThumbInput(issue: SafetyIssue) {
+        resetMenuSettle()
         val notify = thumbRunning || (approvedAppPair != null && lastThumbIssue != issue && !menuPaused)
         recordInterruptedTap()
         thumbRunning = false
@@ -1162,7 +1191,7 @@ class TouchMirrorService : AccessibilityService() {
         return node.takeIf { it.isClickable && it.isEnabled && it.isVisibleToUser }
     }
 
-    private fun refreshCapture(settledLayout: SafetyAssessment? = null) {
+    private fun refreshCapture(settledLayout: SafetyAssessment? = null, refreshLayout: Boolean = false) {
         if (!armed || dispatching) return
         if (gestureFlight.pending) {
             setCapture(false)
@@ -1174,7 +1203,7 @@ class TouchMirrorService : AccessibilityService() {
         // overlay's existing dismissal pause finishes, outside transient snapshots.
         if (!thumbRunning && menuPaused && overlay?.isClosingCalibration == true) return
         val assessment = settledLayout ?: if (mode == MirrorMode.THUMB && !thumbRunning) {
-            inspectApprovedLayout()
+            readApprovedLayout(InspectionUse.OTHER, passive = true, refreshWindows = refreshLayout) ?: return
         } else {
             inspectWindows().assessment
         }
@@ -1187,6 +1216,7 @@ class TouchMirrorService : AccessibilityService() {
             }
             if (!assessment.allowed || pair == null) {
                 holdThumbInput(assessment.issue)
+                overlay?.rejectPendingStart(assessment)
                 return
             }
 
@@ -1426,6 +1456,9 @@ class TouchMirrorService : AccessibilityService() {
                     ?.takeIf { it.isFocused && it.isVisibleToUser && !it.isEditable && !it.isPassword }
             }
         } else null
+        // Read all window identities and regions before traversing any application's children.
+        // A deep first pane must not consume the budget for identifying the second pane.
+        val roots = if (readInputTrees) mutableMapOf<AccessibilityWindowInfo, AccessibilityNodeInfo>() else null
         val observed = current.map { window ->
             val bounds = Rect()
             window.getBoundsInScreen(bounds)
@@ -1451,33 +1484,17 @@ class TouchMirrorService : AccessibilityService() {
                     } else window.getRoot(0)
                 }
             } else null
-            val input = if (layer != WindowLayer.APPLICATION) {
-                InputInspection.CLEAR
-            } else if (!readInputTrees) {
-                InputInspection.UNAVAILABLE
-            } else {
-                if (!budgetAvailable || SystemClock.uptimeMillis() >= deadline) {
-                    InputInspection.TIME_BUDGET_EXCEEDED
-                } else {
-                    timing.measure(InspectionPhase.TREE) {
-                        inspectInputTree(
-                            root, MAX_INPUT_NODES_PER_WINDOW,
-                            isSensitive = { it.isPassword || (it.isEditable && it.isFocused) },
-                            shouldContinue = { SystemClock.uptimeMillis() < deadline },
-                            children = { node ->
-                                (0 until node.childCount).asSequence().map { index ->
-                                    readAppNode(deadline, INPUT_TREE_PREFETCH) { node.getChild(index, it) }
-                                }.iterator()
-                            },
-                        )
-                    }
-                }
+            val verifiedRoot = root?.takeIf { it.windowId == window.id }
+            val input = when {
+                layer != WindowLayer.APPLICATION -> InputInspection.CLEAR
+                verifiedRoot != null && isSensitiveInput(verifiedRoot) -> InputInspection.SENSITIVE
+                !budgetAvailable || SystemClock.uptimeMillis() >= deadline -> InputInspection.TIME_BUDGET_EXCEEDED
+                else -> InputInspection.UNAVAILABLE
             }
+            if (layer == WindowLayer.APPLICATION && verifiedRoot != null) roots?.put(window, verifiedRoot)
             ReadWindow(window, ObservedWindow(
                 layer = layer,
-                packageName = root?.takeIf {
-                    focusNode == null || layer != WindowLayer.APPLICATION || it.windowId == window.id
-                }?.packageName?.toString(),
+                packageName = verifiedRoot?.packageName?.toString(),
                 bounds = ScreenRect(bounds.left, bounds.top, bounds.right, bounds.bottom),
                 displayId = window.displayId,
                 focused = window.isFocused,
@@ -1486,21 +1503,42 @@ class TouchMirrorService : AccessibilityService() {
                 zOrder = window.layer,
                 pictureInPicture = window.isInPictureInPictureMode,
                 touchableRegion = when (layer) {
-                    WindowLayer.APPLICATION, WindowLayer.WINDOW_CONTROL, WindowLayer.OTHER ->
+                    WindowLayer.APPLICATION, WindowLayer.WINDOW_CONTROL, WindowLayer.OTHER, WindowLayer.SYSTEM ->
                         readTouchableRegion(window, deadline)
                     else -> null
                 },
                 platformType = platformType,
             ))
         }
-        val focusedPackage = focusNode?.packageName?.toString() ?: return observed
-        val focused = AppPairPolicy.windowWithVerifiedInputFocus(
-            observed.map { it.metadata }, focusNode.windowId, focusedPackage, workArea,
-        ) ?: return observed
+        val focused = focusNode?.packageName?.toString()?.let { focusedPackage ->
+            AppPairPolicy.windowWithVerifiedInputFocus(
+                observed.map { it.metadata }, focusNode.windowId, focusedPackage, workArea,
+            )
+        }
+        if (roots == null && focused == null) return observed
         return observed.map { read ->
-            if (read.metadata === focused) read.copy(metadata = focused.copy(focused = true)) else read
+            val metadata = read.metadata
+            val root = roots?.get(read.native)
+            val input = if (root != null && metadata.inputInspection == InputInspection.UNAVAILABLE) {
+                timing.measure(InspectionPhase.TREE) {
+                    inspectInputTree(
+                        root, MAX_INPUT_NODES_PER_WINDOW,
+                        isSensitive = ::isSensitiveInput,
+                        shouldContinue = { SystemClock.uptimeMillis() < deadline },
+                        children = { node ->
+                            (0 until node.childCount).asSequence().map { index ->
+                                readAppNode(deadline, INPUT_TREE_PREFETCH) { node.getChild(index, it) }
+                            }.iterator()
+                        },
+                    )
+                }
+            } else metadata.inputInspection
+            read.copy(metadata = metadata.copy(inputInspection = input, focused = metadata.focused || metadata === focused))
         }
     }
+
+    private fun isSensitiveInput(node: AccessibilityNodeInfo): Boolean =
+        node.isPassword || (node.isEditable && node.isFocused)
 
     private fun identifySamsungChrome(
         windows: List<ReadWindow>,
@@ -1560,16 +1598,16 @@ class TouchMirrorService : AccessibilityService() {
     private fun touchExplorationEnabled(): Boolean? =
         getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled
 
-    private fun inspectWindows(use: InspectionUse = InspectionUse.OTHER, describeBlockers: Boolean = false): WindowInspection {
+    private fun inspectWindows(use: InspectionUse = InspectionUse.OTHER): WindowInspection {
         if (mode == MirrorMode.THUMB && approvedAppPair == null) {
             return WindowInspection(SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR), emptyList(), emptyList())
         }
-        val environment = readWindowEnvironment(use = use, describeBlockers = describeBlockers)
+        val environment = readWindowEnvironment(use = use)
             ?: return WindowInspection(SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE), emptyList(), emptyList())
         val (snapshots, workArea, expired) = environment
         val visible = snapshots.map { it.metadata }
         val assessed = if (mode == MirrorMode.THUMB) {
-            AppPairPolicy.verify(visible, packageName, workArea, approvedAppPair, describeBlockers = describeBlockers)
+            AppPairPolicy.verify(visible, packageName, workArea, approvedAppPair)
         } else {
             WindowSafetyPolicy.inspect(visible, packageName, workArea)
         }
@@ -1578,15 +1616,46 @@ class TouchMirrorService : AccessibilityService() {
         return WindowInspection(assessment, snapshots, visible)
     }
 
-    private fun inspectApprovedLayout(use: InspectionUse = InspectionUse.OTHER): SafetyAssessment {
+    private fun inspectApprovedLayout(use: InspectionUse = InspectionUse.OTHER): SafetyAssessment =
+        checkNotNull(readApprovedLayout(use, passive = false))
+
+    // Only an idle menu transition can postpone a passive read. A real start,
+    // calibration operation or dispatch never consumes a postponed result.
+    private fun readApprovedLayout(
+        use: InspectionUse,
+        passive: Boolean,
+        refreshWindows: Boolean = false,
+    ): SafetyAssessment? {
         if (capturing) return SafetyAssessment(null, SafetyIssue.CAPTURE_UNAVAILABLE)
         val approval = approvedAppPair ?: return SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR)
-        val environment = readWindowEnvironment(readInputTrees = false, use = use)
-            ?: return SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
-        val assessment = AppPairPolicy.verifyLayoutForCalibration(
-            environment.windows.map { it.metadata }, packageName, environment.workArea, approval,
+        val starting = passive && overlay?.isStartPending == true
+        val started = SystemClock.uptimeMillis()
+        val environment = readWindowEnvironment(
+            readInputTrees = false, use = use, describeBlockers = starting, refreshWindows = refreshWindows,
         )
-        return WindowSafetyPolicy.enforceReadDeadline(assessment, environment.expired)
+        val elapsed = SystemClock.uptimeMillis() - started
+        if (environment == null) {
+            return if (starting) failedConnectionRead(ConnectionStage.START, elapsed, elapsed >= INSPECTION_BUDGET_MS)
+            else SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
+        }
+        val visible = environment.windows.map { it.metadata }
+        val assessment = AppPairPolicy.verifyLayoutForCalibration(
+            visible, packageName, environment.workArea, approval, describeBlockers = starting,
+        )
+        if (passive && !thumbRunning && !dispatching && !environment.expired &&
+            (starting || SystemClock.uptimeMillis() < menuSettleUntil) &&
+            (assessment.issue == SafetyIssue.ACCESSIBILITY_OVERLAY || assessment.issue == SafetyIssue.NO_FOCUSED_TARGET) &&
+            mayAwaitMenuRemoval(visible, packageName, approval, environment.workArea)) {
+            // A pending manual start already performs a fresh, complete read after removal.
+            if (!starting && !handler.hasCallbacks(menuLayoutCheck)) {
+                handler.postAtTime(menuLayoutCheck, menuSettleUntil)
+            }
+            return null
+        }
+        val checked = WindowSafetyPolicy.enforceReadDeadline(assessment, environment.expired)
+        return if (starting && !checked.allowed) {
+            checked.withDiagnostics(ConnectionStage.START, visible, packageName, elapsed, environment.expired)
+        } else checked
     }
 
     private fun checkCaptureConditions(token: Long): Boolean {

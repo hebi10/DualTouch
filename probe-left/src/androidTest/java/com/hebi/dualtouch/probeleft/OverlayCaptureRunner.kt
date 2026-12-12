@@ -762,6 +762,7 @@ class OverlayCaptureRunner : Instrumentation() {
     }
 
     private fun awaitPairApprovalAfterSearch(): VisibleNode {
+        val unverifiedOverlay = "플로팅 창이 어느 앱에 속하는지"
         val directions = if (localTrial) {
             setOf(LOCAL_DIRECTIONS.getValue(scenario))
         } else if (usesVerticalSplit) {
@@ -775,6 +776,7 @@ class OverlayCaptureRunner : Instrumentation() {
                     it.text.contains("화면 구조 검사 시간이 초과되었습니다.") ||
                     it.text.contains("앱 화면 일부를 확인할 수 없습니다.") ||
                     it.text.contains("다른 접근성 오버레이가 있어") ||
+                    it.text.contains(unverifiedOverlay) ||
                     it.text.contains("Android가 두 분할 앱 중 입력을 받을 창을 확인하지 못했습니다.") ||
                     it.text.contains("Android가 앱 창")
                 )
@@ -786,17 +788,19 @@ class OverlayCaptureRunner : Instrumentation() {
             }
             val timeout = result.text.contains("화면 구조 검사 시간이 초과되었습니다.")
             val overlayBlocked = result.text.contains("다른 접근성 오버레이가 있어")
+            val ownerUnknown = result.text.contains(unverifiedOverlay)
             val focusMissing = result.text.contains("입력을 받을 창을 확인하지 못했습니다.")
             val extraWindows = result.text.contains("Android가 앱 창")
             observations.put(JSONObject().put("candidate_search_attempt", attempt + 1)
                 .put("candidate_outcome", when {
                     timeout -> "inspection_timeout"
+                    ownerUnknown -> "overlay_owner_unknown"
                     overlayBlocked -> "overlay_ownership_blocked"
                     focusMissing -> "focus_missing"
                     extraWindows -> "extra_application_windows"
                     else -> "inspection_incomplete"
                 }))
-            if (overlayBlocked) recordOverlayInventory("pair_selection_rejected")
+            if (overlayBlocked || ownerUnknown) recordOverlayInventory("pair_selection_rejected")
             // Retry only an explicit pre-approval timeout through the existing UI.
             // Never re-arm input or accept incomplete/sensitive/unknown windows.
             if (!timeout || attempt == 2) error("Candidate inspection blocked: " + result.text)
