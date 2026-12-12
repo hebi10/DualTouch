@@ -226,7 +226,7 @@ class MainActivity : Activity() {
         updateDialog = dialog
         displayedUpdate = display
         dialog.show()
-        val width = UiKit.dp(this, minOf(340, (viewport.availableWidthDp - 32).coerceAtLeast(1)))
+        val width = UiKit.dp(this, minOf(380, (viewport.availableWidthDp - 24).coerceAtLeast(1)))
         dialog.window?.setDimAmount(0.48f)
         dialog.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
         playUpdates.noteOfferVisible(prompt)
