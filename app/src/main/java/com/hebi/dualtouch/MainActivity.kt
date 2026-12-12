@@ -1,5 +1,7 @@
 package com.hebi.dualtouch
 
+import com.hebi.dualtouch.update.PlayUpdates
+import com.hebi.dualtouch.update.UpdatePrompt
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Typeface
@@ -47,10 +49,17 @@ class MainActivity : Activity() {
         override fun run() {
             if (page == Page.HOME && !isFinishing) {
                 refreshHomeStatus()
+                refreshUpdateDialog()
                 uiHandler.postDelayed(this, 900L)
             }
         }
     }
+    private lateinit var playUpdates: PlayUpdates
+    private var updateDialog: AlertDialog? = null
+    private var updateConfirm: Button? = null
+    private var displayedUpdate: Pair<UpdatePrompt, Boolean>? = null
+    private var accessibilityDisclosureOpen = false
+    private var openingSystemSettings = false
     private lateinit var palette: UiPalette
     private lateinit var settings: AppearanceSettings
     private lateinit var root: LinearLayout
@@ -73,6 +82,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        playUpdates = PlayUpdates(this, savedInstanceState)
+        playUpdates.onChanged = ::refreshUpdateDialog
         palette = UiPalette(this)
         settings = AppearanceSettings(this)
         restoreScrollY = savedInstanceState?.getInt("scrollY") ?: 0
@@ -87,6 +98,7 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        playUpdates.save(outState)
         outState.putString("page", page.name)
         if (page == Page.ADVANCED || page == Page.CONFIRM) {
             outState.putString("experimentMode", chosenMode.name)
@@ -97,16 +109,127 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        openingSystemSettings = false
         uiHandler.removeCallbacks(updateStatus)
         if (::root.isInitialized) {
             refreshHomeStatus()
         }
         if (page == Page.HOME) uiHandler.post(updateStatus)
+        playUpdates.resume()
     }
 
     override fun onPause() {
         uiHandler.removeCallbacks(updateStatus)
+        if (updateDialog != null) playUpdates.hideShownOffer()
+        playUpdates.pause()
         super.onPause()
+    }
+
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        playUpdates.result(requestCode, resultCode)
+    }
+
+    override fun onDestroy() {
+        playUpdates.close()
+        updateDialog?.dismiss()
+        super.onDestroy()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::playUpdates.isInitialized) refreshUpdateDialog()
+    }
+
+    private fun canShowUpdate(): Boolean {
+        val service = TouchMirrorService.current
+        return page == Page.HOME && !accessibilityDisclosureOpen && !openingSystemSettings && !isFinishing &&
+            service?.isFloatingVisible != true && (service == null || service.phase == InteractionPhase.OFF) &&
+            (hasWindowFocus() || updateDialog?.isShowing == true)
+    }
+
+    private fun refreshUpdateDialog() {
+        val safe = canShowUpdate()
+        if (!safe && updateDialog != null) playUpdates.hideShownOffer()
+        val prompt = playUpdates.prompt(safe)
+        if (prompt == null) {
+            val previous = updateDialog
+            updateDialog = null
+            displayedUpdate = null
+            previous?.dismiss()
+            return
+        }
+        val display = prompt to playUpdates.installationFailed
+        if (displayedUpdate == display && updateDialog?.isShowing == true) {
+            updateConfirm?.isEnabled = !playUpdates.busy
+            return
+        }
+        updateDialog?.dismiss()
+        val title: String
+        val message: String
+        val label: String
+        when (prompt) {
+            UpdatePrompt.INSTALL -> {
+                title = "업데이트 준비 완료"
+                message = if (playUpdates.installationFailed) "설치를 완료하지 못했어요. 다시 시도해 주세요."
+                    else "재시작하면 새 버전이 설치돼요."
+                label = if (playUpdates.installationFailed) "다시 시도" else "재시작 후 설치"
+            }
+            UpdatePrompt.RETRY -> {
+                title = "업데이트를 시작하지 못했어요"
+                message = "연결을 확인한 후 다시 시도해 주세요."
+                label = "다시 시도"
+            }
+            UpdatePrompt.DOWNLOAD, UpdatePrompt.STORE -> {
+                title = "업데이트가 있어요"
+                message = "Google Play에서 새 버전을 받을 수 있어요."
+                label = if (prompt == UpdatePrompt.STORE) "Google Play에서 열기" else "업데이트"
+            }
+        }
+
+        val body = UiKit.column(this, 24).apply {
+            background = UiKit.shape(palette.background, palette.line, UiKit.dp(context, 2).toFloat())
+            accessibilityPaneTitle = title
+        }
+        UiKit.add(body, UiKit.text(this, palette, title, sp = 20f, bold = true).apply {
+            isAccessibilityHeading = true
+        })
+        UiKit.add(body, UiKit.text(this, palette, message, sp = 16f, secondary = true), topDp = 8)
+        val later = UiKit.action(this, palette, "나중에", primary = false).apply {
+            setOnClickListener { playUpdates.dismiss(prompt) }
+        }
+        val confirm = UiKit.action(this, palette, label).apply {
+            isEnabled = !playUpdates.busy
+            setOnClickListener { playUpdates.perform(prompt, ::canShowUpdate) }
+        }
+        updateConfirm = confirm
+        val actions = UiKit.column(this)
+        if (viewport.stackToolbarActions || label.length > 12) {
+            UiKit.add(actions, later)
+            UiKit.add(actions, confirm, topDp = 8)
+        } else {
+            val row = UiKit.panePair(this, gapDp = 8, primaryWeight = 0.5f)
+            UiKit.add(row.primary, later)
+            UiKit.add(row.secondary, confirm)
+            UiKit.add(actions, row.row)
+        }
+        UiKit.add(body, actions, topDp = 20)
+        val content = ScrollView(this).apply { addView(body) }
+        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES
+        val theme = if (dark) android.R.style.Theme_Material_Dialog_Alert
+            else android.R.style.Theme_Material_Light_Dialog_Alert
+        val dialog = AlertDialog.Builder(this, theme).create()
+        dialog.setView(content, 0, 0, 0, 0)
+        dialog.setOnCancelListener { playUpdates.dismiss(prompt) }
+        updateDialog = dialog
+        displayedUpdate = display
+        dialog.show()
+        val width = UiKit.dp(this, minOf(380, (viewport.availableWidthDp - 24).coerceAtLeast(1)))
+        dialog.window?.setDimAmount(0.48f)
+        dialog.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        playUpdates.noteOfferVisible(prompt)
     }
 
     private fun render() {
@@ -152,6 +275,7 @@ class MainActivity : Activity() {
     private fun go(destination: Page) {
         restoreScrollY = 0
         page = destination
+        refreshUpdateDialog()
         uiHandler.removeCallbacks(updateStatus)
         render()
         if (page == Page.HOME) uiHandler.post(updateStatus)
@@ -600,6 +724,11 @@ class MainActivity : Activity() {
             body.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         dialog.setView(body, 0, 0, 0, 0)
+        accessibilityDisclosureOpen = true
+        dialog.setOnDismissListener {
+            accessibilityDisclosureOpen = false
+            refreshUpdateDialog()
+        }
         dialog.show()
         dialog.window?.setLayout(width, height)
     }
@@ -615,6 +744,7 @@ class MainActivity : Activity() {
     private fun launchSystemSettings(action: String): Boolean {
         return try {
             startActivity(Intent(action))
+            openingSystemSettings = true
             true
         } catch (_: ActivityNotFoundException) {
             false
