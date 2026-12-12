@@ -35,6 +35,126 @@ class AppPairPolicyTest {
         assertEquals("com.example.browser", result.pair.right.packageName)
     }
 
+    @Test fun discoveryWithoutTreesCanOnlyOfferDirectionsForKnownSafeLayout() {
+        val candidates = pair().map { it.copy(inputInspection = InputInspection.UNAVAILABLE) }
+        val found = AppPairPolicy.discover(candidates, owner, workArea)
+        val approval = AppPairApproval.fromPair(requireNotNull(found.pair))
+        assertFalse(select(candidates).allowed)
+        assertEquals(SafetyIssue.INPUT_INSPECTION_INCOMPLETE, verify(candidates, approval).issue)
+        assertTrue(verify(pair(), approval).allowed)
+        assertEquals(SafetyIssue.PAIR_CHANGED, verify(pair().map { it.copy(windowId = it.windowId + 1) }, approval).issue)
+
+        val (first, second) = candidates
+        for (unsafe in listOf(
+            listOf(first, second.copy(packageName = null)),
+            listOf(first, second.copy(packageName = "com.android.vending")),
+            listOf(first, second.copy(inputInspection = InputInspection.SENSITIVE)),
+            listOf(first, second.copy(windowId = first.windowId)),
+            listOf(first.copy(focused = false), second),
+            candidates + ObservedWindow(WindowLayer.INPUT_METHOD, null, right),
+            candidates + ObservedWindow(WindowLayer.ACCESSIBILITY, null, right),
+            candidates + ObservedWindow(WindowLayer.OTHER, null, right),
+        )) {
+            assertFalse(AppPairPolicy.discover(unsafe, owner, workArea).allowed)
+        }
+    }
+
+    @Test fun identitySkippedAtDeadlineIsNotMisdiagnosedAsAnExtraApplication() {
+        val (first, second) = pair()
+        val skipped = second.copy(windowId = 45, packageName = null,
+            inputInspection = InputInspection.TIME_BUDGET_EXCEEDED)
+        val approval = AppPairApproval.fromPair(requireNotNull(select(pair()).pair))
+        for (windows in listOf(listOf(first, skipped), pair() + skipped)) {
+            val discovery = AppPairPolicy.discover(windows, owner, workArea)
+            assertEquals(SafetyIssue.INPUT_INSPECTION_TIMEOUT, discovery.issue)
+            assertEquals(SafetyIssue.INPUT_INSPECTION_TIMEOUT, select(windows).issue)
+            assertFalse(verify(windows, approval).allowed)
+            assertEquals(null, discovery.pair)
+        }
+        val crowded = pair() + skipped
+        assertEquals(3, select(crowded).extraAppWindows?.reportedWindowCount)
+        assertEquals(SafetyIssue.INPUT_INSPECTION_TIMEOUT, verify(crowded, approval).issue)
+        assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+            select(pair() + skipped.copy(inputInspection = InputInspection.UNAVAILABLE)).issue)
+        assertEquals(SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+            select(pair() + skipped.copy(windowId = first.windowId)).issue)
+        assertEquals(SafetyIssue.PROTECTED_APP, AppPairPolicy.discover(
+            listOf(first.copy(packageName = "com.android.vending"), second, skipped), owner, workArea).issue)
+        assertEquals(SafetyIssue.SENSITIVE_INPUT, select(
+            listOf(first.copy(inputInspection = InputInspection.SENSITIVE), second, skipped)).issue)
+    }
+
+    @Test fun samsungEdgeGesturesCanBeReportedAsOneWindowWithTwoSeparateStrips() {
+        val targets = pair().map { it.copy(zOrder = 5, touchableRegion = listOf(it.bounds)) }
+        val strips = listOf(left.copy(right = 32), right.copy(left = 988))
+        val raw = ObservedWindow(WindowLayer.OTHER, null, workArea.usable, windowId = 79,
+            zOrder = 6, touchableRegion = strips, platformType = -1)
+        assertEquals(null, raw.samsungOwnerLookupGeometryIssue(targets, workArea))
+        assertFalse(select(targets + raw).allowed)
+        val verified = raw.copy(packageName = SAMSUNG_GESTURE_PACKAGE, samsungChromeOwner = true)
+        val split = requireNotNull(AppPairPolicy.discover(targets + verified, owner, workArea).pair)
+        val approval = AppPairApproval.fromPair(split)
+        for (order in listOf(4, 6)) {
+            val windows = targets + verified.copy(zOrder = order)
+            assertTrue(verify(windows, approval).allowed)
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(26f, 500f)), windows))
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.right, TapPoint(993f, 500f)), windows))
+            assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.right, TapPoint(800f, 500f)), windows))
+        }
+        for (unsafe in listOf(
+            verified.copy(samsungChromeOwner = false),
+            verified.copy(packageName = SAMSUNG_LAUNCHER_PACKAGE),
+            verified.copy(focused = true),
+            verified.copy(touchableRegion = strips + ScreenRect(500, 90, 530, 400)),
+            verified.copy(touchableRegion = listOf(left.copy(right = 60), strips.last())),
+        )) {
+            assertFalse(verify(targets + unsafe, approval).allowed)
+        }
+    }
+
+    @Test fun aDividerMidpointDoesNotTurnACoveredSameOwnerStripIntoASecondPane() {
+        val (first, second) = pair().map { it.copy(zOrder = 6, touchableRegion = listOf(it.bounds)) }
+        val divider = ObservedWindow(WindowLayer.SPLIT_DIVIDER, null, ScreenRect(500, 48, 520, 1100))
+        val bounds = right.copy(top = 555, bottom = 595)
+        val strip = second.copy(windowId = 41, zOrder = 4, bounds = bounds, touchableRegion = listOf(bounds))
+        val windows = listOf(strip, first, second, divider)
+        val approval = AppPairApproval.fromPair(requireNotNull(select(pair()).pair))
+        assertEquals(approval, AppPairApproval.fromPair(requireNotNull(
+            AppPairPolicy.discover(windows, owner, workArea).pair)))
+        assertTrue(verify(windows, approval).allowed)
+        for (unsafe in listOf(
+            strip.copy(zOrder = 6), strip.copy(focused = true), strip.copy(packageName = "com.android.vending"),
+            strip.copy(touchableRegion = null), strip.copy(inputInspection = InputInspection.SENSITIVE),
+            strip.copy(bounds = right, touchableRegion = listOf(right)),
+        )) {
+            assertFalse(verify(listOf(unsafe, first, second, divider), approval).allowed)
+        }
+        val cutout = second.copy(touchableRegion = listOf(right.copy(bottom = 560), right.copy(top = 565)))
+        assertFalse(verify(listOf(first, cutout, strip, divider), approval).allowed)
+    }
+
+    @Test fun aSparseSystemFrameLeavesTheGapClearButNeverAllowsTouchesOnTheFrame() {
+        val targets = pair().map { it.copy(zOrder = 5, touchableRegion = listOf(it.bounds)) }
+        val bars = listOf(workArea.usable.copy(bottom = 84), workArea.usable.copy(top = 1060))
+        val frame = ObservedWindow(WindowLayer.SYSTEM, null, workArea.usable,
+            zOrder = 8, touchableRegion = bars, windowId = 83)
+        val windows = targets + frame
+        val split = requireNotNull(AppPairPolicy.discover(windows, owner, workArea).pair)
+        val approval = AppPairApproval.fromPair(split)
+        assertTrue(verify(windows, approval).allowed)
+        assertTrue(AppPairPolicy.verifyLayout(windows, owner, workArea, approval).allowed)
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(60f, 300f)), windows))
+        assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(60f, 76f)), windows))
+        assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.right, TapPoint(600f, 1068f)), windows))
+        for (unsafe in listOf(
+            frame.copy(touchableRegion = null), frame.copy(touchableRegion = bars.take(1)),
+            frame.copy(focused = true), frame.copy(touchableRegion = bars + ScreenRect(0, 200, 500, 400)),
+            frame.copy(touchableRegion = listOf(workArea.usable)),
+        )) {
+            assertEquals(SafetyIssue.COVERED_BY_SYSTEM, verify(targets + unsafe, approval).issue)
+        }
+    }
+
     @Test fun unclassifiedFrameWhoseTouchablePartsMissBothPanesDoesNotBlockEitherTap() {
         val parts = listOf(ScreenRect(0, 8, 1020, 28), ScreenRect(504, 48, 516, 1100))
         val frame = ObservedWindow(WindowLayer.OTHER, null, ScreenRect(0, 8, 1020, 1100),
@@ -72,7 +192,7 @@ class AppPairPolicyTest {
         val split = requireNotNull(result.pair)
         val approval = AppPairApproval.fromPair(split)
         assertTrue(verify(windows, approval).allowed)
-        assertTrue(AppPairPolicy.verifyLayoutForCalibration(windows, owner, workArea, approval).allowed)
+        assertTrue(AppPairPolicy.verifyLayout(windows, owner, workArea, approval).allowed)
         assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(100f, 300f)), windows))
         assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.right, TapPoint(700f, 300f)), windows))
         assertFalse(WindowSafetyPolicy.isTapUnobstructed(WindowTap(split.left, TapPoint(15f, 300f)), windows))
@@ -286,7 +406,7 @@ class AppPairPolicyTest {
         val windows = listOf(extra, second, first)
         assertEquals(SafetyIssue.NONE, select(windows).issue)
         assertEquals(approval, AppPairApproval.fromPair(requireNotNull(verify(windows, approval).pair)))
-        assertTrue(AppPairPolicy.verifyLayoutForCalibration(windows, owner, workArea, approval).allowed)
+        assertTrue(AppPairPolicy.verifyLayout(windows, owner, workArea, approval).allowed)
         val keyboard = ObservedWindow(WindowLayer.INPUT_METHOD, null, left)
         assertEquals(SafetyIssue.KEYBOARD, verify(windows + keyboard, approval).issue)
         for (unsafe in listOf(extra.copy(packageName = null), extra.copy(packageName = "com.example.third"),
@@ -607,17 +727,17 @@ class AppPairPolicyTest {
         val windows = listOf(first, unreadableTree)
         val keyboard = ObservedWindow(WindowLayer.INPUT_METHOD, null, ScreenRect(0, 700, 1020, 1100))
 
-        assertTrue(AppPairPolicy.verifyLayoutForCalibration(windows, owner, workArea, approval).allowed)
+        assertTrue(AppPairPolicy.verifyLayout(windows, owner, workArea, approval).allowed)
         assertFalse(verify(windows, approval).allowed)
         val limit = verify(listOf(first, second.copy(inputInspection = InputInspection.LIMIT_REACHED)), approval)
         assertEquals(SafetyIssue.INPUT_INSPECTION_LIMIT, limit.issue)
         assertTrue(limit.issue.canRetrySamePair())
         assertFalse(limit.allowed)
         assertEquals(SafetyIssue.KEYBOARD,
-            AppPairPolicy.verifyLayoutForCalibration(windows + keyboard, owner, workArea, approval).issue)
-        assertFalse(AppPairPolicy.verifyLayoutForCalibration(
+            AppPairPolicy.verifyLayout(windows + keyboard, owner, workArea, approval).issue)
+        assertFalse(AppPairPolicy.verifyLayout(
             listOf(first, unreadableTree.copy(packageName = null)), owner, workArea, approval).allowed)
-        assertEquals(SafetyIssue.PAIR_CHANGED, AppPairPolicy.verifyLayoutForCalibration(
+        assertEquals(SafetyIssue.PAIR_CHANGED, AppPairPolicy.verifyLayout(
             listOf(first, unreadableTree.copy(windowId = 42)), owner, workArea, approval).issue)
     }
 

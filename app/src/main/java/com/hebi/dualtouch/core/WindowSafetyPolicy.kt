@@ -3,6 +3,32 @@ package com.hebi.dualtouch.core
 import kotlin.math.max
 import kotlin.math.min
 
+internal fun ScreenRect.intersection(other: ScreenRect): ScreenRect? {
+    if (!overlaps(other)) return null
+    return ScreenRect(max(left, other.left), max(top, other.top),
+        min(right, other.right), min(bottom, other.bottom))
+}
+
+internal fun ScreenRect.isCoveredBy(region: List<ScreenRect>): Boolean {
+    val fragments = region.mapNotNull { intersection(it) }
+    if (this in fragments) return true
+    if (fragments.isEmpty()) return false
+    // Between consecutive rectangle edges, the contributing rectangles never change.
+    val edges = (fragments.flatMap { listOf(it.left, it.right) } + left + right).distinct().sorted()
+    val byTop = fragments.sortedBy { it.top }
+    return edges.zipWithNext().all { (start, end) ->
+        var coveredTo = top
+        for (fragment in byTop) {
+            if (fragment.top > coveredTo) break
+            if (fragment.left <= start && fragment.right >= end) {
+                coveredTo = max(coveredTo, fragment.bottom)
+            }
+            if (coveredTo == bottom) break
+        }
+        coveredTo == bottom
+    }
+}
+
 enum class WindowLayer {
     APPLICATION,
     INPUT_METHOD,
@@ -72,10 +98,30 @@ data class ObservedWindow(
         val region = verifiedTouchableRegion ?: return false
         return region.all { part ->
             targets.none { it.bounds.overlaps(part) } || targets.any { target ->
-                target.zOrder > zOrder && target.verifiedTouchableRegion?.any { cover ->
-                    cover.left <= part.left && cover.top <= part.top &&
-                        cover.right >= part.right && cover.bottom >= part.bottom
-                } == true
+                target.zOrder > zOrder && target.verifiedTouchableRegion?.let { part.isCoveredBy(it) } == true
+            }
+        }
+    }
+
+    internal fun blocksSystemInput(targets: List<ObservedWindow>): Boolean {
+        if (layer != WindowLayer.SYSTEM) return false
+        if (focused || pictureInPicture || !bounds.isValid) return true
+        return targets.any { pane ->
+            val overlap = bounds.intersection(pane.bounds) ?: return@any false
+            val limit = pane.bounds.width.toLong() * pane.bounds.height / 5
+            // Keep the existing rule for thin system bars. Every actual tap must still
+            // clear isTapUnobstructed, including pixels within small system windows.
+            if (overlap.width.toLong() * overlap.height < limit) return@any false
+            val parts = verifiedTouchableRegion ?: return@any true
+            if (displayId != pane.displayId) return@any true
+            val fragments = parts.mapNotNull { it.intersection(pane.bounds) }
+            if (fragments.isEmpty()) return@any false
+            val appRegion = pane.verifiedTouchableRegion ?: return@any true
+            when {
+                zOrder == pane.zOrder -> true
+                zOrder < pane.zOrder -> fragments.any { !it.isCoveredBy(appRegion) }
+                // Sum every piece together. Overlap, if ever reported, counts conservatively.
+                else -> fragments.sumOf { it.width.toLong() * it.height } >= limit
             }
         }
     }
@@ -97,10 +143,18 @@ data class ObservedWindow(
         val tolerance = workArea.tolerancePx
         if (!display.isValid || tolerance <= 0 || !bounds.isValid) return false
         val maxWidth = min(2 * tolerance, display.width / 12)
-        return bounds.width <= maxWidth && bounds.height >= bounds.width &&
-            bounds.left >= display.left && bounds.right <= display.right &&
-            bounds.top >= display.top && bounds.bottom <= display.bottom &&
-            (bounds.left <= display.left + tolerance || bounds.right >= display.right - tolerance)
+        if (bounds.left < display.left || bounds.right > display.right ||
+            bounds.top < display.top || bounds.bottom > display.bottom) return false
+        if (bounds.width <= maxWidth && bounds.height >= bounds.width &&
+            (bounds.left <= display.left + tolerance || bounds.right >= display.right - tolerance)) return true
+        // Some Samsung snapshots group both outer strips into one display-wide window.
+        // No inner fragment is permitted. The owner and every gesture pixel are still checked.
+        val parts = verifiedTouchableRegion ?: return false
+        return bounds.left <= display.left + tolerance && bounds.right >= display.right - tolerance &&
+            parts.all { part ->
+                part.height >= part.width &&
+                    (part.right <= display.left + maxWidth || part.left >= display.right - maxWidth)
+            }
     }
 
     internal fun samsungOwnerLookupGeometryIssue(
@@ -204,6 +258,7 @@ enum class SafetyIssue {
     INPUT_INSPECTION_INCOMPLETE,
     INPUT_INSPECTION_LIMIT,
     TAP_OBSTRUCTED,
+    TAP_DELIVERY_TIMEOUT,
     INPUT_FINISHING,
     INPUT_RECOVERY_REQUIRED,
     CAPTURE_UNAVAILABLE,
@@ -261,6 +316,7 @@ data class SafetyAssessment(
     val issue: SafetyIssue,
     val extraAppWindows: ExtraAppWindowDetails? = null,
     val blockedWindows: BlockedWindowsDetails? = null,
+    val diagnostics: ConnectionDiagnostics? = null,
 ) {
     val allowed: Boolean get() = issue == SafetyIssue.NONE && pair != null
 }
@@ -334,12 +390,7 @@ object WindowSafetyPolicy {
                 !it.isBenignSamsungChrome(applications, workArea) }) {
             return SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW)
         }
-        if (windows.any { window ->
-                window.layer == WindowLayer.SYSTEM &&
-                    (coversWindow(window.bounds, pair.left.bounds) ||
-                        coversWindow(window.bounds, pair.right.bounds))
-            }
-        ) {
+        if (windows.any { it.blocksSystemInput(applications) }) {
             return SafetyAssessment(null, SafetyIssue.COVERED_BY_SYSTEM)
         }
         for (window in windows) {
@@ -347,16 +398,6 @@ object WindowSafetyPolicy {
             window.windowControlIssue(applications, workArea)?.let { return SafetyAssessment(null, it) }
         }
         return SafetyAssessment(pair, SafetyIssue.NONE)
-    }
-
-    private fun coversWindow(overlay: ScreenRect, target: ScreenRect): Boolean {
-        if (!overlay.isValid || !target.isValid) return false
-        val width = (min(overlay.right, target.right) -
-            max(overlay.left, target.left)).coerceAtLeast(0)
-        val height = (min(overlay.bottom, target.bottom) -
-            max(overlay.top, target.top)).coerceAtLeast(0)
-        return width.toLong() * height >=
-            target.width.toLong() * target.height / 5
     }
 
     fun inputIssue(applications: List<ObservedWindow>): SafetyIssue? = when {
@@ -421,6 +462,7 @@ object WindowSafetyPolicy {
         SafetyIssue.INPUT_INSPECTION_INCOMPLETE -> "앱 화면 일부를 확인할 수 없습니다. 화면이 열린 뒤 다시 검색해 주세요."
         SafetyIssue.INPUT_INSPECTION_LIMIT -> "이 화면에는 확인할 항목이 너무 많습니다. 간단한 화면에서 다시 검색해 주세요."
         SafetyIssue.TAP_OBSTRUCTED -> "터치 위치가 다른 창에 가려졌거나 앱의 입력 영역을 벗어났습니다."
+        SafetyIssue.TAP_DELIVERY_TIMEOUT -> "탭 전송 시간이 초과되어 입력을 중지했습니다. 두 앱의 상태를 확인해 주세요."
         SafetyIssue.INPUT_FINISHING -> "Android가 이전 터치를 처리 중입니다. 잠시 뒤 다시 실행해 주세요."
         SafetyIssue.INPUT_RECOVERY_REQUIRED -> "이전 터치의 종료를 확인하지 못했습니다. 시스템 접근성 서비스를 껐다 켜고 다시 연결해 주세요."
         SafetyIssue.TOUCH_EXPLORATION_ENABLED -> "화면 읽기 서비스의 터치 탐색이 켜져 있습니다. 필요하면 시스템 접근성 설정에서 터치 탐색 상태를 확인해 주세요."
@@ -431,7 +473,8 @@ object WindowSafetyPolicy {
 
 enum class InputInspection { CLEAR, SENSITIVE, UNAVAILABLE, LIMIT_REACHED, TIME_BUDGET_EXCEEDED }
 
-internal const val MAX_INPUT_NODES_PER_WINDOW = 512
+// A larger tree still has to finish within the same wall-clock deadline for both panes.
+internal const val MAX_INPUT_NODES_PER_WINDOW = 1_024
 
 internal fun <Node : Any> inspectInputTree(
     root: Node?,

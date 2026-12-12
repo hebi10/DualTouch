@@ -1,6 +1,5 @@
 package com.hebi.dualtouch.core
 
-import kotlin.math.max
 import kotlin.math.min
 
 internal fun SafetyIssue.canRetrySamePair(): Boolean = when (this) {
@@ -9,6 +8,7 @@ internal fun SafetyIssue.canRetrySamePair(): Boolean = when (this) {
     SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE,
     SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
     SafetyIssue.INPUT_INSPECTION_LIMIT,
+    SafetyIssue.TAP_DELIVERY_TIMEOUT,
     SafetyIssue.INPUT_INSPECTION_TIMEOUT -> true
     else -> false
 }
@@ -88,6 +88,13 @@ object AppPairPolicy {
         workArea: SplitWorkArea,
     ): SafetyAssessment = select(windows, controllerPackage, workArea, requireInputTree = true, describeBlockers = true)
 
+    // Only for displaying direction choices. Approval and input always require verify().
+    internal fun discover(
+        windows: List<ObservedWindow>,
+        controllerPackage: String,
+        workArea: SplitWorkArea,
+    ): SafetyAssessment = select(windows, controllerPackage, workArea, requireInputTree = false, describeBlockers = true)
+
     private fun select(
         windows: List<ObservedWindow>,
         controllerPackage: String,
@@ -103,7 +110,9 @@ object AppPairPolicy {
                 val knownPackages = reportedApps.mapNotNull { it.packageName?.takeIf(String::isNotBlank) }
                 return SafetyAssessment(
                     pair = null,
-                    issue = SafetyIssue.EXTRA_APPLICATION_WINDOWS,
+                    issue = if (selection.reason == ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED) {
+                        missingIdentityIssue(reportedApps, windows, controllerPackage)
+                    } else SafetyIssue.EXTRA_APPLICATION_WINDOWS,
                     extraAppWindows = ExtraAppWindowDetails(
                         reportedWindowCount = reportedApps.size,
                         knownAppCount = knownPackages.toSet().size,
@@ -127,8 +136,7 @@ object AppPairPolicy {
         // A root not queried before the read deadline is a timeout, not a
         // confirmed missing identity. Neither state may authorize a pair.
         if (apps.any {
-                it.packageName.isNullOrBlank() &&
-                    (!requireInputTree || it.inputInspection != InputInspection.TIME_BUDGET_EXCEEDED)
+                it.packageName.isNullOrBlank() && it.inputInspection != InputInspection.TIME_BUDGET_EXCEEDED
             }) {
             return SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
         }
@@ -153,6 +161,10 @@ object AppPairPolicy {
                 }
             }
             WindowSafetyPolicy.inputIssue(inputWindows)?.let { return SafetyAssessment(null, it) }
+        } else {
+            // An unread tree is expected during discovery. Never disregard a known unsafe result.
+            WindowSafetyPolicy.inputIssue(reportedApps)?.takeUnless { it == SafetyIssue.INPUT_INSPECTION_INCOMPLETE }
+                ?.let { return SafetyAssessment(null, it) }
         }
         // Retain an explicit final identity check for every accepted snapshot.
         if (apps.any { it.packageName.isNullOrBlank() }) {
@@ -209,9 +221,7 @@ object AppPairPolicy {
             it.layer == WindowLayer.OTHER && !it.isOutsideOrBehind(apps) &&
                 !it.isBenignSamsungChrome(apps, workArea)
         }?.let { return it }
-        blockingWindows(SafetyIssue.COVERED_BY_SYSTEM) {
-            it.layer == WindowLayer.SYSTEM && (covers(it.bounds, pair.left.bounds) || covers(it.bounds, pair.right.bounds))
-        }?.let { return it }
+        blockingWindows(SafetyIssue.COVERED_BY_SYSTEM) { it.blocksSystemInput(apps) }?.let { return it }
         for (window in windows) {
             if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != first.displayId) continue
             val issue = window.windowControlIssue(apps, workArea) ?: continue
@@ -220,6 +230,28 @@ object AppPairPolicy {
                 blockedWindows = if (describeBlockers) describeWindows(listOf(window), knownArea) else null)
         }
         return SafetyAssessment(pair, SafetyIssue.NONE)
+    }
+
+    private fun missingIdentityIssue(
+        apps: List<ObservedWindow>,
+        windows: List<ObservedWindow>,
+        controllerPackage: String,
+    ): SafetyIssue {
+        // Only the deadline prevented identification. Do not mask invalid IDs, a real missing
+        // root, or an already identified third party with a retryable timeout.
+        if (apps.any { it.displayId != 0 || it.windowId < 0 } ||
+            apps.distinctBy { it.windowId }.size != apps.size ||
+            apps.any { it.packageName.isNullOrBlank() && it.inputInspection != InputInspection.TIME_BUDGET_EXCEEDED }
+        ) return SafetyIssue.EXTRA_APPLICATION_WINDOWS
+        val known = apps.mapNotNull { it.packageName?.takeIf(String::isNotBlank) }.distinct()
+        return when {
+            windows.any { it.layer == WindowLayer.INPUT_METHOD } -> SafetyIssue.KEYBOARD
+            controllerPackage in known -> SafetyIssue.CONTROLLER_AS_TARGET
+            known.any { isProtectedPackage(it, controllerPackage) } -> SafetyIssue.PROTECTED_APP
+            apps.any { it.inputInspection == InputInspection.SENSITIVE } -> SafetyIssue.SENSITIVE_INPUT
+            known.size > 2 -> SafetyIssue.EXTRA_APPLICATION_WINDOWS
+            else -> SafetyIssue.INPUT_INSPECTION_TIMEOUT
+        }
     }
 
     // Only a fresh, global Android input-focus lookup can supplement an absent window flag.
@@ -279,13 +311,19 @@ object AppPairPolicy {
             ?: return SplitSelection.Rejected(ExtraAppWindowBlockReason.FOCUS_UNVERIFIED)
         val divider = windows.filter { it.layer == WindowLayer.SPLIT_DIVIDER && it.displayId == 0 }
             .singleOrNull()?.bounds
+        // A thin background strip can cross the divider midpoint, which alone is enough
+        // to pass divider-based detection. Keep it in all subsequent obstruction checks.
+        val coveredStrips: Set<Int> = if (divider == null) emptySet() else apps.filter { app ->
+            app !== focused && app.isCoveredStrip(apps, divider, workArea)
+        }.mapTo(mutableSetOf()) { it.windowId }
         val snapshots = apps.map { WindowSnapshot(requireNotNull(it.packageName), it.bounds, it.displayId, it.windowId) }
         var targets = emptyList<ObservedWindow>()
         var candidatePair: WindowPair? = null
         for (i in snapshots.indices) {
             for (j in i + 1 until snapshots.size) {
                 val geometry = SplitGeometry.detect(snapshots[i], snapshots[j], workArea = workArea)
-                    ?: divider?.let { SplitGeometry.detect(snapshots[i], snapshots[j], systemDivider = it) }
+                    ?: divider?.takeUnless { apps[i].windowId in coveredStrips || apps[j].windowId in coveredStrips }
+                        ?.let { SplitGeometry.detect(snapshots[i], snapshots[j], systemDivider = it) }
                     ?: continue
                 // Even a lower unfocused full-size window can be the underlying pane of a modal.
                 if (candidatePair != null) {
@@ -305,6 +343,23 @@ object AppPairPolicy {
             return SplitSelection.Rejected(reason, pair)
         }
         return SplitSelection.Selected(targets)
+    }
+
+    private fun ObservedWindow.isCoveredStrip(
+        apps: List<ObservedWindow>,
+        divider: ScreenRect,
+        workArea: SplitWorkArea,
+    ): Boolean {
+        val verticalDivider = divider.height >= divider.width
+        val span = if (verticalDivider) bounds.height else bounds.width
+        val fullSpan = if (verticalDivider) workArea.usable.height else workArea.usable.width
+        if (span !in 1..min(2 * workArea.tolerancePx, fullSpan / 5)) return false
+        val parts = verifiedTouchableRegion ?: return false
+        return apps.any { pane ->
+            pane.packageName == packageName && pane.zOrder > zOrder &&
+                (if (verticalDivider) pane.bounds.height else pane.bounds.width) >= fullSpan - workArea.tolerancePx &&
+                pane.verifiedTouchableRegion?.let { covers -> parts.all { it.isCoveredBy(covers) } } == true
+        }
     }
 
     private fun auxiliaryBlockReason(
@@ -336,32 +391,6 @@ object AppPairPolicy {
         val region = verifiedTouchableRegion ?: return false
         val coverage = panes.filter { it.zOrder > zOrder }.flatMap { it.verifiedTouchableRegion.orEmpty() }
         return region.all { it.isCoveredBy(coverage) }
-    }
-
-    private fun ScreenRect.intersection(other: ScreenRect): ScreenRect? {
-        if (!overlaps(other)) return null
-        return ScreenRect(max(left, other.left), max(top, other.top),
-            min(right, other.right), min(bottom, other.bottom))
-    }
-
-    private fun ScreenRect.isCoveredBy(region: List<ScreenRect>): Boolean {
-        val fragments = region.mapNotNull { intersection(it) }
-        if (this in fragments) return true
-        if (fragments.isEmpty()) return false
-        // Between consecutive rectangle edges, the contributing rectangles never change.
-        val edges = (fragments.flatMap { listOf(it.left, it.right) } + left + right).distinct().sorted()
-        val byTop = fragments.sortedBy { it.top }
-        return edges.zipWithNext().all { (start, end) ->
-            var coveredTo = top
-            for (fragment in byTop) {
-                if (fragment.top > coveredTo) break
-                if (fragment.left <= start && fragment.right >= end) {
-                    coveredTo = max(coveredTo, fragment.bottom)
-                }
-                if (coveredTo == bottom) break
-            }
-            coveredTo == bottom
-        }
     }
 
     private fun describeWindows(
@@ -446,13 +475,14 @@ object AppPairPolicy {
         describeBlockers = describeBlockers)
 
     // Read-only layout checks cannot authorize a tap or restore input capture.
-    internal fun verifyLayoutForCalibration(
+    internal fun verifyLayout(
         windows: List<ObservedWindow>,
         controllerPackage: String,
         workArea: SplitWorkArea,
         approval: AppPairApproval?,
+        describeBlockers: Boolean = false,
     ): SafetyAssessment = verify(windows, controllerPackage, workArea, approval, requireInputTree = false,
-        describeBlockers = false)
+        describeBlockers = describeBlockers)
 
     private fun verify(
         windows: List<ObservedWindow>,
@@ -491,16 +521,6 @@ object AppPairPolicy {
         // this check from proving the approved pair has changed.
         return matches(approval.leftWindowId, approval.leftPackage, approval.leftBounds) &&
             matches(approval.rightWindowId, approval.rightPackage, approval.rightBounds)
-    }
-
-    private fun covers(overlay: ScreenRect, target: ScreenRect): Boolean {
-        if (!overlay.isValid || !target.isValid) return false
-        val horizontal = (min(overlay.right, target.right) -
-            max(overlay.left, target.left)).coerceAtLeast(0)
-        val vertical = (min(overlay.bottom, target.bottom) -
-            max(overlay.top, target.top)).coerceAtLeast(0)
-        return horizontal.toLong() * vertical >=
-            target.width.toLong() * target.height / 5
     }
 }
 

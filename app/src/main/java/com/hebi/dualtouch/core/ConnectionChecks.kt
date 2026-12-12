@@ -1,0 +1,133 @@
+package com.hebi.dualtouch.core
+
+internal const val MENU_SETTLE_MS = 300L
+
+enum class ConnectionStage(val requiresInputTrees: Boolean) {
+    SEARCH(false), REFRESH(false), APPROVAL(true), START(true),
+}
+
+data class InspectionBreakdown(
+    val windowsMs: Long,
+    val appRootMs: Long,
+    val overlayRootMs: Long,
+    val treeMs: Long,
+    val visitedNodes: Int,
+    val missingChildren: Int,
+)
+
+/** On-device feedback only. No identifiers, window text or coordinates. */
+data class ConnectionDiagnostics(
+    val stage: ConnectionStage,
+    val elapsedMs: Long,
+    val appWindows: Int,
+    val focusedApps: Int,
+    val timedOut: Boolean,
+    val unknownOverlayOwner: Boolean,
+    val confirmedForeignOverlay: Boolean,
+    val breakdown: InspectionBreakdown? = null,
+)
+
+internal fun failedConnectionRead(
+    stage: ConnectionStage, elapsedMs: Long, expired: Boolean, breakdown: InspectionBreakdown? = null,
+) =
+    SafetyAssessment(
+        null,
+        if (expired) SafetyIssue.INPUT_INSPECTION_TIMEOUT else SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
+        diagnostics = ConnectionDiagnostics(stage, elapsedMs, -1, -1, expired, false, false, breakdown),
+    )
+
+internal fun assessConnection(
+    stage: ConnectionStage,
+    windows: List<ObservedWindow>,
+    controllerPackage: String,
+    workArea: SplitWorkArea,
+    approval: AppPairApproval?,
+    elapsedMs: Long,
+    expired: Boolean,
+    breakdown: InspectionBreakdown? = null,
+): SafetyAssessment {
+    // Discovery is for the direction picker only. Both transitions require a new,
+    // complete inspection against the exact pair the user actually saw.
+    val assessment = when (stage) {
+        ConnectionStage.SEARCH, ConnectionStage.REFRESH ->
+            AppPairPolicy.discover(windows, controllerPackage, workArea)
+        ConnectionStage.APPROVAL, ConnectionStage.START ->
+            AppPairPolicy.verify(windows, controllerPackage, workArea, approval, describeBlockers = true)
+    }
+    return WindowSafetyPolicy.enforceReadDeadline(assessment, expired)
+        .withDiagnostics(stage, windows, controllerPackage, elapsedMs, expired, breakdown)
+}
+
+internal fun SafetyAssessment.withDiagnostics(
+    stage: ConnectionStage,
+    windows: List<ObservedWindow>,
+    controllerPackage: String,
+    elapsedMs: Long,
+    expired: Boolean,
+    breakdown: InspectionBreakdown? = null,
+): SafetyAssessment {
+    val apps = windows.filter { it.layer == WindowLayer.APPLICATION }
+    val overlays = windows.filter { it.layer == WindowLayer.ACCESSIBILITY }
+    return copy(
+        diagnostics = ConnectionDiagnostics(
+            stage, elapsedMs, apps.size, apps.count { it.focused }, expired,
+            unknownOverlayOwner = overlays.any { it.packageName.isNullOrBlank() },
+            confirmedForeignOverlay = overlays.any {
+                !it.packageName.isNullOrBlank() && it.packageName != controllerPackage
+            },
+            breakdown = breakdown,
+        ),
+    )
+}
+
+internal fun SafetyAssessment.mayRefreshUnresolvedSearch(): Boolean {
+    val info = diagnostics ?: return false
+    if (info.stage.requiresInputTrees || info.confirmedForeignOverlay) return false
+    return when (issue) {
+        SafetyIssue.ACCESSIBILITY_OVERLAY -> info.unknownOverlayOwner
+        SafetyIssue.INPUT_INSPECTION_INCOMPLETE, SafetyIssue.INPUT_INSPECTION_TIMEOUT -> true
+        SafetyIssue.EXTRA_APPLICATION_WINDOWS ->
+            extraAppWindows?.reason == ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED
+        else -> false
+    }
+}
+
+/**
+ * May postpone a passive rejection only while input is OFF. A positive result is
+ * never used to grant approval, start capture, or dispatch a gesture.
+ */
+internal fun mayAwaitMenuRemoval(
+    windows: List<ObservedWindow>,
+    controllerPackage: String,
+    approval: AppPairApproval,
+    workArea: SplitWorkArea,
+): Boolean {
+    val reported = windows.filter { it.layer == WindowLayer.APPLICATION }
+    if (reported.any { it.pictureInPicture || it.inputInspection == InputInspection.SENSITIVE }) return false
+    val apps = AppPairPolicy.splitAppWindows(reported, windows, workArea) ?: return false
+    if (apps.size != 2) return false
+    fun matches(id: Int, pkg: String, bounds: ScreenRect) = apps.singleOrNull { it.windowId == id }?.let {
+        it.displayId == approval.displayId && it.packageName == pkg && it.bounds == bounds
+    } == true
+    if (!matches(approval.leftWindowId, approval.leftPackage, approval.leftBounds) ||
+        !matches(approval.rightWindowId, approval.rightPackage, approval.rightBounds)) return false
+
+    var unknownOverlay = false
+    for (window in windows) {
+        if (window.layer == WindowLayer.APPLICATION) continue
+        if (window.focused) return false
+        when (window.layer) {
+            WindowLayer.ACCESSIBILITY -> {
+                if (window.packageName.isNullOrBlank()) unknownOverlay = true
+                else if (window.packageName != controllerPackage) return false
+            }
+            WindowLayer.SYSTEM -> if (window.blocksSystemInput(apps)) return false
+            WindowLayer.SPLIT_DIVIDER -> Unit
+            WindowLayer.OTHER -> if (!window.isOutsideOrBehind(apps) &&
+                !window.isBenignSamsungChrome(apps, workArea)) return false
+            WindowLayer.WINDOW_CONTROL -> if (window.windowControlIssue(apps, workArea) != null) return false
+            else -> return false
+        }
+    }
+    return unknownOverlay || apps.none { it.focused }
+}

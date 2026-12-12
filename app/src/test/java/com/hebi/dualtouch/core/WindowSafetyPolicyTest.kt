@@ -97,6 +97,30 @@ class WindowSafetyPolicyTest {
         assertTrue(assessment(bar).allowed)
     }
 
+    @Test fun bothPoliciesRequireProofOfCoverageForLargeBackgroundSystemWindows() {
+        val panes = listOf(left(), right()).mapIndexed { index, app ->
+            app.copy(windowId = index + 1, zOrder = 4, touchableRegion = listOf(
+                app.bounds.copy(bottom = 600), app.bounds.copy(top = 600)))
+        }
+        val dialog = ObservedWindow(WindowLayer.SYSTEM, null, workArea.usable, windowId = 10,
+            zOrder = 2, touchableRegion = listOf(workArea.usable))
+        fun checkBoth(windows: List<ObservedWindow>, expected: SafetyIssue) {
+            assertEquals(expected, WindowSafetyPolicy.inspect(windows, "com.hebi.dualtouch", workArea).issue)
+            assertEquals(expected, AppPairPolicy.select(windows, "com.hebi.dualtouch", workArea).issue)
+        }
+        checkBoth(panes + dialog, SafetyIssue.NONE)
+        checkBoth(panes + dialog.copy(zOrder = 4), SafetyIssue.COVERED_BY_SYSTEM)
+        checkBoth(panes + dialog.copy(focused = true), SafetyIssue.COVERED_BY_SYSTEM)
+        checkBoth(panes + dialog.copy(touchableRegion = null), SafetyIssue.COVERED_BY_SYSTEM)
+        checkBoth(listOf(panes.first(), panes.last().copy(touchableRegion = null), dialog),
+            SafetyIssue.COVERED_BY_SYSTEM)
+        val clipped = panes.first().copy(touchableRegion = listOf(
+            leftBounds.copy(bottom = 599), leftBounds.copy(top = 600)))
+        checkBoth(listOf(clipped, panes.last(), dialog), SafetyIssue.COVERED_BY_SYSTEM)
+        val strips = listOf(workArea.usable.copy(bottom = 60), workArea.usable.copy(top = 1100))
+        checkBoth(panes + dialog.copy(zOrder = 6, touchableRegion = strips), SafetyIssue.NONE)
+    }
+
     @Test fun rejectsUnfocusedAndDifferentDisplay() {
         val noFocus = WindowSafetyPolicy.inspect(
             listOf(left(false), right(false)), "com.hebi.dualtouch", workArea
@@ -192,6 +216,12 @@ class WindowSafetyPolicyTest {
         }
 
         assertEquals(InputInspection.CLEAR, inspect(lastChild = 300))
+        // 513 nodes fit the time budget but the old per-window limit rejected them.
+        assertEquals(InputInspection.CLEAR, inspect(lastChild = 512))
+        assertEquals(InputInspection.SENSITIVE, inspect(lastChild = 512, sensitive = 512))
+        assertEquals(InputInspection.SENSITIVE, inspect(lastChild = MAX_INPUT_NODES_PER_WINDOW - 1,
+            sensitive = MAX_INPUT_NODES_PER_WINDOW - 1))
+        assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, inspect(lastChild = 640, deadlineAt = 512))
         assertEquals(InputInspection.SENSITIVE, inspect(lastChild = 300, sensitive = 299))
         assertEquals(InputInspection.LIMIT_REACHED, inspect(lastChild = MAX_INPUT_NODES_PER_WINDOW))
         assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, inspect(lastChild = 300, deadlineAt = 275))
