@@ -1,7 +1,5 @@
 package com.hebi.dualtouch.core
 
-import kotlin.math.min
-
 internal fun SafetyIssue.canRetrySamePair(): Boolean = when (this) {
     SafetyIssue.KEYBOARD,
     SafetyIssue.BLOCKING_WINDOW_CONTROL,
@@ -339,6 +337,10 @@ object AppPairPolicy {
         }
         for (app in apps) {
             if (targets.any { it === app }) continue
+            // A third background window cannot establish coverage on behalf of a selected pane.
+            if (divider != null && app.windowId in coveredStrips && !app.isCoveredStrip(targets, divider, workArea)) {
+                return SplitSelection.Rejected(ExtraAppWindowBlockReason.MULTIPLE_SPLIT_CANDIDATES)
+            }
             val reason = auxiliaryBlockReason(app, targets) ?: continue
             return SplitSelection.Rejected(reason, pair)
         }
@@ -353,7 +355,8 @@ object AppPairPolicy {
         val verticalDivider = divider.height >= divider.width
         val span = if (verticalDivider) bounds.height else bounds.width
         val fullSpan = if (verticalDivider) workArea.usable.height else workArea.usable.width
-        if (span !in 1..min(2 * workArea.tolerancePx, fullSpan / 5)) return false
+        // Edge alignment tolerance does not measure a strip's length along the divider.
+        if (workArea.tolerancePx < 1 || span !in 1..(fullSpan / 5)) return false
         val parts = verifiedTouchableRegion ?: return false
         return apps.any { pane ->
             pane.packageName == packageName && pane.zOrder > zOrder &&

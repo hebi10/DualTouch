@@ -255,6 +255,7 @@ enum class SafetyIssue {
     PROTECTED_APP,
     CONTROLLER_AS_TARGET,
     SENSITIVE_INPUT,
+    APPROVAL_SCREEN_CHANGED,
     INPUT_INSPECTION_INCOMPLETE,
     INPUT_INSPECTION_LIMIT,
     TAP_OBSTRUCTED,
@@ -459,6 +460,7 @@ object WindowSafetyPolicy {
         SafetyIssue.CONTROLLER_AS_TARGET ->
             "DualTouch 화면 대신 터치를 동기화할 다른 앱을 열어 주세요. DualTouch는 플로팅 버튼으로 조작합니다."
         SafetyIssue.SENSITIVE_INPUT -> "선택한 창에서 비밀번호나 활성 입력 칸이 감지되어 중지합니다."
+        SafetyIssue.APPROVAL_SCREEN_CHANGED -> "승인 중 화면이 바뀌었습니다. 스크롤이나 영상 재생을 멈춘 뒤 다시 검색하고 방향을 선택해 주세요."
         SafetyIssue.INPUT_INSPECTION_INCOMPLETE -> "앱 화면 일부를 확인할 수 없습니다. 화면이 열린 뒤 다시 검색해 주세요."
         SafetyIssue.INPUT_INSPECTION_LIMIT -> "이 화면에는 확인할 항목이 너무 많습니다. 간단한 화면에서 다시 검색해 주세요."
         SafetyIssue.TAP_OBSTRUCTED -> "터치 위치가 다른 창에 가려졌거나 앱의 입력 영역을 벗어났습니다."
@@ -503,7 +505,8 @@ internal fun <Node : Any> inspectInputTree(
                 missingChild = true
             } else {
                 if (isSensitive(node)) return InputInspection.SENSITIVE
-                stack.addLast(children(node))
+                val descendants = children(node)
+                if (descendants.hasNext()) stack.addLast(descendants)
             }
         }
         if (!shouldContinue()) InputInspection.TIME_BUDGET_EXCEEDED

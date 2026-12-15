@@ -69,7 +69,8 @@ internal fun View.attachedOverlay(controllerPackage: String): AttachedOverlay? {
 internal data class PairFailureNotice(val label: String, val assessment: SafetyAssessment)
 
 private fun SafetyAssessment.withoutInspectionTime() =
-    if (diagnostics == null) this else copy(diagnostics = diagnostics.copy(elapsedMs = 0, breakdown = null))
+    if (diagnostics == null) this else copy(diagnostics = diagnostics.copy(
+        elapsedMs = 0, breakdown = null, freshReads = 0, approvalTiming = null))
 
 internal fun pairFailureNotices(current: SafetyAssessment, previous: PairFailureNotice?): List<PairFailureNotice> =
     buildList {
@@ -92,10 +93,14 @@ internal fun connectionInspectionSummary(assessment: SafetyAssessment): String? 
     val timing = if (info.timedOut) "${info.elapsedMs}ms · 시간 초과" else "${info.elapsedMs}ms"
     val counts = if (info.appWindows < 0 || info.focusedApps < 0) "창 목록 확인 불가"
         else "앱 창 ${info.appWindows}개 · 포커스 ${info.focusedApps}개"
-    val summary = "$stage $timing · $counts"
-    val work = info.breakdown ?: return summary
+    val reads = if (info.freshReads > 0) " · 재검사 ${info.freshReads}회" else ""
     return buildString {
-        append(summary)
+        append("$stage $timing · $counts$reads")
+        info.approvalTiming?.let {
+            append("\n검사 대기 ${it.queueMs}ms · 검사 ${it.inspectionMs}ms · 결과 전달 ${it.deliveryMs}ms")
+        }
+        val work = info.breakdown ?: return@buildString
+        if (info.freshReads > 0) append("\n마지막 검사")
         append("\n창 목록 ${work.windowsMs}ms · 앱 확인 ${work.appRootMs}ms · 오버레이 ${work.overlayRootMs}ms")
         if (info.stage.requiresInputTrees) {
             append("\n화면 검사 ${work.treeMs}ms · ${work.visitedNodes}개 확인")
@@ -312,6 +317,7 @@ internal class ThumbOverlayController(
     private val onRunRequest: (Boolean) -> SafetyIssue,
     private val candidateProvider: (refreshWindows: Boolean, active: () -> Boolean, done: (SafetyAssessment) -> Unit) -> Unit,
     private val failureAssessmentProvider: (SafetyIssue) -> SafetyAssessment,
+    private val onDirectionSelected: () -> SafetyIssue,
     private val onConnectApps: (TouchSide, AppPairApproval, () -> Boolean, (SafetyIssue) -> Unit) -> Unit,
     private val onCalibrationStart: () -> SafetyIssue,
     private val onCalibrationSaved: (WindowPair, TouchSide, CalibrationOffset) -> Boolean,
@@ -422,7 +428,11 @@ internal class ThumbOverlayController(
     }
 
     private fun updateThumbState() {
-        val state = if (pairSearch.pending) ThumbUiState("검색", "두 앱 확인 중") else stateProvider()
+        val state = when {
+            pairSearch.approving -> ThumbUiState("확인", "연결 승인 확인 중 · 누르면 취소")
+            pairSearch.pending -> ThumbUiState("검색", "두 앱 확인 중")
+            else -> stateProvider()
+        }
         thumb?.view?.let { view ->
             if (view.text.toString() != state.label) view.text = state.label
             val action = when {
@@ -750,11 +760,14 @@ internal class ThumbOverlayController(
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         column.addView(title)
-        for (notice in pairFailureNotices(snapshot, previous)) {
+        // A successful re-search must put the new choices ahead of old failure details.
+        val notices = pairFailureNotices(snapshot, previous)
+        fun addNotices() = notices.forEach { notice ->
             UiKit.add(column, UiKit.text(context, palette, notice.label, 14f, bold = true), topDp = 4)
             UiKit.add(column, UiKit.text(context, palette, failureGuidance(notice.assessment), 13f), topDp = 3)
             addWindowFeedback(column, notice, previous)
         }
+        if (!snapshot.allowed) addNotices()
         if (snapshot.allowed && pair != null) {
             displayedOrientation = pair.orientation
             val approval = AppPairApproval.fromPair(pair)
@@ -762,7 +775,9 @@ internal class ThumbOverlayController(
             val secondName = appDisplayLabel(context, pair.right.packageName)
             val firstLabel = if (pair.orientation == SplitOrientation.HORIZONTAL) "왼쪽" else "위쪽"
             val secondLabel = if (pair.orientation == SplitOrientation.HORIZONTAL) "오른쪽" else "아래쪽"
-            column.addView(UiKit.text(context, palette, "표시된 앱 두 개와 방향을 확인하고 승인해 주세요. 한 손가락 짧은 탭만 지원합니다.", 13f, secondary = true).apply {
+            val instruction = if (previous == null) "표시된 앱 두 개와 방향을 확인하고 승인해 주세요. 한 손가락 짧은 탭만 지원합니다."
+                else "두 앱을 다시 찾았습니다. 위치와 방향을 확인하고 다시 승인해 주세요."
+            column.addView(UiKit.text(context, palette, instruction, 13f, secondary = true).apply {
                 setPadding(dp(10), dp(0), dp(10), dp(8))
             })
             val identities = UiKit.column(context).apply {
@@ -792,6 +807,7 @@ internal class ThumbOverlayController(
             }) {
                 confirmPair(TouchSide.RIGHT, approval)
             }
+            addNotices()
         }
         if (snapshot.issue == SafetyIssue.INPUT_RECOVERY_REQUIRED || snapshot.issue == SafetyIssue.CAPTURE_UNAVAILABLE ||
             snapshot.issue == SafetyIssue.TOUCH_EXPLORATION_ENABLED) {
@@ -820,6 +836,9 @@ internal class ThumbOverlayController(
                 guidance
         }
         return when (assessment.issue) {
+            SafetyIssue.INPUT_INSPECTION_TIMEOUT -> "화면 검사 시간이 초과되었습니다. 로딩이 끝나면 다시 검색해 주세요. 반복되면 목록이 짧은 화면에서 시도해 주세요."
+            SafetyIssue.INPUT_INSPECTION_INCOMPLETE -> "화면 일부를 읽지 못했습니다. 두 앱을 다시 열고 화면이 다 뜨면 다시 검색해 주세요."
+            SafetyIssue.PAIR_CHANGED -> "앱이나 분할 위치가 바뀌었습니다. 두 앱이 보이도록 맞춘 뒤 다시 검색하고 방향을 확인해 주세요."
             SafetyIssue.ACCESSIBILITY_OVERLAY -> overlayGuidance(assessment)
             SafetyIssue.COVERED_BY_SYSTEM -> "시스템 창이 앱을 덮고 있습니다. 알림창이나 시스템 팝업을 닫고 다시 검색해 주세요."
             SafetyIssue.UNKNOWN_WINDOW -> if (assessment.blockedWindows?.windows?.any { it.samsungReason != null } == true) {
@@ -972,19 +991,19 @@ internal class ThumbOverlayController(
         // not installed until a fresh inspection after removing the menu.
         onMenuVisibilityChanged(true)
         if (thumb !== selectedThumb) return
-        val stopped = onRunRequest(false)
+        val stopped = onDirectionSelected()
         if (stopped != SafetyIssue.NONE) {
             showRequestFailure(PairFailureNotice("직전 연결 승인 실패", failureAssessmentProvider(stopped)))
             return
         }
         closeMenu(notifyVisibility = false)
+        val ticket = pairSearch.begin(approving = true)
+        updateThumbState()
         val confirm = object : Runnable {
             override fun run() {
                 if (pendingPairConfirmation !== this) return
                 pendingPairConfirmation = null
-                if (thumb !== selectedThumb || menu != null || calibrating) return
-                val ticket = pairSearch.begin()
-                updateThumbState()
+                if (thumb !== selectedThumb || menu != null || calibrating || !pairSearch.isCurrent(ticket)) return
                 onConnectApps(side, approval, { pairSearch.isCurrent(ticket) }) { issue ->
                     if (pairSearch.accept(ticket) && thumb === selectedThumb && menu == null && !calibrating) {
                         if (issue == SafetyIssue.NONE) {

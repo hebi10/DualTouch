@@ -626,6 +626,7 @@ class OverlayCaptureRunner : Instrumentation() {
             return
         }
         if (!localTrial || visibleNodes().none { it.pkg == APP && it.text == "현재 상태" }) {
+            if (localTrial) SystemClock.sleep(1500)
             clickControllerButton("내용을 이해하고 계속")
         }
         awaitNode("actual controller home after onboarding") { it.pkg == APP && it.text == "현재 상태" }
@@ -638,6 +639,25 @@ class OverlayCaptureRunner : Instrumentation() {
         awaitNode("actual disabled disclosure accept option") {
             it.pkg == APP && it.text == "동의하고 설정 열기" && !it.enabled
         }
+        if (localTrial) {
+            // Exercise both choices on a clean local AVD, using only visible UI controls.
+            SystemClock.sleep(1800)
+            clickControllerButton("나중에")
+            awaitNode("controller home after declining") { it.pkg == APP && it.text == "현재 상태" }
+            check(!serviceEnabledInSettings())
+            observations.put(JSONObject().put("declined_without_permission", true))
+            SystemClock.sleep(1500)
+            clickControllerButton("접근성 권한 설정")
+            awaitNode("disclosure reopened without consent") {
+                it.pkg == APP && it.text == "동의하고 설정 열기" && !it.enabled
+            }
+            SystemClock.sleep(3000)
+            awaitWithScroll(APP, "end of actual disclosure") {
+                it.text.contains("설치된 앱에서 DualTouch를 직접 켜세요.")
+            }
+            SystemClock.sleep(3000)
+            observations.put(JSONObject().put("disclosure_reopened_and_end_visible", true))
+        }
         val acknowledgement = awaitNode("actual unchecked disclosure acknowledgment") {
             it.pkg == APP && it.className == "android.widget.CheckBox" &&
                 it.text == "내용을 확인했으며 동의합니다" && it.enabled && !it.checked
@@ -647,6 +667,7 @@ class OverlayCaptureRunner : Instrumentation() {
             it.pkg == APP && it.className == "android.widget.CheckBox" &&
                 it.text == "내용을 확인했으며 동의합니다" && it.checked
         }
+        if (localTrial) SystemClock.sleep(1200)
         clickControllerButton("동의하고 설정 열기")
         // Traverse the real system Settings UI, including its confirmation.
         // No settings-put, run-as preference writes, or direct service activation.
@@ -770,6 +791,7 @@ class OverlayCaptureRunner : Instrumentation() {
 
     private fun awaitPairApprovalAfterSearch(): VisibleNode {
         val unverifiedOverlay = "플로팅 창이 어느 앱에 속하는지"
+        val inspectionTimeout = "화면 검사 시간이 초과되었습니다."
         val directions = if (localTrial) {
             setOf(LOCAL_DIRECTIONS.getValue(scenario))
         } else if (usesVerticalSplit) {
@@ -781,8 +803,8 @@ class OverlayCaptureRunner : Instrumentation() {
             val result = awaitNode("pair selection outcome", 12000) {
                 it.pkg == APP && (
                     it.text in directions ||
-                    it.text.contains("화면 구조 검사 시간이 초과되었습니다.") ||
-                    it.text.contains("앱 화면 일부를 확인할 수 없습니다.") ||
+                    it.text.contains(inspectionTimeout) ||
+                    it.text.contains("화면 일부를 읽지 못했습니다.") ||
                     it.text.contains("다른 접근성 오버레이가 있어") ||
                     it.text.contains(unverifiedOverlay) ||
                     it.text.contains("Android가 두 분할 앱 중 입력을 받을 창을 확인하지 못했습니다.") ||
@@ -794,7 +816,7 @@ class OverlayCaptureRunner : Instrumentation() {
                     .put("candidate_outcome", "direction_visible"))
                 return result
             }
-            val timeout = result.text.contains("화면 구조 검사 시간이 초과되었습니다.")
+            val timeout = result.text.contains(inspectionTimeout)
             val overlayBlocked = result.text.contains("다른 접근성 오버레이가 있어")
             val ownerUnknown = result.text.contains(unverifiedOverlay)
             val focusMissing = result.text.contains("입력을 받을 창을 확인하지 못했습니다.")

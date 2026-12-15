@@ -9,9 +9,23 @@ internal class DispatchBudget(private val startedAt: Long, durationMs: Long) {
     fun snapshot(generation: DispatchGeneration, now: Long): DispatchSnapshot? =
         if (startedAt >= 0L && now >= startedAt && now < deadline) generation.snapshot(deadline) else null
 
+    // Timers cannot send input. Query live Android permission and window state
+    // when the actual inspection starts, and again at submission.
+    fun replicaStep(generation: DispatchGeneration, token: Long, sessionEnd: Long, now: Long,
+                    checkAt: Long, draining: Boolean): ReplicaStep = when {
+        !generation.valid(token) -> ReplicaStep.CANCELED
+        now >= sessionEnd -> ReplicaStep.EXPIRE_SESSION
+        now >= deadline -> ReplicaStep.TIMEOUT
+        now < checkAt -> ReplicaStep.WAIT
+        draining -> ReplicaStep.DRAIN
+        else -> ReplicaStep.INSPECT
+    }
+
     fun nextWindowCheckAt(generation: DispatchGeneration, quietMs: Long, maxWaitMs: Long): Long =
         minOf(deadline, generation.nextWindowCheckAt(startedAt, quietMs, maxWaitMs))
 }
+
+internal enum class ReplicaStep { CANCELED, EXPIRE_SESSION, TIMEOUT, WAIT, DRAIN, INSPECT }
 
 internal enum class DispatchPermission {
     ALLOWED,

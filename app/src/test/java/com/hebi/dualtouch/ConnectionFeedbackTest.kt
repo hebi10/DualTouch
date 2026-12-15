@@ -1,5 +1,6 @@
 package com.hebi.dualtouch
 
+import com.hebi.dualtouch.core.ApprovalTiming
 import com.hebi.dualtouch.core.ConnectionDiagnostics
 import com.hebi.dualtouch.core.ConnectionStage
 import com.hebi.dualtouch.core.InspectionBreakdown
@@ -74,6 +75,17 @@ class ConnectionFeedbackTest {
         val approval = PairFailureNotice("직전 연결 승인 실패",
             problem.copy(diagnostics = diagnostics.copy(stage = ConnectionStage.APPROVAL)))
         assertEquals(listOf(later, approval.assessment), pairFailureNotices(later, approval).map { it.assessment })
+    }
+
+    @Test fun approvalDistinguishesChangingScreensFromIncompleteAndSlowChecks() {
+        val result = SafetyAssessment(null, SafetyIssue.APPROVAL_SCREEN_CHANGED,
+            diagnostics = diagnostics.copy(stage = ConnectionStage.APPROVAL, freshReads = 2))
+        assertTrue(requireNotNull(connectionInspectionSummary(result)).contains("재검사 2회"))
+        assertFalse(shouldRefreshPairSearch(result))
+        val late = result.copy(diagnostics = diagnostics.copy(stage = ConnectionStage.APPROVAL,
+            elapsedMs = 515, timedOut = true, approvalTiming = ApprovalTiming(16, 484, 15)))
+        assertTrue(requireNotNull(connectionInspectionSummary(late))
+            .contains("검사 대기 16ms · 검사 484ms · 결과 전달 15ms"))
     }
 
     @Test fun diagnosticsSeparateSlowIdentificationFromPartialTreeScans() {

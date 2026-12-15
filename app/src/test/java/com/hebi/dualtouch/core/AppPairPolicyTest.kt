@@ -133,6 +133,90 @@ class AppPairPolicyTest {
         assertFalse(verify(listOf(first, cutout, strip, divider), approval).allowed)
     }
 
+    @Test fun coveredStripsAcrossTheDividerMidpointKeepTheSamePanesOnBothAxes() {
+        val upper = ScreenRect(0, 48, 1020, 550)
+        val lower = ScreenRect(0, 570, 1020, 1100)
+        for ((firstBounds, secondBounds, dividerBounds) in listOf(
+            Triple(left, right, ScreenRect(500, 48, 520, 1100)),
+            Triple(upper, lower, ScreenRect(0, 550, 1020, 570)),
+        )) {
+            val (first, second) = pair().zip(listOf(firstBounds, secondBounds)).map { (app, bounds) ->
+                app.copy(bounds = bounds, zOrder = 6, touchableRegion = listOf(bounds))
+            }
+            val divider = ObservedWindow(WindowLayer.SPLIT_DIVIDER, null, dividerBounds)
+            val approval = AppPairApproval("com.example.notes", "com.example.browser",
+                17, 29, 0, firstBounds, secondBounds)
+            val maxSpan = if (firstBounds == left) 210 else 204
+            for (span in listOf(48, 49, 96, maxSpan - 1, maxSpan, maxSpan + 1)) {
+                for (pane in listOf(first, second)) {
+                    val bounds = if (firstBounds == left) {
+                        pane.bounds.copy(top = 550, bottom = 550 + span)
+                    } else {
+                        pane.bounds.copy(left = 486, right = 486 + span)
+                    }
+                    val strip = pane.copy(windowId = 41, focused = false, zOrder = 4,
+                        bounds = bounds, touchableRegion = listOf(bounds))
+                    val windows = listOf(strip, second, first, divider)
+                    val found = AppPairPolicy.discover(windows, owner, workArea)
+                    if (span <= maxSpan) {
+                        assertEquals("strip $bounds", SafetyIssue.NONE, found.issue)
+                        assertEquals(approval, AppPairApproval.fromPair(requireNotNull(found.pair)))
+                        assertTrue(verify(windows, approval).allowed)
+                    } else {
+                        assertEquals(ExtraAppWindowBlockReason.MULTIPLE_SPLIT_CANDIDATES, found.extraAppWindows?.reason)
+                        assertFalse(verify(windows, approval).allowed)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun anotherBackgroundWindowCannotProveTheStripBelongsToTheCoveringPane() {
+        val (first, second) = pair().map { it.copy(zOrder = 6, touchableRegion = listOf(it.bounds)) }
+        val divider = ObservedWindow(WindowLayer.SPLIT_DIVIDER, null, ScreenRect(500, 48, 520, 1100))
+        val bounds = ScreenRect(520, 550, 960, 599)
+        val strip = first.copy(windowId = 41, focused = false, zOrder = 4,
+            bounds = bounds, touchableRegion = listOf(bounds))
+        // The matching owner is behind the right pane and is not itself a split candidate.
+        val middleBounds = ScreenRect(509, 48, 980, 1100)
+        val middle = strip.copy(windowId = 42, zOrder = 5, bounds = middleBounds, touchableRegion = listOf(middleBounds))
+        val windows = listOf(strip, middle, first, second, divider)
+        assertFalse(AppPairPolicy.discover(windows, owner, workArea).allowed)
+        assertFalse(verify(windows, AppPairApproval.fromPair(requireNotNull(select(pair()).pair))).allowed)
+    }
+
+    @Test fun midpointStripMustBeCompletelyBehindItsOwnPaneAndStillPassInputChecks() {
+        val (first, second) = pair().map { it.copy(zOrder = 6, touchableRegion = listOf(it.bounds)) }
+        val divider = ObservedWindow(WindowLayer.SPLIT_DIVIDER, null, ScreenRect(500, 48, 520, 1100))
+        val bounds = right.copy(top = 550, bottom = 599)
+        val strip = second.copy(windowId = 41, zOrder = 4, bounds = bounds, touchableRegion = listOf(bounds))
+        val exposed = bounds.copy(left = 519)
+        val large = right.copy(top = 150, bottom = 1000)
+        val approval = AppPairApproval.fromPair(requireNotNull(select(pair()).pair))
+        for (unsafe in listOf(
+            strip.copy(zOrder = 7), strip.copy(zOrder = 6), strip.copy(focused = true),
+            strip.copy(packageName = first.packageName), strip.copy(packageName = "com.example.other"),
+            strip.copy(touchableRegion = null), strip.copy(pictureInPicture = true),
+            strip.copy(bounds = exposed, touchableRegion = listOf(exposed)),
+            strip.copy(bounds = large, touchableRegion = listOf(large)),
+            strip.copy(bounds = right, touchableRegion = listOf(right)),
+        )) {
+            val windows = listOf(first, second, unsafe, divider)
+            assertFalse(AppPairPolicy.discover(windows, owner, workArea).allowed)
+            assertFalse(verify(windows, approval).allowed)
+        }
+        val gap = second.copy(touchableRegion = listOf(right.copy(bottom = 574), right.copy(top = 575)))
+        assertFalse(verify(listOf(first, gap, strip, divider), approval).allowed)
+        for ((inspection, issue) in listOf(
+            InputInspection.SENSITIVE to SafetyIssue.SENSITIVE_INPUT,
+            InputInspection.TIME_BUDGET_EXCEEDED to SafetyIssue.INPUT_INSPECTION_TIMEOUT,
+        )) {
+            val windows = listOf(first, second, strip.copy(inputInspection = inspection), divider)
+            assertEquals(issue, AppPairPolicy.discover(windows, owner, workArea).issue)
+            assertEquals(issue, verify(windows, approval).issue)
+        }
+    }
+
     @Test fun aSparseSystemFrameLeavesTheGapClearButNeverAllowsTouchesOnTheFrame() {
         val targets = pair().map { it.copy(zOrder = 5, touchableRegion = listOf(it.bounds)) }
         val bars = listOf(workArea.usable.copy(bottom = 84), workArea.usable.copy(top = 1060))
