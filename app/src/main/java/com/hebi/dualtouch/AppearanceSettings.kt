@@ -2,6 +2,8 @@ package com.hebi.dualtouch
 
 import android.content.Context
 
+private const val DISCLOSURE_VERSION = 3
+
 data class TouchAppearance(
     val thumbSizeDp: Int = 56,
     val thumbColor: Int = 0xFF292929.toInt(),
@@ -99,11 +101,11 @@ class AppearanceSettings(context: Context) {
 
     var accessibilityDisclosureAccepted: Boolean
         get() = preferences.getBoolean("accessibility_disclosure_accepted", false) &&
-            preferences.getInt("accessibility_disclosure_version", 0) == 2
+            preferences.getInt("accessibility_disclosure_version", 0) == DISCLOSURE_VERSION
         set(value) {
             preferences.edit()
                 .putBoolean("accessibility_disclosure_accepted", value)
-                .putInt("accessibility_disclosure_version", if (value) 2 else 0)
+                .putInt("accessibility_disclosure_version", if (value) DISCLOSURE_VERSION else 0)
                 .apply()
         }
 

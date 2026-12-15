@@ -49,6 +49,22 @@ class DispatchBudgetTest {
         assertNull(replica.snapshot(session, now = 2_501L))
     }
 
+    @Test fun settlingAndDrainingDoNotQueryAndroidBeforeTheMandatoryReplicaCheck() {
+        val generation = DispatchGeneration()
+        val token = generation.current()
+        val budget = DispatchBudget(1000, 500)
+        fun next(now: Long, draining: Boolean = true, sessionEnd: Long = 2000) =
+            budget.replicaStep(generation, token, sessionEnd, now, 1160, draining)
+        assertEquals(ReplicaStep.WAIT, next(1064))
+        assertEquals(ReplicaStep.DRAIN, next(1160))
+        assertEquals(ReplicaStep.INSPECT, next(1161, draining = false))
+        assertEquals(ReplicaStep.EXPIRE_SESSION, next(1161, draining = false, sessionEnd = 1161))
+        assertEquals(ReplicaStep.TIMEOUT, next(1500, draining = false))
+        generation.invalidate()
+        assertEquals(ReplicaStep.CANCELED, next(1161, draining = false))
+        assertEquals(ReplicaStep.CANCELED, next(2001))
+    }
+
     @Test fun expiredDeliveryRequiresManualRestartAndWarnsAboutAPartialTap() {
         val issue = SafetyIssue.TAP_DELIVERY_TIMEOUT
         val state = ThumbUiState.resolve(connected = true, running = false, processing = false,

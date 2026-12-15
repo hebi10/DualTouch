@@ -161,6 +161,20 @@ class ConnectionChecksTest {
         assertFalse(isOwnOverlay(true, -1, 0, true, listOf(AttachedOverlay(-1, 0))))
     }
 
+    @Test fun directionSelectionIsPendingFromMenuDismissalThroughTheNewInspection() {
+        val search = PairSearch()
+        val request = search.begin(approving = true)
+        assertTrue(search.approving)
+        assertTrue(search.pending)
+        search.cancel()
+        assertFalse(search.approving)
+        val replacement = search.begin()
+        assertFalse(search.approving)
+        assertFalse(search.accept(request))
+        assertTrue(search.accept(replacement))
+        assertFalse(search.pending)
+    }
+
     @Test fun latePickerResultsCannotReopenMenusOrReplaceANewerSearch() {
         val search = PairSearch()
         val dismissed = search.begin()

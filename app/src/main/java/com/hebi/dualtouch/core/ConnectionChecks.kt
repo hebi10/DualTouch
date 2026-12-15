@@ -15,6 +15,8 @@ data class InspectionBreakdown(
     val missingChildren: Int,
 )
 
+data class ApprovalTiming(val queueMs: Long, val inspectionMs: Long, val deliveryMs: Long)
+
 /** On-device feedback only. No identifiers, window text or coordinates. */
 data class ConnectionDiagnostics(
     val stage: ConnectionStage,
@@ -25,6 +27,8 @@ data class ConnectionDiagnostics(
     val unknownOverlayOwner: Boolean,
     val confirmedForeignOverlay: Boolean,
     val breakdown: InspectionBreakdown? = null,
+    val freshReads: Int = 0,
+    val approvalTiming: ApprovalTiming? = null,
 )
 
 internal fun failedConnectionRead(
@@ -132,6 +136,70 @@ internal fun mayAwaitMenuRemoval(
     return unknownOverlay || apps.none { it.focused }
 }
 
+/**
+ * Decisions stay on the main thread. The worker only marks two timing boundaries.
+ * Null from finish requests a new full read, never an approval.
+ * Every revision must be accounted for by a presentation event on a selected pane.
+ * An unrelated event, a rejected read or a changed session ends the request.
+ */
+internal class ApprovalRead(
+    private val selected: AppPairApproval,
+    private val generation: DispatchGeneration,
+    private val startedAt: Long,
+    val deadline: Long,
+) {
+    private var snapshot = generation.snapshot(deadline)
+    private var presentationEvents = 0L
+    private var freshReads = 0
+
+    private var queuedAt = startedAt
+    private var timing = ApprovalTiming(0, 0, 0)
+    @Volatile private var readingAt = Long.MAX_VALUE
+    @Volatile private var postingAt = Long.MAX_VALUE
+
+    fun readStarted(now: Long) { readingAt = now }
+    fun readFinished(now: Long) { postingAt = now }
+
+    // If a deadline fired while still waiting for Android, account for just
+    // the time spent so far. Timings are diagnostic and never extend validity.
+    private fun measure(now: Long) {
+        val posted = minOf(postingAt, now)
+        val started = minOf(readingAt, posted)
+        timing = ApprovalTiming(
+            timing.queueMs + (started - queuedAt),
+            timing.inspectionMs + (posted - started),
+            timing.deliveryMs + (now - posted),
+        )
+    }
+
+    fun notePresentation(windowId: Int, owner: String?) {
+        if (owner.isNullOrBlank() || windowId < 0) return
+        if ((windowId == selected.leftWindowId && owner == selected.leftPackage) ||
+            (windowId == selected.rightWindowId && owner == selected.rightPackage)) {
+            presentationEvents++
+        }
+    }
+
+    fun finish(result: SafetyAssessment, now: Long): SafetyAssessment? {
+        measure(now)
+        val checked = result.forApproval(selected, generation, snapshot, startedAt, now)
+        if (result.allowed && checked.issue == SafetyIssue.APPROVAL_SCREEN_CHANGED &&
+            presentationEvents > 0 && freshReads < 2) {
+            val current = generation.snapshot(deadline)
+            if (current.windowRevision - snapshot.windowRevision == presentationEvents) {
+                snapshot = current
+                presentationEvents = 0
+                freshReads++
+                queuedAt = now
+                readingAt = Long.MAX_VALUE
+                postingAt = Long.MAX_VALUE
+                return null
+            }
+        }
+        return checked.copy(diagnostics = checked.diagnostics?.copy(freshReads = freshReads, approvalTiming = timing))
+    }
+}
+
 /** A successful worker read is usable only by this selection, in the original session. */
 internal fun SafetyAssessment.forApproval(
     selected: AppPairApproval,
@@ -148,7 +216,8 @@ internal fun SafetyAssessment.forApproval(
         diagnostics?.stage != ConnectionStage.APPROVAL -> SafetyIssue.INPUT_INSPECTION_INCOMPLETE
         !selected.matches(requireNotNull(pair)) -> SafetyIssue.PAIR_CHANGED
         expired -> SafetyIssue.INPUT_INSPECTION_TIMEOUT
-        !generation.valid(snapshot, now) -> SafetyIssue.INPUT_INSPECTION_INCOMPLETE
+        !generation.valid(snapshot.token) -> SafetyIssue.INPUT_INSPECTION_INCOMPLETE
+        !generation.valid(snapshot, now) -> SafetyIssue.APPROVAL_SCREEN_CHANGED
         else -> return copy(diagnostics = timing)
     }
     return copy(pair = null, issue = failure, diagnostics = timing)

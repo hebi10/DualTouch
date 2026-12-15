@@ -44,12 +44,13 @@ import com.hebi.dualtouch.core.planWindowInspection
 import com.hebi.dualtouch.core.MENU_SETTLE_MS
 import com.hebi.dualtouch.core.assessConnection
 import com.hebi.dualtouch.core.failedConnectionRead
-import com.hebi.dualtouch.core.forApproval
+import com.hebi.dualtouch.core.ApprovalRead
 import com.hebi.dualtouch.core.mayAwaitMenuRemoval
 import com.hebi.dualtouch.core.withDiagnostics
 import com.hebi.dualtouch.core.InputInspection
 import com.hebi.dualtouch.core.DispatchGeneration
 import com.hebi.dualtouch.core.DispatchBudget
+import com.hebi.dualtouch.core.ReplicaStep
 import com.hebi.dualtouch.core.DispatchPermission
 import com.hebi.dualtouch.core.DispatchSnapshot
 import com.hebi.dualtouch.core.GestureFlight
@@ -118,6 +119,29 @@ internal fun isPaneFocusUpdate(
         (windowId == pair.right.windowId && owner == pair.right.packageName)
 }
 
+/**
+ * WindowManager may omit a package on focus / layer changes. Between the completed
+ * direct tap and the replica, capture is off and a full pair check is compulsory.
+ * Only these notifications for the known pane IDs can share that check. A missing
+ * owner here is never proof of identity for authorizing a tap.
+ */
+internal fun mayAwaitReplicaInspection(
+    pair: WindowPair, kind: Int, changes: Int, windowId: Int, owner: String?, password: Boolean,
+    progress: TapProgress?,
+): Boolean {
+    if (progress != TapProgress.DIRECT_COMPLETED || kind != AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+        password || windowId < 0 || changes == 0) return false
+    val allowed = AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or AccessibilityEvent.WINDOWS_CHANGE_FOCUSED or
+        AccessibilityEvent.WINDOWS_CHANGE_LAYER
+    if (changes and allowed.inv() != 0) return false
+    val pane = when (windowId) {
+        pair.left.windowId -> pair.left
+        pair.right.windowId -> pair.right
+        else -> return false
+    }
+    return owner == null || owner == pane.packageName
+}
+
 class TouchMirrorService : AccessibilityService() {
     companion object {
         var current: TouchMirrorService? = null
@@ -140,6 +164,7 @@ class TouchMirrorService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     // Only read the pair on this worker. The service thread owns authorization and input.
     private var searchWorker: Handler? = null
+    private var pendingApproval: ApprovalRead? = null
     private val contentRefresh = Runnable { checkActiveWindows() }
     private val readyTimeout = Runnable { stop("테스트 창 준비 시간이 초과되었습니다.") }
     private val activeTimeout = Runnable(::expireInputSession)
@@ -302,41 +327,66 @@ class TouchMirrorService : AccessibilityService() {
             !armed || mode != MirrorMode.THUMB || !menuPaused || capturing || captureFaulted || !environmentAllowsInput()
         ) SafetyIssue.CAPTURE_UNAVAILABLE else null
         blocker()?.let { done(SafetyAssessment(null, it)); return }
-        val attached = attachedOverlays()
         val requested = SystemClock.uptimeMillis()
-        val snapshot = dispatchGeneration.snapshot(requested + INSPECTION_BUDGET_MS)
+        val approval = selection?.let {
+            ApprovalRead(it, dispatchGeneration, requested, requested + INSPECTION_BUDGET_MS)
+        }
+        pendingApproval = approval
         val worker = searchWorker ?: Handler(HandlerThread("DualTouch-Search").apply { start() }.looper)
             .also { searchWorker = it }
-        // Only the latest picker can consume a result. An in-flight framework call
-        // cannot be canceled, so the controller also checks its ticket on delivery.
+        // An in-flight framework call cannot be canceled. Only the latest picker
+        // ticket can consume a result or request another inspection.
         worker.removeCallbacksAndMessages(null)
-        val queued = worker.post read@{
-            if (!active()) return@read
-            val started = SystemClock.uptimeMillis()
-            val result = try {
-                if (selection != null && started >= snapshot.deadline) {
-                    failedConnectionRead(stage, started - requested, expired = true)
-                } else {
-                    readConnection(stage, selection, attached, active,
-                        validUntil = if (selection != null) snapshot.deadline else Long.MAX_VALUE)
+        // A framework call can outlive its budget. Do not keep the UI waiting for
+        // it or let its eventual answer revive the already consumed picker ticket.
+        val timeout = approval?.let { attempt ->
+            Runnable {
+                if (pendingApproval === attempt && active()) {
+                    pendingApproval = null
+                    val now = SystemClock.uptimeMillis()
+                    val failure = failedConnectionRead(stage, now - requested, expired = true)
+                    done(requireNotNull(attempt.finish(failure, now)))
                 }
-            } catch (_: RuntimeException) {
-                val elapsed = SystemClock.uptimeMillis() - started
-                failedConnectionRead(stage, elapsed, elapsed >= INSPECTION_BUDGET_MS)
-            }
-            if (!active()) return@read
-            handler.post {
-                if (searchWorker === worker && active()) {
-                    val blocked = blocker()
-                    done(when {
-                        blocked != null -> SafetyAssessment(null, blocked)
-                        selection == null -> result
-                        else -> result.forApproval(selection, dispatchGeneration, snapshot, requested, SystemClock.uptimeMillis())
-                    })
-                }
-            }
+            }.also { handler.postAtTime(it, attempt.deadline) }
         }
-        if (!queued && active()) done(SafetyAssessment(null, SafetyIssue.CAPTURE_UNAVAILABLE))
+        fun complete(result: SafetyAssessment) {
+            timeout?.let { handler.removeCallbacks(it) }
+            pendingApproval = null
+            done(result)
+        }
+        fun inspect() {
+            val attached = attachedOverlays()
+            val deadline = approval?.deadline ?: Long.MAX_VALUE
+            val queued = worker.post read@{
+                if (!active()) return@read
+                val started = SystemClock.uptimeMillis()
+                approval?.readStarted(started)
+                val result = try {
+                    if (started >= deadline) {
+                        failedConnectionRead(stage, started - requested, expired = true)
+                    } else {
+                        readConnection(stage, selection, attached, active, validUntil = deadline)
+                    }
+                } catch (_: RuntimeException) {
+                    val now = SystemClock.uptimeMillis()
+                    failedConnectionRead(stage, now - started, now >= deadline || now - started >= INSPECTION_BUDGET_MS)
+                }
+                approval?.readFinished(SystemClock.uptimeMillis())
+                if (!active()) return@read
+                handler.post deliver@{
+                    if (searchWorker !== worker || !active() || pendingApproval !== approval) return@deliver
+                    val blocked = blocker()
+                    if (blocked != null) complete(SafetyAssessment(null, blocked))
+                    else if (approval == null) complete(result)
+                    else {
+                        val checked = approval.finish(result, SystemClock.uptimeMillis())
+                        if (checked == null) inspect() else complete(checked)
+                    }
+                }
+            }
+            if (!queued && active()) complete(SafetyAssessment(null, SafetyIssue.CAPTURE_UNAVAILABLE))
+        }
+        inspect()
     }
 
     private fun readConnection(
@@ -401,13 +451,9 @@ class TouchMirrorService : AccessibilityService() {
         return assessment
     }
 
-    private fun connectVisibleApps(
-        side: TouchSide, displayedPair: AppPairApproval, active: () -> Boolean, done: (SafetyIssue) -> Unit,
-    ) {
-        if (!active()) return
-        if (!armed || mode != MirrorMode.THUMB || !menuPaused || thumbRunning || capturing ||
-            dispatching || captureFaulted) return done(SafetyIssue.CAPTURE_UNAVAILABLE)
-        // Replacing a direction revokes the old authorization, including on cancel or denial.
+    private fun beginDirectionSelection(): SafetyIssue {
+        // Revoke before the menu disappears, including if the user cancels during settling.
+        val stopped = requestThumbRunning(false)
         handler.removeCallbacks(contentRefresh)
         resetMenuSettle()
         dispatchGeneration.invalidate()
@@ -415,6 +461,19 @@ class TouchMirrorService : AccessibilityService() {
         activeWindowPair = null
         approvedAppPair = null
         lastFailedRequest = null
+        if (stopped == SafetyIssue.NONE) {
+            lastThumbIssue = null
+            statusText = "두 앱을 확인하는 중입니다."
+        }
+        return stopped
+    }
+
+    private fun connectVisibleApps(
+        side: TouchSide, displayedPair: AppPairApproval, active: () -> Boolean, done: (SafetyIssue) -> Unit,
+    ) {
+        if (!active()) return
+        if (!armed || mode != MirrorMode.THUMB || !menuPaused || thumbRunning || capturing ||
+            dispatching || captureFaulted || approvedAppPair != null) return done(SafetyIssue.CAPTURE_UNAVAILABLE)
         readPairAsync(ConnectionStage.APPROVAL, displayedPair, active) { assessment ->
             if (active()) done(applyApproval(side, displayedPair, assessment))
         }
@@ -423,6 +482,14 @@ class TouchMirrorService : AccessibilityService() {
     private fun applyApproval(
         side: TouchSide, displayedPair: AppPairApproval, assessment: SafetyAssessment,
     ): SafetyIssue {
+        if (inspectionDiagnosticsEnabled) {
+            val info = assessment.diagnostics
+            info?.approvalTiming?.let { times ->
+                android.util.Log.i("DualTouchApproval", "total_ms=${info.elapsedMs} queue_ms=${times.queueMs} " +
+                    "inspection_ms=${times.inspectionMs} delivery_ms=${times.deliveryMs} " +
+                    "fresh_reads=${info.freshReads} outcome=${assessment.issue.name}")
+            }
+        }
         val pair = assessment.pair
         if (!assessment.allowed || pair == null) {
             lastFailedRequest = assessment
@@ -480,6 +547,7 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun setMenuVisible(visible: Boolean) {
+        pendingApproval = null
         if (!visible && !menuPaused) return
         resetMenuSettle()
         if (armed && !thumbRunning && approvedAppPair != null) {
@@ -614,6 +682,7 @@ class TouchMirrorService : AccessibilityService() {
             failureAssessmentProvider = { issue ->
                 lastFailedRequest?.takeIf { it.issue == issue } ?: SafetyAssessment(null, issue)
             },
+            onDirectionSelected = ::beginDirectionSelection,
             onConnectApps = ::connectVisibleApps,
             onCalibrationStart = ::prepareCalibration,
             onCalibrationSaved = ::saveCalibration,
@@ -703,6 +772,7 @@ class TouchMirrorService : AccessibilityService() {
         thumbRunning = false
         thumbRunExpired = false
         menuPaused = false
+        pendingApproval = null
         searchWorker?.removeCallbacksAndMessages(null)
         val previousOverlay = overlay
         overlay = null
@@ -778,12 +848,25 @@ class TouchMirrorService : AccessibilityService() {
             // replica read or capture restoration. It still invalidates a read already in flight.
             val pair = activeWindowPair
             if (mode == MirrorMode.THUMB && !capturing && pair != null && event != null &&
-                (tapProgress == TapProgress.DIRECT_SUBMITTED || tapProgress == TapProgress.DIRECT_COMPLETED) &&
-                isPaneFocusUpdate(pair, event.eventType, event.windowChanges, event.windowId,
-                    event.packageName?.toString(), event.isPassword)) return
+                (tapProgress == TapProgress.DIRECT_SUBMITTED || tapProgress == TapProgress.DIRECT_COMPLETED)) {
+                val owner = event.packageName?.toString()
+                if (isPaneFocusUpdate(pair, event.eventType, event.windowChanges, event.windowId,
+                        owner, event.isPassword)) return
+                if (mayAwaitReplicaInspection(pair, event.eventType, event.windowChanges, event.windowId,
+                        owner, event.isPassword, tapProgress)) {
+                    if (inspectionDiagnosticsEnabled) {
+                        android.util.Log.i("DualTouchInspection", "layout deferred_to_replica")
+                    }
+                    return
+                }
+            }
         } else {
             // A result still on the approval worker must not survive a changed window.
             dispatchGeneration.windowsChanged(SystemClock.uptimeMillis(), extendsReplicaQuiet = false)
+            if (contentChange != null && !contentChange.isPassword &&
+                isPresentationOnlyContentChange(contentChange.contentChangeTypes)) {
+                pendingApproval?.notePresentation(contentChange.windowId, contentChange.packageName?.toString())
+            }
             // No input is possible while choosing a new pair. Avoid an idle read racing the worker.
             if (mode == MirrorMode.THUMB && !thumbRunning && menuPaused && !capturing &&
                 approvedAppPair == null && overlay?.isReadingPair == true) return
@@ -914,6 +997,7 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (!armed && interceptedVolumeDown == null) return false
         if (event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
         if (interceptedVolumeDown == event.downTime) {
             if (event.action == KeyEvent.ACTION_UP) interceptedVolumeDown = null
@@ -1165,21 +1249,20 @@ class TouchMirrorService : AccessibilityService() {
         val verify = object : Runnable {
             private var drainPending = !recheck
             override fun run() {
-                if (!allowDispatch(token) {
-                    stop("원래 탭 이후 입력 상태가 바뀌어 자동 탭을 생략했습니다.")
-                }) return
                 val checkAt = nextCheckAt()
                 val now = SystemClock.uptimeMillis()
-                when {
-                    now >= budget.deadline -> stopForInspection(SafetyIssue.TAP_DELIVERY_TIMEOUT)
-                    now < checkAt -> handler.postAtTime(this, checkAt)
-                    drainPending -> {
+                when (budget.replicaStep(dispatchGeneration, token, inputDeadline, now, checkAt, drainPending)) {
+                    ReplicaStep.CANCELED -> return
+                    ReplicaStep.EXPIRE_SESSION -> expireInputSession()
+                    ReplicaStep.TIMEOUT -> stopForInspection(SafetyIssue.TAP_DELIVERY_TIMEOUT)
+                    ReplicaStep.WAIT -> handler.postAtTime(this, checkAt)
+                    ReplicaStep.DRAIN -> {
                         // A delayed timer may precede already queued focus/stop callbacks.
                         // Yield once, then check both the session and the original clock again.
                         drainPending = false
                         handler.post(this)
                     }
-                    else -> replayReplica(replica, token, budget, recheck)
+                    ReplicaStep.INSPECT -> replayReplica(replica, token, budget, recheck)
                 }
             }
         }
@@ -1736,11 +1819,19 @@ class TouchMirrorService : AccessibilityService() {
                     shouldContinue = { active() && SystemClock.uptimeMillis() < deadline },
                     children = { node ->
                         val count = node.childCount
-                        (0 until count).asSequence().map { child ->
-                            val item = readAppNode(deadline, childPrefetch(child, count)) { node.getChild(child, it) }
-                            if (timing != null && item == null) timing.missingChildren++
-                            item
-                        }.iterator()
+                        // Most nodes are leaves. Avoid creating a range, sequence and
+                        // mapping closure for each node; never fetch unvisited children.
+                        if (count == 0) emptyList<AccessibilityNodeInfo>().iterator()
+                        else object : Iterator<AccessibilityNodeInfo?> {
+                            private var nextChild = 0
+                            override fun hasNext() = nextChild < count
+                            override fun next(): AccessibilityNodeInfo? {
+                                val child = nextChild++
+                                val item = readAppNode(deadline, childPrefetch(child, count)) { node.getChild(child, it) }
+                                if (timing != null && item == null) timing.missingChildren++
+                                return item
+                            }
+                        }
                     },
                 )
             }

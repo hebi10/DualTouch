@@ -43,10 +43,12 @@ internal fun isOwnOverlay(
 
 /** Main-thread request tokens keep canceled or superseded searches out of the picker. */
 internal class PairSearch {
-    @Volatile private var current: Any? = null
+    private class Ticket(val approving: Boolean)
+    @Volatile private var current: Ticket? = null
     val pending get() = current != null
+    val approving get() = current?.approving == true
 
-    fun begin(): Any = Any().also { current = it }
+    fun begin(approving: Boolean = false): Any = Ticket(approving).also { current = it }
     fun cancel() { current = null }
     fun isCurrent(request: Any) = current === request
     fun accept(request: Any): Boolean {
