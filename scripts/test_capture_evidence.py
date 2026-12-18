@@ -44,11 +44,12 @@ class RepeatedProbeTest(unittest.TestCase):
                 dict(cycle=cycle, complex_reapproval_verified=True, nested_probe_labels=48,
                      same_split_windows=True),
             ])
-            self.commands.append(dict(cycle=cycle, press_ok=True, release_ok=True))
+        for cycle, tap, before, after in ((1, 1, 0, 1), (1, 2, 1, 2), (2, 1, 2, 3), (2, 2, 3, 4)):
+            self.commands.append(dict(cycle=cycle, tap=tap, press_ok=True, release_ok=True))
             self.proofs.append(dict(
-                cycle=cycle, upper_package="com.hebi.dualtouch.probeleft",
-                lower_package="com.hebi.dualtouch.proberight", upper_center_before=cycle - 1,
-                lower_center_before=cycle - 1, upper_center_after=cycle, lower_center_after=cycle,
+                cycle=cycle, tap=tap, upper_package="com.hebi.dualtouch.probeleft",
+                lower_package="com.hebi.dualtouch.proberight", upper_center_before=before,
+                lower_center_before=before, upper_center_after=after, lower_center_after=after,
                 approved_window_identity_preserved=True, duplicate_observation_ms=1500,
                 session_expired=True,
             ))
@@ -67,8 +68,10 @@ class RepeatedProbeTest(unittest.TestCase):
                 verify_reapproval_cycles(events)
 
     def test_one_sided_duplicate_or_early_stop_in_either_session_fails(self):
-        for index in range(2):
+        for index in range(4):
             for change in (dict(lower_center_after=index), dict(upper_center_after=index + 2),
+                           dict(upper_center_after=index), dict(lower_center_after=index + 2),
+                           dict(lower_center_before=index + 1), dict(approved_window_identity_preserved=False),
                            dict(session_expired=False), dict(duplicate_observation_ms=1499)):
                 proofs = self.proofs.copy()
                 proofs[index] = dict(proofs[index], **change)
@@ -76,20 +79,32 @@ class RepeatedProbeTest(unittest.TestCase):
                     verify_touch_cycles(self.commands, proofs, self.timings)
 
     def test_failed_or_repeated_host_touch_cannot_pass(self):
-        one, two = self.commands
-        for commands in ([one], [one, one], [one, dict(two, release_ok=False)]):
+        one, two, three, four = self.commands
+        for commands in ([one, three], [one, one, three, four], [one, two, four, three],
+                         [one, dict(two, release_ok=False), three, four], [one, two, three, dict(four, press_ok=False)]):
             with self.assertRaises(AssertionError):
                 verify_touch_cycles(commands, self.proofs, self.timings)
 
+    def test_missing_or_repeated_second_tap_proof_cannot_pass(self):
+        one, two, three, four = self.proofs
+        for proofs in ([one, three], [one, two, three], [one, dict(two, tap=1), three, four],
+                       [one, two, three, dict(four, cycle=1)]):
+            with self.assertRaises(AssertionError):
+                verify_touch_cycles(self.commands, proofs, self.timings)
+
     def test_only_one_touch_per_complete_marker_and_no_retry_after_failure(self):
         marker = b"INSTRUMENTATION_STATUS: dualtouch_touch_ready=source:vertical-touch"
-        first, second = marker + b":1\r\n", marker + b":2\n"
+        first, second = marker + b":1:1\r\n", marker + b":1:2\n"
+        third, fourth = marker + b":2:1\n", marker + b":2:2\n"
         self.assertIsNone(pending_touch_cycle(first[:-1], marker, []))
-        self.assertEqual(pending_touch_cycle(first, marker, []), 1)
+        self.assertEqual(pending_touch_cycle(first, marker, []), (1, 1))
         self.assertIsNone(pending_touch_cycle(first, marker, self.commands[:1]))
-        self.assertEqual(pending_touch_cycle(first + second, marker, self.commands[:1]), 2)
-        self.assertIsNone(pending_touch_cycle(first + second, marker, self.commands))
-        for stream in (second, first + first, first + second + second):
+        self.assertEqual(pending_touch_cycle(first + second, marker, self.commands[:1]), (1, 2))
+        self.assertEqual(pending_touch_cycle(first + second + third, marker, self.commands[:2]), (2, 1))
+        full = first + second + third + fourth
+        self.assertEqual(pending_touch_cycle(full, marker, self.commands[:3]), (2, 2))
+        self.assertIsNone(pending_touch_cycle(full, marker, self.commands))
+        for stream in (second, first + first, first + second + second, first + third, full + fourth):
             with self.assertRaises(AssertionError):
                 pending_touch_cycle(stream, marker, self.commands[:1])
         with self.assertRaises(AssertionError):
@@ -97,7 +112,8 @@ class RepeatedProbeTest(unittest.TestCase):
 
     def test_extra_check_missing_replica_or_timeout_fails(self):
         direct, replica = self.timings[:2]
-        for timings in (self.timings[:-1], self.timings + [replica], [direct, direct, replica, replica],
+        for timings in (self.timings[:-1], self.timings + [replica], [direct, direct] + self.timings[2:],
+                        self.timings[:2] + self.timings[4:], self.timings[:-1] + [dict(replica, total_ms=501)],
                         self.timings[:-1] + [dict(replica, outcome="timeout")]):
             with self.assertRaises(AssertionError):
                 verify_touch_cycles(self.commands, self.proofs, timings)

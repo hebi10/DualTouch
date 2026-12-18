@@ -7,19 +7,20 @@ import time
 
 PNG = b"\x89PNG\r\n\x1a\n"
 PROBE_CYCLES = (1, 2)
+PROBE_TAPS = tuple((cycle, tap) for cycle in PROBE_CYCLES for tap in (1, 2))
 
 
 def pending_touch_cycle(stream, marker, commands):
     # Only a complete, fresh line can request a tap. Never retry a lost reply.
     lines = stream.split(b"\n")[:-1]
     seen = [line.rstrip(b"\r") for line in lines if line.startswith(marker)]
-    expected = [marker + f":{cycle}".encode() for cycle in PROBE_CYCLES]
+    expected = [marker + f":{cycle}:{tap}".encode() for cycle, tap in PROBE_TAPS]
     assert seen == expected[:len(seen)], "Unexpected emulator touch request"
     if len(seen) == len(commands):
         return None
     assert len(seen) == len(commands) + 1, "Skipped or stale emulator touch request"
     assert all(item["press_ok"] and item["release_ok"] for item in commands), "Previous touch command failed"
-    return PROBE_CYCLES[len(commands)]
+    return PROBE_TAPS[len(commands)]
 
 
 def verify_reapproval_cycles(observations):
@@ -37,23 +38,24 @@ def verify_reapproval_cycles(observations):
 
 
 def verify_touch_cycles(commands, proofs, timings):
-    assert len(commands) == len(proofs) == len(PROBE_CYCLES), "Expected two complete probe sessions"
+    assert len(commands) == len(proofs) == len(PROBE_TAPS), "Expected two taps in each of two probe sessions"
     packages = {"com.hebi.dualtouch.probeleft", "com.hebi.dualtouch.proberight"}
     cursor = 0
-    for cycle, command, proof in zip(PROBE_CYCLES, commands, proofs):
-        assert command.get("cycle") == proof.get("cycle") == cycle, "Touch cycle mismatch"
+    for count, (step, command, proof) in enumerate(zip(PROBE_TAPS, commands, proofs), 1):
+        for item in (command, proof):
+            assert (item.get("cycle"), item.get("tap")) == step, "Touch session or tap mismatch"
         assert command["press_ok"] is True and command["release_ok"] is True, "Guest touchscreen command failed"
         pair = (proof["upper_package"], proof["lower_package"])
         assert set(pair) == packages, "Unexpected probe counter packages"
         assert pair == (proofs[0]["upper_package"], proofs[0]["lower_package"]), "Split order changed"
         for side in ("upper", "lower"):
-            assert proof[f"{side}_center_before"] == cycle - 1 and proof[f"{side}_center_after"] == cycle, (
-                f"Expected exactly one new {side} center click in session {cycle}")
+            assert proof[f"{side}_center_before"] == count - 1 and proof[f"{side}_center_after"] == count, (
+                f"Expected exactly one new {side} center click at {step}")
         assert proof["approved_window_identity_preserved"] is True, "Approved windows changed"
         assert proof["duplicate_observation_ms"] >= 1500 and proof["session_expired"] is True, (
             "Duplicate observation or session expiry missing")
         for stage in ("direct", "replica"):
-            assert cursor < len(timings) and timings[cursor]["stage"] == stage, f"Missing {stage} in session {cycle}"
+            assert cursor < len(timings) and timings[cursor]["stage"] == stage, f"Missing {stage} at {step}"
             cursor += 1
             if cursor < len(timings) and timings[cursor]["stage"] == stage + "_recheck":
                 cursor += 1

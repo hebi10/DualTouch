@@ -9,6 +9,11 @@ internal fun ScreenRect.intersection(other: ScreenRect): ScreenRect? {
         min(right, other.right), min(bottom, other.bottom))
 }
 
+private fun ScreenRect.insetBy(pixels: Int) =
+    ScreenRect(left + pixels, top + pixels, right - pixels, bottom - pixels)
+
+internal fun SplitWorkArea.launcherInterior() = usable.insetBy(2 * tolerancePx)
+
 internal fun ScreenRect.isCoveredBy(region: List<ScreenRect>): Boolean {
     val fragments = region.mapNotNull { intersection(it) }
     if (this in fragments) return true
@@ -44,6 +49,8 @@ enum class WindowLayer {
 internal fun WindowLayer.requiresPackageIdentity(): Boolean =
     this == WindowLayer.APPLICATION || this == WindowLayer.ACCESSIBILITY
 
+// The geometry check rounds down, so it can never exclude more than the actual tap guard.
+internal const val SAFE_TAP_INSET_DP = 24
 internal const val SAMSUNG_GESTURE_PACKAGE = "com.samsung.android.sidegesturepad"
 internal const val SAMSUNG_LAUNCHER_PACKAGE = "com.sec.android.app.launcher"
 
@@ -163,7 +170,7 @@ data class ObservedWindow(
     ): SamsungWindowBlockReason? = when {
         isOuterGestureStrip(workArea) -> null
         isOutsideOrBehind(targets) -> SamsungWindowBlockReason.OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW
-        !isBehindOverlappingPanes(targets) -> SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER
+        !launcherClearsInput(targets, workArea) -> SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER
         else -> null
     }
 
@@ -175,7 +182,8 @@ data class ObservedWindow(
         workArea: SplitWorkArea,
     ): SamsungWindowBlockReason? {
         samsungCandidateBlockReason()?.let { return it }
-        if (!samsungChromeOwner) return samsungCheckFailure ?: SamsungWindowBlockReason.OWNER_UNAVAILABLE
+        samsungCheckFailure?.let { return it }
+        if (!samsungChromeOwner) return SamsungWindowBlockReason.OWNER_UNAVAILABLE
         if (targets.size != 2 || targets.any { it.displayId != displayId }) {
             return SamsungWindowBlockReason.TARGET_CONFIGURATION_UNVERIFIED
         }
@@ -185,19 +193,33 @@ data class ObservedWindow(
         return when (packageName) {
             SAMSUNG_GESTURE_PACKAGE ->
                 SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP.takeUnless { isOuterGestureStrip(workArea) }
-            // A launcher can extend into the gutters around a pane. Its order
-            // must be strictly lower for every pane its region overlaps.
             SAMSUNG_LAUNCHER_PACKAGE ->
-                SamsungWindowBlockReason.NOT_BEHIND_TARGETS.takeUnless { isBehindOverlappingPanes(targets) }
+                SamsungWindowBlockReason.NOT_BEHIND_TARGETS.takeUnless { launcherClearsInput(targets, workArea) }
             else -> SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED
         }
     }
 
-    private fun isBehindOverlappingPanes(targets: List<ObservedWindow>): Boolean {
+    // A Fold taskbar can be above both panes. Owner lookup and acceptance must
+    // use the same proof. This does not authorize the owner or any individual tap.
+    private fun launcherClearsInput(targets: List<ObservedWindow>, workArea: SplitWorkArea): Boolean {
         val region = verifiedTouchableRegion ?: return false
-        return targets.size == 2 && targets.all { target ->
-            target.displayId == displayId &&
-                (target.zOrder > zOrder || region.none { it.overlaps(target.bounds) })
+        if (targets.size != 2 || targets.any { it.displayId != displayId || it.windowId == windowId }) return false
+        val inset = workArea.tolerancePx
+        val interior = workArea.launcherInterior()
+        return targets.all { pane ->
+            if (pane.zOrder > zOrder) return@all true
+            val app = pane.verifiedTouchableRegion ?: return@all false
+            val safe = pane.bounds.insetBy(inset)
+            if (inset <= 0 || !interior.isValid || !safe.isValid ||
+                workArea.display.intersection(bounds) != bounds || app.none { it.overlaps(safe) }) return@all false
+
+            // Only permit the outer system edge. A central popup may punch a
+            // hole in the app region, so an empty intersection alone is unsafe.
+            region.none { part ->
+                val overlap = part.intersection(pane.bounds) ?: return@none false
+                val tappable = overlap.intersection(safe)
+                overlap.overlaps(interior) || (tappable != null && app.any { it.overlaps(tappable) })
+            }
         }
     }
 
@@ -267,6 +289,9 @@ enum class SafetyIssue {
     INPUT_INSPECTION_TIMEOUT,
 }
 
+// Check the original location as well as the exact integer pixel submitted to Android.
+internal fun TapPoint.gesturePixel() = TapPoint(Math.round(x).toFloat(), Math.round(y).toFloat())
+
 data class WindowTap(val window: WindowSnapshot, val point: TapPoint)
 
 /** Counts for the current error panel. No window or app identifiers are exposed. */
@@ -293,7 +318,12 @@ enum class BlockedWindowArea { LEFT, RIGHT, TOP, BOTTOM, BOTH, OUTSIDE, UNDETERM
 
 enum class BlockedWindowLayerRelation { BEHIND, EQUAL, AHEAD }
 
-data class SamsungPaneLayer(val area: BlockedWindowArea, val relation: BlockedWindowLayerRelation)
+data class SamsungPaneLayer(
+    val area: BlockedWindowArea,
+    val relation: BlockedWindowLayerRelation,
+    val touchOverlap: Boolean? = null,
+    val reachesInterior: Boolean? = null,
+)
 
 /** Local UI snapshot. No title, coordinates, window ID, or node content. */
 data class BlockedWindowDetail(
@@ -304,6 +334,7 @@ data class BlockedWindowDetail(
     val unrelatedAppWindow: Boolean = false,
     val atOrAboveSplitPane: Boolean = false,
     val samsungPaneLayers: List<SamsungPaneLayer> = emptyList(),
+    val samsungOwnerVerified: Boolean = false,
 )
 
 data class BlockedWindowsDetails(val totalCount: Int, val windows: List<BlockedWindowDetail>) {
@@ -409,7 +440,14 @@ object WindowSafetyPolicy {
         else -> null
     }
 
-    fun isTapUnobstructed(tap: WindowTap, windows: List<ObservedWindow>): Boolean {
+    fun isTapUnobstructed(tap: WindowTap, windows: List<ObservedWindow>, inset: Float = 0f): Boolean {
+        val point = tap.point
+        if (!point.x.isFinite() || !point.y.isFinite()) return false
+        val pixel = point.gesturePixel()
+        return clearAt(tap, windows, inset) && (pixel == point || clearAt(tap.copy(point = pixel), windows, inset))
+    }
+
+    private fun clearAt(tap: WindowTap, windows: List<ObservedWindow>, inset: Float): Boolean {
         val target = windows.singleOrNull {
             it.layer == WindowLayer.APPLICATION && it.windowId == tap.window.windowId &&
                 it.displayId == tap.window.displayId && it.packageName == tap.window.packageName &&
@@ -419,7 +457,7 @@ object WindowSafetyPolicy {
         if (target.touchableRegion != null && target.verifiedTouchableRegion?.any { it.contains(x, y) } != true) {
             return false
         }
-        return target.bounds.contains(x, y) && windows.none { window ->
+        return target.bounds.contains(x, y, inset) && windows.none { window ->
             if (window === target || window.displayId != target.displayId) return@none false
             // Gesture strips remain excluded from every tap, even if One UI
             // reports a lower Z-order. Never send a tap into a system gesture.

@@ -139,8 +139,8 @@ def send_hardware_volume_down():
     return evidence
 
 
-def send_guest_touch(cycle):
-    evidence = {"scenario": SCENARIO, "source_commit": SOURCE, "cycle": cycle,
+def send_guest_touch(cycle, tap):
+    evidence = {"scenario": SCENARIO, "source_commit": SOURCE, "cycle": cycle, "tap": tap,
                 "method": "emulator_grpc_send_touch", "press_ok": False, "release_ok": False}
     try:
         serial = adb("get-serialno", timeout=3).decode().strip()
@@ -151,7 +151,7 @@ def send_guest_touch(cycle):
         assert height > width, "Natural portrait emulator panel required"
         request = json.loads(read_private("touch-request.json").decode("utf-8"))
         assert request["source_commit"] == SOURCE and request["scenario"] == SCENARIO
-        assert request["cycle"] == cycle, "Stale emulator touch request"
+        assert (request["cycle"], request["tap"]) == (cycle, tap), "Stale emulator touch request"
         x, y = request["x"], request["y"]
         assert type(x) is int and type(y) is int and 0 < x < width and 0 < y < height
         proto_dir = Path(os.environ["ANDROID_SDK_ROOT"]) / "emulator" / "lib"
@@ -175,7 +175,7 @@ def send_guest_touch(cycle):
     except Exception as error:
         evidence["transport_error"] = type(error).__name__
     finally:
-        (OUT / f"guest-touch-command-{cycle}.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+        (OUT / f"guest-touch-command-{cycle}-{tap}.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
     return evidence
 
 
@@ -196,10 +196,10 @@ def execute_scenario():
         try:
             while process.poll() is None:
                 if SCENARIO == VERTICAL_TOUCH:
-                    cycle = pending_touch_cycle(stream.read_bytes(), marker, command)
-                    if cycle is not None:
+                    step = pending_touch_cycle(stream.read_bytes(), marker, command)
+                    if step is not None:
                         requested = True
-                        command.append(send_guest_touch(cycle))
+                        command.append(send_guest_touch(*step))
                 elif not requested and marker in stream.read_bytes().splitlines():
                     assert SCENARIO in SCENARIO_CAPTURE, "Unexpected hardware stop in idle home scenario"
                     requested = True
@@ -212,7 +212,10 @@ def execute_scenario():
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=10)
-    return process.returncode, stream.read_bytes(), requested, baseline, command
+    output = stream.read_bytes()
+    if SCENARIO == VERTICAL_TOUCH:
+        assert pending_touch_cycle(output, marker, command) is None, "Unserved touch request at exit"
+    return process.returncode, output, requested, baseline, command
 
 
 def collect():

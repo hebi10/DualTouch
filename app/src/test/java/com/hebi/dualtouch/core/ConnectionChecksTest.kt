@@ -21,6 +21,18 @@ class ConnectionChecksTest {
                       expected: AppPairApproval? = if (stage.requiresInputTrees) approval else null) =
         assessConnection(stage, windows, owner, area, expected, elapsed, expired = elapsed >= 500)
 
+    @Test fun onlyMenuRemovalCanKeepTheDelayedStartAlive() {
+        val declined = mutableListOf<SafetyIssue>()
+        fun advance(layout: SafetyAssessment?) = layout.advancePendingStart { declined += it.issue }
+        assertFalse(advance(null))
+        assertTrue(advance(AppPairPolicy.verifyLayout(panes, owner, area, approval)))
+        assertTrue(declined.isEmpty())
+        val issues = listOf(SafetyIssue.PAIR_CHANGED, SafetyIssue.KEYBOARD, SafetyIssue.UNKNOWN_WINDOW,
+            SafetyIssue.SENSITIVE_INPUT, SafetyIssue.INPUT_INSPECTION_INCOMPLETE, SafetyIssue.INPUT_INSPECTION_TIMEOUT)
+        for (issue in issues) assertFalse(advance(SafetyAssessment(null, issue)))
+        assertEquals(issues, declined)
+    }
+
     @Test fun searchNeverAuthorizesInputOrSubstitutesForApproval() {
         val unread = panes.map { it.copy(inputInspection = InputInspection.UNAVAILABLE) }
         for (stage in listOf(ConnectionStage.SEARCH, ConnectionStage.REFRESH)) {

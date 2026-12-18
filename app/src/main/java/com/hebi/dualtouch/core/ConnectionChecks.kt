@@ -96,6 +96,14 @@ internal fun SafetyAssessment.mayRefreshUnresolvedSearch(): Boolean {
     }
 }
 
+// Only a deferred menu transition leaves the timer pending. A clean layout
+// advances the request to a full input inspection. A denial cancels it now.
+internal fun SafetyAssessment?.advancePendingStart(reject: (SafetyAssessment) -> Unit): Boolean {
+    val layout = this ?: return false
+    if (!layout.allowed) reject(layout)
+    return layout.allowed
+}
+
 /**
  * May postpone a passive rejection only while input is OFF. A positive result is
  * never used to grant approval, start capture, or dispatch a gesture.

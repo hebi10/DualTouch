@@ -54,8 +54,27 @@ class PairFailureFeedbackTest {
         val recovery = requireNotNull(samsungSplitLayerRecovery(assessment))
 
         assertTrue(summary.contains("순서에 있거나 그 앞"))
+        assertTrue(summary.contains("안전 입력 영역"))
         assertTrue(recovery.contains("분할 화면을 다시 연 뒤 검색"))
+        assertTrue(recovery.contains("태스크바"))
+        val other = assessment.copy(blockedWindows = BlockedWindowsDetails(1, listOf(
+            window.copy(packageName = "other.package"))))
+        assertFalse(requireNotNull(samsungSplitLayerRecovery(other)).contains("태스크바"))
         assertFalse((summary + recovery).contains("팝업"))
+    }
+
+    @Test fun samsungDiagnosticDoesNotTreatANameAsSafetyVerification() {
+        val item = BlockedWindowDetail(-1, "com.sec.android.app.launcher", BlockedWindowArea.BOTH,
+            samsungPaneLayers = listOf(
+                SamsungPaneLayer(BlockedWindowArea.LEFT, BlockedWindowLayerRelation.AHEAD, false, false),
+                SamsungPaneLayer(BlockedWindowArea.RIGHT, BlockedWindowLayerRelation.AHEAD, true, true),
+            ))
+        val label = requireNotNull(samsungTouchLabel(item))
+        assertTrue(label.contains("표시용 이름만 확인"))
+        assertTrue(label.contains("왼쪽 앱 · 터치 영역 분리 · 가장자리만"))
+        assertTrue(label.contains("오른쪽 앱 · 터치 영역 겹침 · 안쪽까지"))
+        assertTrue(requireNotNull(samsungTouchLabel(item.copy(samsungOwnerVerified = true))).contains("소속 검증됨"))
+        assertTrue(samsungTouchLabel(item.copy(samsungPaneLayers = emptyList())) == null)
     }
 
     @Test fun samsungWindowDetailLabelsEachReportedOverlappingPane() {
