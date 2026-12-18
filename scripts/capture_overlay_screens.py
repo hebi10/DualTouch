@@ -304,6 +304,9 @@ def verify_vertical_touch(report, command, requested, callbacks):
                      for item in timings if item["stage"] in ("direct", "direct_recheck", "replica", "replica_recheck")]
     verify_touch_cycles(command, proofs, touch_timings)
     report["touch_inspection_timings"] = touch_timings
+    # Counts from the two disposable CI probes only. No input or window data.
+    print(f"Verified {len(proofs)} taps across two sessions with one increment per probe per tap, "
+          "no duplicates and both expirations", flush=True)
 
 
 failure = None
@@ -382,6 +385,9 @@ finally:
         try:
             matches = inspection_timing_lines(include_blocks=True)
             (OUT / "inspection-timing.txt").write_text("\n".join(matches[-200:]) + "\n", encoding="utf-8")
+            if SCENARIO == VERTICAL_TOUCH:
+                for line in matches[-40:]:
+                    print("Probe timing", line, flush=True)
         except Exception:
             (OUT / "inspection-timing.txt").write_text("Numeric timing collection unavailable\n", encoding="utf-8")
     for command in [

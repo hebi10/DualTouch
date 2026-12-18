@@ -47,6 +47,31 @@ class SamsungLauncherRegionTest {
         }
     }
 
+    @Test fun previouslySafeHomeCannotExpandOrLoseItsOwnerAfterSelection() {
+        val edge = home(ScreenRect(0, 1099, 1020, 1140))
+        fun inspect(stage: ConnectionStage, overlay: ObservedWindow, approval: AppPairApproval? = null) =
+            assessConnection(stage, horizontal + overlay, owner, area, approval, 5L, expired = false)
+        val shown = inspect(ConnectionStage.REFRESH, edge)
+        val pair = requireNotNull(shown.pair)
+        val approval = AppPairApproval.fromPair(pair)
+        val diagnostics = requireNotNull(shown.diagnostics)
+        assertEquals(2, diagnostics.appWindows)
+        assertEquals(1, diagnostics.focusedApps)
+        val expanded = home(area.display)
+        for (stage in listOf(ConnectionStage.APPROVAL, ConnectionStage.START)) {
+            assertTrue(inspect(stage, edge, approval).allowed)
+            for (changed in listOf(expanded, edge.copy(samsungChromeOwner = false), edge.copy(focused = true),
+                edge.copy(touchableRegion = null), edge.copy(packageName = "other.app"))) {
+                assertFalse(inspect(stage, changed, approval).allowed)
+            }
+        }
+        for (pane in listOf(pair.left, pair.right)) {
+            val tap = WindowTap(pane, TapPoint(pane.bounds.left + 100f, 300f))
+            assertTrue(WindowSafetyPolicy.isTapUnobstructed(tap, horizontal + edge))
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(tap, horizontal + expanded))
+        }
+    }
+
     @Test fun roundedGesturePixelCannotEscapeTheCheckedRegion() {
         val bar = home(ScreenRect(0, 1076, 1020, 1140))
         val windows = horizontal + bar

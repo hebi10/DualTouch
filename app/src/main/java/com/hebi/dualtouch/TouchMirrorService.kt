@@ -53,6 +53,7 @@ import com.hebi.dualtouch.core.withDiagnostics
 import com.hebi.dualtouch.core.InputInspection
 import com.hebi.dualtouch.core.DispatchGeneration
 import com.hebi.dualtouch.core.DispatchBudget
+import com.hebi.dualtouch.core.ReplicaHandoff
 import com.hebi.dualtouch.core.ReplicaStep
 import com.hebi.dualtouch.core.DispatchPermission
 import com.hebi.dualtouch.core.DispatchSnapshot
@@ -160,8 +161,6 @@ class TouchMirrorService : AccessibilityService() {
         private const val MAX_BLOCKER_OWNER_READS = 3
         private const val MAX_REGION_RECTS = 64
         private const val CONTENT_REFRESH_MS = 32L
-        private const val REPLICA_QUIET_MS = 64L
-        private const val REPLICA_SETTLE_LIMIT_MS = 160L
         private const val GESTURE_CALLBACK_TIMEOUT_MS = 2_000L
     }
 
@@ -177,6 +176,7 @@ class TouchMirrorService : AccessibilityService() {
     private var capturing = false
     private var dispatching = false
     private val gestureFlight = GestureFlight()
+    private val replicaHandoff = ReplicaHandoff()
     private var gestureWatchdog: Runnable? = null
     private var captureFaulted = false
     private var captureStartedAt = 0L
@@ -918,6 +918,12 @@ class TouchMirrorService : AccessibilityService() {
         if (dispatching) {
             val token = dispatchGeneration.current()
             if (!checkCaptureConditions(token)) return
+            // A structural event invalidated the pending result. Inspect the full
+            // current layout AND input trees now, consuming the single recheck.
+            // Any new change after that read still cancels the queued submission.
+            if (mode == MirrorMode.THUMB && !capturing && !gestureFlight.pending &&
+                tapProgress == TapProgress.DIRECT_COMPLETED &&
+                replicaHandoff.recheckChanged(dispatchGeneration, SystemClock.uptimeMillis())) return
             // During a Thumb gesture, capture is off. Only verify layout here;
             // each unsent gesture and capture restoration perform their own full read.
             val layoutOnly = mode == MirrorMode.THUMB
@@ -1267,16 +1273,14 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun waitForReplicaWindowSettle(
-        replica: WindowTap, token: Long, budget: DispatchBudget, recheck: Boolean = false,
+        replica: WindowTap, token: Long, budget: DispatchBudget,
     ) {
         // Android's gesture callback can arrive before the app has posted its
         // content/focus events. Briefly coalesce the burst before a fresh full
         // inspection. A busy queue can delay the read but cannot replace it.
-        fun nextCheckAt() = budget.nextWindowCheckAt(
-            dispatchGeneration, REPLICA_QUIET_MS, REPLICA_SETTLE_LIMIT_MS,
-        )
+        fun nextCheckAt() = budget.replicaReadAt(dispatchGeneration)
         val verify = object : Runnable {
-            private var drainPending = !recheck
+            private var drainPending = true
             override fun run() {
                 val checkAt = nextCheckAt()
                 val now = SystemClock.uptimeMillis()
@@ -1291,12 +1295,11 @@ class TouchMirrorService : AccessibilityService() {
                         drainPending = false
                         handler.post(this)
                     }
-                    ReplicaStep.INSPECT -> replayReplica(replica, token, budget, recheck)
+                    ReplicaStep.INSPECT -> replayReplica(replica, token, budget, recheck = false)
                 }
             }
         }
-        // On a recheck the original quiet period can already be over. Do not jump
-        // ahead of stop or window callbacks already posted to this looper.
+        // Do not jump ahead of stop or window callbacks already on the looper.
         handler.postAtTime(verify, maxOf(SystemClock.uptimeMillis(), nextCheckAt()))
     }
 
@@ -1324,7 +1327,7 @@ class TouchMirrorService : AccessibilityService() {
             !reachable -> stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
             else -> {
                 val revalidate: (() -> Unit)? = if (recheck) null else {
-                    { waitForReplicaWindowSettle(replica, token, budget, recheck = true) }
+                    { replayReplica(replica, token, budget, recheck = true) }
                 }
                 queueVerifiedGesture(listOf(replica.point), snapshot, revalidate, TapProgress.REPLICA_SUBMITTED) {
                     completeDispatch(it, token)
@@ -1342,7 +1345,12 @@ class TouchMirrorService : AccessibilityService() {
     ) {
         // A stop, expiry, or window callback already queued during inspection
         // must run before we submit another gesture to Android.
-        handler.post { dispatchPoints(points, snapshot, revalidate, submitted, result) }
+        val pendingReplica = submitted == TapProgress.REPLICA_SUBMITTED && revalidate != null
+        if (pendingReplica) replicaHandoff.queue(snapshot, requireNotNull(revalidate))
+        handler.post {
+            if (pendingReplica && !replicaHandoff.claim(snapshot)) return@post
+            dispatchPoints(points, snapshot, revalidate, submitted, result)
+        }
     }
 
     private fun dispatchPoints(

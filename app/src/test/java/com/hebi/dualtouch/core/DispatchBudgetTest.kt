@@ -7,6 +7,46 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DispatchBudgetTest {
+    @Test fun aLateWindowEventConsumesTheQueuedReplicaAndUsesItsOnlyFreshRead() {
+        val generation = DispatchGeneration()
+        val budget = DispatchBudget(1000, 500)
+        // A focus burst used to consume up to 160 ms before the first read.
+        generation.windowsChanged(1050)
+        val firstRead = budget.replicaReadAt(generation)
+        assertEquals(1064L, firstRead)
+        val snapshot = requireNotNull(budget.snapshot(generation, firstRead))
+        val pending = ReplicaHandoff()
+        var checked: DispatchSnapshot? = null
+        pending.queue(snapshot) { checked = budget.snapshot(generation, firstRead + 276) }
+        assertFalse(pending.recheckChanged(generation, firstRead + 100))
+        generation.windowsChanged(firstRead + 276)
+        assertTrue(pending.recheckChanged(generation, firstRead + 276))
+        assertFalse(pending.claim(snapshot))
+        val fresh = requireNotNull(checked)
+        assertEquals(snapshot.deadline, fresh.deadline)
+        assertTrue(generation.valid(fresh, firstRead + 276 + 55))
+        generation.windowsChanged(1400)
+        assertFalse(pending.recheckChanged(generation, 1400))
+        assertFalse(generation.valid(fresh, 1401))
+    }
+
+    @Test fun pendingReplicaCannotInspectAfterStopOrExpiryOrSubmitTwice() {
+        for (cancel in listOf(false, true)) {
+            val generation = DispatchGeneration()
+            val snapshot = generation.snapshot(1500)
+            val pending = ReplicaHandoff()
+            pending.queue(snapshot) { error("Canceled or expired tap revived") }
+            generation.windowsChanged(1400)
+            if (cancel) generation.invalidate()
+            val now = if (cancel) 1401L else 1500L
+            assertFalse(pending.recheckChanged(generation, now))
+            assertFalse(generation.valid(snapshot, now))
+            assertFalse(pending.claim(snapshot.copy()))
+            assertTrue(pending.claim(snapshot))
+            assertFalse(pending.claim(snapshot))
+        }
+    }
+
     @Test fun directDeadlineCountsTimeSpentWaitingForTheEventCallback() {
         val session = DispatchGeneration()
         val tap = DispatchBudget(startedAt = 1_000L, durationMs = 500L)
