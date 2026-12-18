@@ -227,7 +227,7 @@ object AppPairPolicy {
             return SafetyAssessment(null, issue,
                 blockedWindows = if (describeBlockers) describeWindows(listOf(window), knownArea) else null)
         }
-        return SafetyAssessment(pair, SafetyIssue.NONE)
+        return WindowSafetyPolicy.acceptedPair(pair, apps, windows)
     }
 
     private fun missingIdentityIssue(

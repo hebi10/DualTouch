@@ -34,33 +34,81 @@ class PairFailureFeedbackTest {
     @Test fun samsungLayerDiagnosticsTriggerARefreshEvenWithoutAnOwnerLabel() {
         val blockers = setOf(SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER,
             SamsungWindowBlockReason.NOT_BEHIND_TARGETS)
+        val explained = blockers + setOf(SamsungWindowBlockReason.WINDOW_TOUCH_REGION_UNVERIFIED,
+            SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED, SamsungWindowBlockReason.OWNER_UNAVAILABLE,
+            SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH, SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT,
+            SamsungWindowBlockReason.WINDOW_ID_UNAVAILABLE)
         for (reason in SamsungWindowBlockReason.entries) {
             val window = BlockedWindowDetail(-1, null, BlockedWindowArea.BOTH, samsungReason = reason)
             val assessment = SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW,
                 blockedWindows = BlockedWindowsDetails(1, listOf(window)))
             assertEquals(reason.name, reason in blockers, shouldRefreshPairSearch(assessment))
-            assertEquals(reason.name, reason in blockers, samsungSplitLayerRecovery(assessment) != null)
+            assertEquals(reason.name, reason in explained, samsungSplitLayerRecovery(assessment) != null)
+            assertEquals(null, samsungSplitLayerRecovery(assessment.copy(issue = SafetyIssue.COVERED_BY_SYSTEM)))
             assertFalse(shouldRefreshPairSearch(assessment.copy(issue = SafetyIssue.COVERED_BY_SYSTEM)))
         }
         assertFalse(shouldRefreshPairSearch(SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW)))
     }
 
-    @Test fun samsungLayerBlockerExplainsTheOrderAndOffersRecoveryWithoutGuessing() {
-        val window = BlockedWindowDetail(-1, "com.sec.android.app.launcher", BlockedWindowArea.BOTH,
-            samsungReason = SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER)
-        val assessment = SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW,
-            blockedWindows = BlockedWindowsDetails(1, listOf(window)))
-        val summary = blockedWindowSummary(assessment) { "One UI 홈" }
-        val recovery = requireNotNull(samsungSplitLayerRecovery(assessment))
+    private val edgeWindow = BlockedWindowDetail(-1, "com.sec.android.app.launcher", BlockedWindowArea.BOTH,
+        samsungReason = SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER,
+        samsungPaneLayers = listOf(
+            SamsungPaneLayer(BlockedWindowArea.LEFT, BlockedWindowLayerRelation.AHEAD, true, false),
+            SamsungPaneLayer(BlockedWindowArea.RIGHT, BlockedWindowLayerRelation.AHEAD, true, false),
+        ))
 
-        assertTrue(summary.contains("순서에 있거나 그 앞"))
-        assertTrue(summary.contains("안전 입력 영역"))
-        assertTrue(recovery.contains("분할 화면을 다시 연 뒤 검색"))
-        assertTrue(recovery.contains("태스크바"))
-        val other = assessment.copy(blockedWindows = BlockedWindowsDetails(1, listOf(
-            window.copy(packageName = "other.package"))))
-        assertFalse(requireNotNull(samsungSplitLayerRecovery(other)).contains("태스크바"))
-        assertFalse((summary + recovery).contains("팝업"))
+    private fun blocked(vararg windows: BlockedWindowDetail) = SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW,
+        blockedWindows = BlockedWindowsDetails(windows.size, windows.toList()))
+
+    @Test fun edgeOverlapNeverInfersTaskbarOrSafetyFromTheDisplayName() {
+        val assessment = blocked(edgeWindow)
+        val recovery = requireNotNull(samsungSplitLayerRecovery(assessment))
+        assertTrue(recovery.contains("가장자리"))
+        assertTrue(recovery.contains("확인하지 못"))
+        assertFalse(recovery.contains("태스크바"))
+        assertFalse(recovery.contains("다시 연"))
+        assertFalse(recovery.contains("팝업"))
+        assertEquals(recovery, samsungSplitLayerRecovery(blocked(edgeWindow.copy(packageName = null))))
+        val summary = blockedWindowSummary(assessment) { "One UI 홈" }
+        assertTrue(summary.contains("표시용 이름만 확인"))
+        assertFalse(summary.contains("소속 검증됨"))
+        val verified = edgeWindow.copy(samsungOwnerVerified = true, samsungReason = SamsungWindowBlockReason.NOT_BEHIND_TARGETS)
+        assertFalse(blockedWindowSummary(blocked(verified)) { "One UI 홈" }.contains("표시용 이름만 확인"))
+        assertTrue(requireNotNull(samsungSplitLayerRecovery(blocked(verified))).contains("가장자리"))
+    }
+
+    @Test fun aFrontWindowReachingInsideTakesPriorityButABackgroundWindowDoesNot() {
+        val pane = SamsungPaneLayer(BlockedWindowArea.TOP, BlockedWindowLayerRelation.AHEAD, true, true)
+        val inside = edgeWindow.copy(area = BlockedWindowArea.TOP, samsungPaneLayers = listOf(pane))
+        val message = requireNotNull(samsungSplitLayerRecovery(blocked(edgeWindow, inside)))
+        assertTrue(message.contains("안쪽"))
+        assertTrue(message.contains("겹"))
+        assertFalse(message.contains("가장자리만"))
+        assertEquals(message, samsungSplitLayerRecovery(blocked(inside, edgeWindow)))
+        val behind = edgeWindow.samsungPaneLayers.first().copy(relation = BlockedWindowLayerRelation.BEHIND, reachesInterior = true)
+        val mixed = edgeWindow.copy(samsungPaneLayers = listOf(behind, edgeWindow.samsungPaneLayers.last()))
+        assertFalse(requireNotNull(samsungSplitLayerRecovery(blocked(mixed))).contains("안쪽"))
+    }
+
+    @Test fun incompleteOrSeparateTouchRegionsNeverClaimAnEdgeOnlyOverlap() {
+        val pane = edgeWindow.samsungPaneLayers.first()
+        for (layers in listOf(emptyList(), listOf(pane.copy(touchOverlap = null)),
+            listOf(pane.copy(reachesInterior = null)), listOf(pane.copy(touchOverlap = false)),
+            listOf(pane, edgeWindow.samsungPaneLayers.last().copy(touchOverlap = null)))) {
+            val message = requireNotNull(samsungSplitLayerRecovery(blocked(edgeWindow.copy(samsungPaneLayers = layers))))
+            assertFalse(message.contains("가장자리만"))
+            assertFalse(message.contains("태스크바"))
+            assertFalse(message.contains("다시 연"))
+        }
+    }
+
+    @Test fun ownerAndRegionFailuresHaveDifferentGuidanceEvenIfANameIsAvailable() {
+        fun guidance(reason: SamsungWindowBlockReason) = requireNotNull(samsungSplitLayerRecovery(
+            blocked(edgeWindow.copy(samsungReason = reason, samsungPaneLayers = emptyList()))))
+        assertTrue(guidance(SamsungWindowBlockReason.OWNER_UNAVAILABLE).contains("소속"))
+        assertTrue(guidance(SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH).contains("소속"))
+        assertTrue(guidance(SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED).contains("터치 영역"))
+        assertTrue(guidance(SamsungWindowBlockReason.WINDOW_TOUCH_REGION_UNVERIFIED).contains("터치 영역"))
     }
 
     @Test fun samsungDiagnosticDoesNotTreatANameAsSafetyVerification() {

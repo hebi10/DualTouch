@@ -48,6 +48,7 @@ import com.hebi.dualtouch.core.failedConnectionRead
 import com.hebi.dualtouch.core.ApprovalRead
 import com.hebi.dualtouch.core.advancePendingStart
 import com.hebi.dualtouch.core.gesturePixel
+import com.hebi.dualtouch.core.onExcludedEdge
 import com.hebi.dualtouch.core.mayAwaitMenuRemoval
 import com.hebi.dualtouch.core.withDiagnostics
 import com.hebi.dualtouch.core.InputInspection
@@ -83,9 +84,6 @@ import com.hebi.dualtouch.core.inspectInputTree
 import com.hebi.dualtouch.core.isInconclusiveInspection
 import com.hebi.dualtouch.core.requiresPackageIdentity
 import com.hebi.dualtouch.core.SAFE_TAP_INSET_DP
-import com.hebi.dualtouch.core.SAMSUNG_GESTURE_PACKAGE
-import com.hebi.dualtouch.core.SAMSUNG_LAUNCHER_PACKAGE
-import com.hebi.dualtouch.core.SamsungWindowBlockReason
 
 enum class MirrorMode {
     THUMB,
@@ -174,6 +172,7 @@ class TouchMirrorService : AccessibilityService() {
 
     private var armed = false
     private var capturing = false
+    private var captureEdges: List<ScreenRect> = emptyList()
     private var dispatching = false
     private val gestureFlight = GestureFlight()
     private val replicaHandoff = ReplicaHandoff()
@@ -264,7 +263,7 @@ class TouchMirrorService : AccessibilityService() {
     private fun setThumbRunning(enabled: Boolean): SafetyIssue {
         if (mode != MirrorMode.THUMB || !armed) return SafetyIssue.UNAPPROVED_PAIR
         if (captureFaulted) return SafetyIssue.CAPTURE_UNAVAILABLE
-        if (enabled) {
+        val startEdges = if (enabled) {
             clearStopNotice()
             resetMenuSettle()
             gestureFlight.blockingIssue?.let { return it }
@@ -278,7 +277,8 @@ class TouchMirrorService : AccessibilityService() {
                 holdThumbInput(issue)
                 return issue
             }
-        }
+            assessment.excludedEdges
+        } else emptyList()
         dispatchGeneration.invalidate()
         dispatching = false
         thumbRunning = enabled
@@ -289,7 +289,7 @@ class TouchMirrorService : AccessibilityService() {
             // fresh inspection above authorizes this transition on this thread.
             menuPaused = false
             startInputTimeout()
-            if (!setCapture(true)) {
+            if (!setCapture(true, startEdges)) {
                 if (armed) stop("접근성 입력을 준비할 수 없어 중지했습니다.")
                 return SafetyIssue.CAPTURE_UNAVAILABLE
             }
@@ -1058,6 +1058,10 @@ class TouchMirrorService : AccessibilityService() {
             stop("잘못된 터치 좌표로 중단")
             return
         }
+        if (point.onExcludedEdge(captureEdges)) {
+            stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
+            return
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (tapStart != null || event.downTime < captureStartedAt || event.eventTime < event.downTime) {
@@ -1156,7 +1160,9 @@ class TouchMirrorService : AccessibilityService() {
                 return
             }
         }
-        val reachable = inspection.canReach(original)
+        // A short movement can start on One UI's edge and end inside the app.
+        val reachable = inspection.canReach(original) &&
+            (down == touch || inspection.canReach(original.copy(point = down)))
         if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
         if (!reachable) {
             stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
@@ -1516,7 +1522,8 @@ class TouchMirrorService : AccessibilityService() {
             activeStarted = true
             activeWindowPair = pair
             calibration.setPair(pair)
-            if (!setCapture(thumbRunning && !menuPaused && overlay?.isCalibrating != true)) return
+            val capture = thumbRunning && !menuPaused && overlay?.isCalibrating != true
+            if (!setCapture(capture, assessment.excludedEdges)) return
             statusText = when {
                 overlay?.isCalibrating == true ->
                     "영점 편집 중 · 직접 기준점과 자동 기준점 정렬"
@@ -1553,7 +1560,7 @@ class TouchMirrorService : AccessibilityService() {
             handler.removeCallbacks(readyTimeout)
             startInputTimeout()
         }
-        if (!setCapture(true)) return
+        if (!setCapture(true, assessment.excludedEdges)) return
         statusText = "고급 실험 ACTIVE (최대 20초) · 볼륨 아래 긴급 중지"
     }
 
@@ -1906,35 +1913,19 @@ class TouchMirrorService : AccessibilityService() {
             check(active())
             val window = observed.metadata
             if (window.layer != WindowLayer.OTHER || window.platformType != -1) return@map observed
-            val candidateFailure = window.samsungCandidateBlockReason() ?: when {
-                snapshot.count { it.windowId == window.windowId } != 1 ->
-                    SamsungWindowBlockReason.WINDOW_ID_UNAVAILABLE
-                SystemClock.uptimeMillis() >= deadline -> SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT
-                else -> window.samsungOwnerLookupGeometryIssue(targets, workArea)
+            val resolved = window.resolveSamsungChrome(
+                targets, workArea,
+                uniqueId = snapshot.count { it.windowId == window.windowId } == 1,
+                expired = SystemClock.uptimeMillis() >= deadline,
+                describeBlockers = describeBlockers,
+            ) {
+                timing.measure(InspectionPhase.OVERLAY_ROOT) {
+                    runCatching { observed.native.getRoot(0) }.getOrNull()?.let {
+                        it.windowId to it.packageName?.toString()
+                    }
+                }
             }
-            if (candidateFailure != null) {
-                return@map if (describeBlockers) {
-                    observed.copy(metadata = window.copy(samsungCheckFailure = candidateFailure))
-                } else observed
-            }
-            val root = timing.measure(InspectionPhase.OVERLAY_ROOT) {
-                runCatching { observed.native.getRoot(0) }.getOrNull()
-            }
-            val matchingRoot = root?.takeIf { it.windowId == window.windowId }
-            val owner = matchingRoot?.packageName?.toString()
-            val ownerFailure = when {
-                root == null -> SamsungWindowBlockReason.OWNER_UNAVAILABLE
-                matchingRoot == null -> SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH
-                owner.isNullOrBlank() -> SamsungWindowBlockReason.OWNER_UNAVAILABLE
-                owner != SAMSUNG_GESTURE_PACKAGE && owner != SAMSUNG_LAUNCHER_PACKAGE ->
-                    SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED
-                else -> null
-            }
-            when {
-                ownerFailure == null -> observed.copy(metadata = window.copy(packageName = owner, samsungChromeOwner = true))
-                describeBlockers -> observed.copy(metadata = window.copy(samsungCheckFailure = ownerFailure))
-                else -> observed
-            }
+            if (resolved === window) observed else observed.copy(metadata = resolved)
         }
     }
 
@@ -2030,10 +2021,19 @@ class TouchMirrorService : AccessibilityService() {
         return true
     }
 
-    private fun setCapture(enabled: Boolean): Boolean {
+    private fun setCapture(enabled: Boolean, edges: List<ScreenRect> = emptyList()): Boolean {
         if (captureFaulted) return false
         if (enabled && stopNotice != null) clearStopNotice()
         if (enabled && (gestureFlight.pending || !checkCaptureConditions(dispatchGeneration.current()))) return false
+        if (enabled && capturing && captureEdges != edges) {
+            if (tapStart != null) {
+                stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
+                return false
+            }
+            // Reject a queued DOWN from the preceding edge layout as well.
+            captureStartedAt = SystemClock.uptimeMillis()
+        }
+        captureEdges = if (enabled) edges else emptyList()
         if (capturing == enabled) return true
         return try {
             val info = checkNotNull(serviceInfo)

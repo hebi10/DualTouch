@@ -40,7 +40,6 @@ import com.hebi.dualtouch.core.MENU_SETTLE_MS
 import com.hebi.dualtouch.core.mayRefreshUnresolvedSearch
 import com.hebi.dualtouch.core.ExtraAppWindowBlockReason
 import com.hebi.dualtouch.core.SafetyIssue
-import com.hebi.dualtouch.core.SAMSUNG_LAUNCHER_PACKAGE
 import com.hebi.dualtouch.core.SamsungPaneLayer
 import com.hebi.dualtouch.core.SamsungWindowBlockReason
 import com.hebi.dualtouch.core.WindowSafetyPolicy
@@ -142,22 +141,39 @@ internal fun windowPositionLabel(area: BlockedWindowArea, candidate: Boolean = f
     }
 }
 
+private fun BlockedWindowDetail.blocksSamsungSplitLayer(): Boolean =
+    samsungReason == SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER ||
+        samsungReason == SamsungWindowBlockReason.NOT_BEHIND_TARGETS
+
 private fun SafetyAssessment.hasSamsungSplitLayerBlocker(): Boolean =
-    issue == SafetyIssue.UNKNOWN_WINDOW && blockedWindows?.windows?.any {
-        it.samsungReason == SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER ||
-            it.samsungReason == SamsungWindowBlockReason.NOT_BEHIND_TARGETS
-    } == true
+    issue == SafetyIssue.UNKNOWN_WINDOW && blockedWindows?.windows?.any { it.blocksSamsungSplitLayer() } == true
 
 internal fun samsungSplitLayerRecovery(assessment: SafetyAssessment): String? {
-    if (!assessment.hasSamsungSplitLayerBlocker()) return null
-    val launcher = assessment.blockedWindows?.windows?.any {
-        it.packageName == SAMSUNG_LAUNCHER_PACKAGE &&
-            (it.samsungReason == SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER ||
-                it.samsungReason == SamsungWindowBlockReason.NOT_BEHIND_TARGETS)
-    } == true
-    return if (launcher) {
-        "One UI 홈 창이 감지됐습니다. 태스크바가 보이면 잠시 숨기고 분할 화면을 다시 연 뒤 검색해 주세요."
-    } else "분할 화면을 다시 연 뒤 검색해 주세요."
+    if (assessment.issue != SafetyIssue.UNKNOWN_WINDOW) return null
+    val details = assessment.blockedWindows ?: return null
+    val blockers = details.windows.filter { it.blocksSamsungSplitLayer() }
+    // A display name does not identify the window or prove what covers the panes.
+    val panes = blockers.flatMap { it.samsungPaneLayers }.filter { it.relation != BlockedWindowLayerRelation.BEHIND }
+    val reasons = details.windows.mapNotNull { it.samsungReason }
+    return when {
+        panes.any { it.reachesInterior == true && it.touchOverlap == true } ->
+            "앱 안쪽까지 들어온 창의 터치 영역이 앱과 겹칩니다. 앱 위에 떠 있는 창이 보이면 닫아 주세요."
+        panes.any { it.reachesInterior == true } ->
+            "다른 창이 앱 안쪽까지 들어와 안전한 입력을 확인하지 못했습니다. 앱 위에 떠 있는 창이 보이면 닫아 주세요."
+        SamsungWindowBlockReason.WINDOW_TOUCH_REGION_UNVERIFIED in reasons ||
+            SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED in reasons ->
+            "창의 터치 영역을 확인하지 못해 연결을 중단했습니다. ‘차단 창 정보’에서 해당 창을 확인하세요."
+        reasons.any { it == SamsungWindowBlockReason.OWNER_UNAVAILABLE ||
+            it == SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH ||
+            it == SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT ||
+            it == SamsungWindowBlockReason.WINDOW_ID_UNAVAILABLE } ->
+            "창의 소속을 확인하지 못해 연결을 중단했습니다. 표시된 이름만으로는 연결할 수 없습니다."
+        blockers.isEmpty() -> null
+        blockers.size == details.totalCount && blockers.all { it.samsungPaneLayers.isNotEmpty() } &&
+            panes.all { it.reachesInterior == false && it.touchOverlap != null } && panes.any { it.touchOverlap == true } ->
+            "화면 가장자리만 겹치지만 안전하게 터치할 수 있는지 확인하지 못했습니다. ‘차단 창 정보’를 확인하세요."
+        else -> "앱과 다른 창의 터치 영역이 안전하게 분리됐는지 확인하지 못했습니다. ‘차단 창 정보’를 확인하세요."
+    }
 }
 
 internal fun shouldRefreshPairSearch(assessment: SafetyAssessment): Boolean {
@@ -264,8 +280,10 @@ private fun SamsungWindowBlockReason.message(): String = when (this) {
     SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT -> "검사 시간이 끝나 이 창의 소속을 확인하지 못했습니다."
     SamsungWindowBlockReason.OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW ->
         "다른 앱 창 뒤에 있거나 그 영역 밖으로 보고되어 소속 확인을 생략했습니다. 두 분할 앱 기준으로는 안전 여부를 확인하지 못했습니다."
-    SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER, SamsungWindowBlockReason.NOT_BEHIND_TARGETS ->
-        "분할 앱과 같은 순서에 있거나 그 앞에 있는 창입니다. 안전 입력 영역과 분리됐는지 확인할 수 없습니다."
+    SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER ->
+        "창의 위치와 순서를 검사하는 단계에서 소속 확인을 보류했습니다."
+    SamsungWindowBlockReason.NOT_BEHIND_TARGETS ->
+        "분할 앱과 같은 순서에 있거나 그 앞에 있어 안전한 입력 영역을 확인하지 못했습니다."
     SamsungWindowBlockReason.OWNER_UNAVAILABLE -> "안전 검사에서 이 창의 소속 정보를 받지 못했습니다."
     SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH -> "소속 조회에서 다른 창의 정보가 돌아와 이 창을 확인하지 못했습니다."
     SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED -> "확인된 소속이 삼성 홈 또는 측면 제스처 창과 일치하지 않습니다."
@@ -308,7 +326,10 @@ internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (Strin
         }.trimEnd()
     }
     val type = windowTypeLabel(first.platformType) ?: first.platformType?.let { "미분류 창 ($it)" } ?: "창 유형 확인 불가"
-    val owner = first.packageName?.takeIf(String::isNotBlank)?.let(appLabel) ?: "소속 앱 확인 불가"
+    val owner = first.packageName?.takeIf(String::isNotBlank)?.let { pkg ->
+        if (first.samsungReason != null && !first.samsungOwnerVerified) "${appLabel(pkg)} · 표시용 이름만 확인"
+        else appLabel(pkg)
+    } ?: "소속 앱 확인 불가"
     val more = if (details.totalCount > 1) " 외 ${details.totalCount - 1}개" else ""
     val explanation = first.samsungReason?.message()
         ?: blockedWindowDiagnostic(first, assessment.issue)
@@ -878,7 +899,7 @@ internal class ThumbOverlayController(
             SafetyIssue.ACCESSIBILITY_OVERLAY -> overlayGuidance(assessment)
             SafetyIssue.COVERED_BY_SYSTEM -> "시스템 창이 앱을 덮고 있습니다. 알림창이나 시스템 팝업을 닫고 다시 검색해 주세요."
             SafetyIssue.UNKNOWN_WINDOW -> if (assessment.blockedWindows?.windows?.any { it.samsungReason != null } == true) {
-                "알림창이나 팝업이 열려 있으면 닫고, 두 앱이 모두 보일 때 다시 검색해 주세요."
+                "창의 안전 여부를 확인하지 못해 연결을 중단했습니다. ‘차단 창 정보’에서 사유를 확인하세요."
             } else {
                 "종류를 확인할 수 없는 창이 있습니다. 두 앱 위에 떠 있는 창을 닫고 다시 검색해 주세요."
             }
