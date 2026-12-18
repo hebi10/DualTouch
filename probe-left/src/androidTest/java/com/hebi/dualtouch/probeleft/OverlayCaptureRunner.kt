@@ -1347,12 +1347,14 @@ class OverlayCaptureRunner : Instrumentation() {
         observations.put(JSONObject().put("horizontal_calibration_nudge_verified", true))
     }
 
+    private fun VisibleNode.isRunningThumb() = pkg == APP && description.startsWith("DualTouch 플로팅 버튼.") &&
+        Regex("(?:[1-9]|1[0-9]|20)초").matches(text) && description.contains("실행 중 · 남은 시간 ")
+
     private fun startCountdown() {
         requireSplit()
         tapText(APP, "실행")
         val running = awaitNode("actual active countdown or safety block", 7000) {
-            it.isBlockedThumb() || (it.pkg == APP && it.description.startsWith("DualTouch 플로팅 버튼.") &&
-                Regex("(?:[1-9]|1[0-9]|20)초").matches(it.text) && it.description.contains("실행 중"))
+            it.isBlockedThumb() || it.isRunningThumb()
         }
         check(!running.isBlockedThumb()) { "Countdown blocked: " + running.description }
         requireSplit()
@@ -1410,9 +1412,10 @@ class OverlayCaptureRunner : Instrumentation() {
         val reverse = scenario in setOf("right-to-left", "bottom-to-top")
         val (direct, replica) = if (reverse) second to first else first to second
         val before = visibleNodes()
-        val previous = cycle - 1
-        check(probeCenterCount(before, direct.key) == previous && probeCenterCount(before, replica.key) == previous) {
-            "Both visible probes must start at $previous"
+        val tapsPerSession = if (localTrial) 1 else 2
+        val initial = (cycle - 1) * tapsPerSession
+        check(probeCenterCount(before, direct.key) == initial && probeCenterCount(before, replica.key) == initial) {
+            "Both visible probes must start at $initial"
         }
         val sourceButton = before.single { it.pkg == direct.key && it.text == CENTER }.bounds
         val targetButton = before.single { it.pkg == replica.key && it.text == CENTER }.bounds
@@ -1427,57 +1430,73 @@ class OverlayCaptureRunner : Instrumentation() {
         stage = "split touch $cycle / input"
         startCountdown()
         val countdownObservedAt = SystemClock.uptimeMillis()
-        check(exactProbeWindows() == approvedSplit) { "Approved split changed after arming" }
-        val ready = visibleNodes()
-        check(probeCenterCount(ready, direct.key) == previous && probeCenterCount(ready, replica.key) == previous) {
-            "Probe counts changed before the test touch"
-        }
-        check(ready.single { it.pkg == direct.key && it.text == CENTER }.bounds == sourceButton &&
-            ready.single { it.pkg == replica.key && it.text == CENTER }.bounds == targetButton) {
-            "Probe buttons moved after arming"
-        }
-        writeJson("touch-request.json", JSONObject()
-            .put("source_commit", source).put("scenario", scenario).put("cycle", cycle)
-            .put("x", x).put("y", y))
-        val marker = if (localTrial) "$source:$scenario" else "$source:$scenario:$cycle"
-        sendStatus(1, Bundle().apply { putString("dualtouch_touch_ready", marker) })
-        // Leave the guest touch and the direct, replica, completion and
-        // coalesced content inspections free of competing UiAutomation reads.
-        SystemClock.sleep(4500)
-
         fun readCounts(): Pair<Int, Int> {
             check(exactProbeWindows() == approvedSplit) { "Approved split changed during verification" }
             val nodes = visibleNodes()
             return probeCenterCount(nodes, direct.key) to probeCenterCount(nodes, replica.key)
         }
 
-        val expected = cycle to cycle
-        waitFor("one new center click in each approved probe", 7000) {
-            val (upperCount, lowerCount) = readCounts()
-            check(upperCount in previous..cycle && lowerCount in previous..cycle) { "Unexpected probe counts" }
-            upperCount to lowerCount == expected
-        }
-        val observationEnd = SystemClock.uptimeMillis() + DUPLICATE_OBSERVATION_MS
-        do {
-            SystemClock.sleep(250)
-            check(readCounts() == expected) { "Probe counts did not remain at $cycle" }
-        } while (SystemClock.uptimeMillis() < observationEnd)
+        val proofs = mutableListOf<JSONObject>()
+        for (tapNumber in 1..tapsPerSession) {
+            stage = "split touch $cycle / tap $tapNumber"
+            val previous = initial + tapNumber - 1
+            val next = previous + 1
+            // A second request must use the restored capture of this same countdown.
+            if (tapNumber > 1) {
+                val state = awaitNode("input ready after first tap", 3000) {
+                    it.isRunningThumb() || it.isBlockedThumb() || it.isExpiredThumb()
+                }
+                check(state.isRunningThumb()) { "Capture did not resume: ${state.description}" }
+            }
+            check(exactProbeWindows() == approvedSplit) { "Approved split changed after arming" }
+            val ready = visibleNodes()
+            check(ready.any { it.isRunningThumb() }) { "Input is not ready for tap $tapNumber" }
+            check(probeCenterCount(ready, direct.key) == previous && probeCenterCount(ready, replica.key) == previous) {
+                "Probe counts changed before the test touch"
+            }
+            check(ready.single { it.pkg == direct.key && it.text == CENTER }.bounds == sourceButton &&
+                ready.single { it.pkg == replica.key && it.text == CENTER }.bounds == targetButton) {
+                "Probe buttons moved after arming"
+            }
+            val request = JSONObject().put("source_commit", source).put("scenario", scenario)
+                .put("cycle", cycle).put("x", x).put("y", y)
+            if (!localTrial) request.put("tap", tapNumber)
+            writeJson("touch-request.json", request)
+            val marker = if (localTrial) "$source:$scenario" else "$source:$scenario:$cycle:$tapNumber"
+            sendStatus(1, Bundle().apply { putString("dualtouch_touch_ready", marker) })
+            // Leave the guest touch and the direct, replica, completion and
+            // coalesced content inspections free of competing UiAutomation reads.
+            SystemClock.sleep(4500)
 
-        val proof = if (localTrial) {
-            JSONObject().put("direct_package", direct.key).put("replica_package", replica.key)
-                .put("direct_center_before", 0).put("replica_center_before", 0)
-                .put("direct_center_after", expected.first).put("replica_center_after", expected.second)
-        } else {
-            JSONObject().put("cycle", cycle).put("vertical_touch_verified", true)
-                .put("upper_package", direct.key).put("lower_package", replica.key)
-                .put("upper_center_before", previous).put("lower_center_before", previous)
-                .put("upper_center_after", expected.first).put("lower_center_after", expected.second)
+            val expected = next to next
+            waitFor("one new center click in each approved probe", 7000) {
+                val (upperCount, lowerCount) = readCounts()
+                check(upperCount in previous..next && lowerCount in previous..next) { "Unexpected probe counts" }
+                upperCount to lowerCount == expected
+            }
+            val observationEnd = SystemClock.uptimeMillis() + DUPLICATE_OBSERVATION_MS
+            do {
+                SystemClock.sleep(250)
+                check(readCounts() == expected) { "Probe counts did not remain at $next" }
+            } while (SystemClock.uptimeMillis() < observationEnd)
+
+            val proof = if (localTrial) {
+                JSONObject().put("direct_package", direct.key).put("replica_package", replica.key)
+                    .put("direct_center_before", 0).put("replica_center_before", 0)
+                    .put("direct_center_after", expected.first).put("replica_center_after", expected.second)
+            } else {
+                JSONObject().put("cycle", cycle).put("tap", tapNumber).put("vertical_touch_verified", true)
+                    .put("upper_package", direct.key).put("lower_package", replica.key)
+                    .put("upper_center_before", previous).put("lower_center_before", previous)
+                    .put("upper_center_after", expected.first).put("lower_center_after", expected.second)
+            }
+            proof.put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
+                .put("approved_window_identity_preserved", true)
+                .put("session_expired", false)
+            proofs.add(proof)
+            observations.put(proof)
+            if (localTrial) screenshot("after", "one center click per probe after duplicate observation", false)
         }
-        proof.put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
-            .put("approved_window_identity_preserved", true)
-            .put("session_expired", false)
-        observations.put(proof)
-        if (localTrial) screenshot("after", "one center click per probe after duplicate observation", false)
 
         stage = "split touch $cycle / session expiry"
         // Allow the actual timer to reach its deadline without a loop of app
@@ -1488,13 +1507,14 @@ class OverlayCaptureRunner : Instrumentation() {
             it.isBlockedThumb() || it.isExpiredThumb()
         }
         check(!terminal.isBlockedThumb()) { "Session paused before expiry: ${terminal.description}" }
-        check(readCounts() == expected) { "Probe counts changed before session expiry" }
-        proof.put("session_expired", true)
+        val finalCount = initial + tapsPerSession
+        check(readCounts() == (finalCount to finalCount)) { "Probe counts changed before session expiry" }
+        proofs.forEach { it.put("session_expired", true) }
         if (localTrial) {
             // A non-touchable, non-focusable notice can be rendered without being
             // listed as an interactive accessibility window. Inspect its pixels on the host.
             screenshot("session-ended", "two counters immediately after the 20-second session expired", false)
-            proof.put("session_expiry_frame_captured", true)
+            proofs.single().put("session_expiry_frame_captured", true)
         }
     }
 

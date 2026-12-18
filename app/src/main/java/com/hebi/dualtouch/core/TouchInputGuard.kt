@@ -21,8 +21,43 @@ internal class DispatchBudget(private val startedAt: Long, durationMs: Long) {
         else -> ReplicaStep.INSPECT
     }
 
+    // Reserve the rest of the same 500 ms for a full tree read, any required
+    // reinspection and the final dispatch. A busy looper never extends it.
+    fun replicaReadAt(generation: DispatchGeneration): Long =
+        nextWindowCheckAt(generation, quietMs = 32L, maxWaitMs = 64L)
+
     fun nextWindowCheckAt(generation: DispatchGeneration, quietMs: Long, maxWaitMs: Long): Long =
         minOf(deadline, generation.nextWindowCheckAt(startedAt, quietMs, maxWaitMs))
+}
+
+/** Main looper only. A window event may consume the pending handoff to run
+ * its one full reinspection instead of a layout read followed by a second read.
+ * The original posted callback then does nothing. Neither path grants input.
+ */
+internal class ReplicaHandoff {
+    private var pending: DispatchSnapshot? = null
+    private var inspect: (() -> Unit)? = null
+
+    fun queue(snapshot: DispatchSnapshot, inspectAgain: () -> Unit) {
+        pending = snapshot
+        inspect = inspectAgain
+    }
+
+    fun claim(snapshot: DispatchSnapshot): Boolean {
+        if (pending !== snapshot) return false
+        pending = null
+        inspect = null
+        return true
+    }
+
+    fun recheckChanged(generation: DispatchGeneration, now: Long): Boolean {
+        val snapshot = pending ?: return false
+        val freshRead = inspect ?: return false
+        if (!generation.valid(snapshot.token) || now >= snapshot.deadline ||
+            generation.valid(snapshot, now) || !claim(snapshot)) return false
+        freshRead()
+        return true
+    }
 }
 
 internal enum class ReplicaStep { CANCELED, EXPIRE_SESSION, TIMEOUT, WAIT, DRAIN, INSPECT }

@@ -7,6 +7,7 @@ import android.app.AlertDialog
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
+import android.content.ComponentName
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -35,14 +36,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
     private enum class Page { INTRO, HOME, GUIDE, CONFIRM, ADVANCED, HELP }
 
-    private enum class HomeAction(val title: String) {
-        PERMISSION("접근성 권한 설정"),
-        SETTINGS("시스템 접근성 설정"),
-        WAIT("이전 터치 종료 대기"),
-        GUIDE("분할 화면 연결 안내"),
-        SHOW("플로팅 표시"),
-        HIDE("플로팅 숨기기"),
-    }
+    private val emergencyStopHelp = "플로팅 버튼이 보일 때 볼륨 아래 키를 누르면 대기 중에도 버튼이 사라지고 두 앱의 연결과 영점 보정값이 해제됩니다."
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val updateStatus = object : Runnable {
@@ -320,13 +314,15 @@ class MainActivity : Activity() {
         return view
     }
 
-    private fun serviceStatus(): String {
-        val service = TouchMirrorService.current
-        return if (service == null) {
-            "접근성 권한 필요 · 플로팅 OFF"
-        } else {
-            "${service.phase.description} · ${service.statusText}"
+    private fun homeAccess(service: TouchMirrorService? = TouchMirrorService.current): HomeAccess {
+        val enabled = if (service != null) true else try {
+            val component = ComponentName(this, TouchMirrorService::class.java)
+            Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                ?.splitToSequence(':')?.any { ComponentName.unflattenFromString(it) == component } == true
+        } catch (_: SecurityException) {
+            null
         }
+        return HomeAccess(settings.accessibilityDisclosureAccepted, service != null, enabled)
     }
 
     private fun updateText(view: TextView?, value: String) {
@@ -341,7 +337,8 @@ class MainActivity : Activity() {
     private fun refreshHomeStatus() {
         if (page != Page.HOME) return
         val service = TouchMirrorService.current
-        val permission = settings.accessibilityDisclosureAccepted && service != null
+        val access = homeAccess(service)
+        val permission = access.ready
         val floating = permission && service?.isFloatingVisible == true
         val pair = if (floating) service?.connectedPair else null
         val side = service?.connectedSourceSide ?: TouchSide.LEFT
@@ -350,7 +347,11 @@ class MainActivity : Activity() {
         val recovery = display?.recovery
         val stoppedWithRetry = recovery == InputRecovery.RETRY_SAME_PAIR
         val status = when {
-            !permission -> "접근성 권한 필요"
+            access.needsConsentOnly -> "앱 내 동의 필요"
+            !access.disclosed -> "접근성 권한 필요"
+            access.serviceState == HomeServiceState.CONNECTING -> "접근성 서비스 연결 대기"
+            access.serviceState == HomeServiceState.UNKNOWN -> "접근성 상태 확인 필요"
+            !permission -> "접근성 서비스 꺼짐"
             recovery == InputRecovery.ACCESSIBILITY_SETTINGS -> "접근성 상태 확인 필요"
             recovery == InputRecovery.WAIT_FOR_ANDROID -> "이전 터치 처리 중"
             recovery == InputRecovery.RECONNECT_PAIR -> "분할 앱 다시 연결 필요"
@@ -385,12 +386,22 @@ class MainActivity : Activity() {
         val serviceStatus = service?.statusText ?: "터치 실행 중지"
         val interruption = service?.interruptedTapNotice
         updateText(stateDetail, when {
-            !permission -> "터치 실행 중지"
+            access.needsConsentOnly -> "Android 서비스는 켜져 있습니다. 앱에서 고지를 확인하고 다시 동의해 주세요."
+            !access.disclosed -> "터치 실행 중지"
+            access.serviceState == HomeServiceState.CONNECTING ->
+                "서비스가 켜져 있습니다. 잠시 기다린 뒤에도 연결되지 않으면 시스템 설정을 확인하세요."
+            !permission -> "Android 접근성 설정에서 DualTouch 서비스를 확인하세요."
             floating || recovery != null -> display?.description ?: serviceStatus
             interruption.isNullOrBlank() || serviceStatus.contains(interruption) -> serviceStatus
             else -> "$serviceStatus\n$interruption"
         })
-        updateStatusRow(permissionStatus, if (permission) "연결됨" else "설정 필요", if (permission) palette.success else palette.warning)
+        val permissionLabel = when (access.serviceState) {
+            HomeServiceState.CONNECTED -> if (permission) "연결됨" else "켜짐 · 동의 필요"
+            HomeServiceState.CONNECTING -> "연결 대기"
+            HomeServiceState.OFF -> if (access.disclosed) "꺼짐" else "설정 필요"
+            HomeServiceState.UNKNOWN -> "확인 필요"
+        }
+        updateStatusRow(permissionStatus, permissionLabel, if (permission) palette.success else palette.warning)
         updateStatusRow(floatingStatus, if (floating) "표시 중" else "대기", if (floating) palette.success else palette.secondary)
         updateStatusRow(pairStatus, if (pair != null) "연결됨" else "연결 필요", if (pair != null) palette.success else palette.warning)
         val key = pair?.let { it to side }
@@ -425,22 +436,37 @@ class MainActivity : Activity() {
         updateText(nextStepStatus, homeNextStep(permission, floating, pair != null, phase, display))
         nextStepStatus?.visibility =
             if (permission && recovery != InputRecovery.ACCESSIBILITY_SETTINGS) View.VISIBLE else View.GONE
-        val action = primaryHomeAction(permission, floating, recovery)
+        val action = access.primaryAction(floating, recovery)
         updateText(homeActionButton, action.title)
+        homeActionButton?.tag = action
         homeActionButton?.isEnabled = action != HomeAction.WAIT
-        if (action == HomeAction.GUIDE) {
-            updateText(recoveryFloatingButton, if (floating) HomeAction.HIDE.title else HomeAction.SHOW.title)
-        }
-        recoveryFloatingButton?.visibility = if (action == HomeAction.GUIDE) View.VISIBLE else View.GONE
+        val secondary = access.secondaryAction(floating, recovery)
+        if (secondary != null) updateText(recoveryFloatingButton, secondary.title)
+        recoveryFloatingButton?.tag = secondary
+        recoveryFloatingButton?.visibility = if (secondary != null) View.VISIBLE else View.GONE
     }
 
-    private fun primaryHomeAction(permission: Boolean, floating: Boolean, recovery: InputRecovery?): HomeAction = when {
-        !permission -> HomeAction.PERMISSION
-        recovery == InputRecovery.ACCESSIBILITY_SETTINGS -> HomeAction.SETTINGS
-        recovery == InputRecovery.WAIT_FOR_ANDROID -> HomeAction.WAIT
-        recovery == InputRecovery.RECONNECT_PAIR -> HomeAction.GUIDE
-        floating -> HomeAction.HIDE
-        else -> HomeAction.SHOW
+    private fun performHomeAction(secondary: Boolean) {
+        val service = TouchMirrorService.current
+        val access = homeAccess(service)
+        val floating = service?.isFloatingVisible == true
+        val recovery = service?.displayedThumbState?.recovery
+        val action = if (secondary) access.secondaryAction(floating, recovery) else access.primaryAction(floating, recovery)
+        // A service can bind between status ticks. Never treat a tap on Settings as Show.
+        if (action != (if (secondary) recoveryFloatingButton else homeActionButton)?.tag) {
+            refreshHomeStatus()
+            return
+        }
+        when (action) {
+            HomeAction.PERMISSION -> requestAccessibilitySettings()
+            HomeAction.CONSENT -> showAccessibilityConsent()
+            HomeAction.SETTINGS -> openAccessibilitySettings()
+            HomeAction.WAIT, null -> Unit
+            HomeAction.GUIDE -> go(Page.GUIDE)
+            HomeAction.HIDE -> service?.hideFloatingControl()
+            HomeAction.SHOW -> service?.showFloatingControl()
+        }
+        refreshHomeStatus()
     }
 
     private fun intro() {
@@ -567,34 +593,10 @@ class MainActivity : Activity() {
         pairStatus = statusRow(readiness, "분할 앱 연결", LineIcon.SPLIT)
         UiKit.add(root, readiness, topDp = 12)
 
-        homeActionButton = addAction("", top = 16) {
-            val service = TouchMirrorService.current
-            val action = primaryHomeAction(
-                settings.accessibilityDisclosureAccepted && service != null,
-                service?.isFloatingVisible == true,
-                service?.displayedThumbState?.recovery,
-            )
-            when (action) {
-                HomeAction.PERMISSION -> requestAccessibilitySettings()
-                HomeAction.SETTINGS -> openAccessibilitySettings()
-                HomeAction.WAIT -> Unit
-                HomeAction.GUIDE -> go(Page.GUIDE)
-                HomeAction.HIDE -> service?.hideFloatingControl()
-                HomeAction.SHOW -> service?.showFloatingControl()
-            }
-            refreshHomeStatus()
-        }
+        homeActionButton = addAction("", top = 16) { performHomeAction(secondary = false) }
         nextStepStatus = UiKit.text(this, palette, "", 13f, secondary = true)
         UiKit.add(root, requireNotNull(nextStepStatus), topDp = 12)
-        recoveryFloatingButton = addAction(HomeAction.HIDE.title, primary = false) {
-            val service = TouchMirrorService.current
-            if (service?.isFloatingVisible == true) {
-                service.hideFloatingControl()
-            } else {
-                service?.showFloatingControl()
-            }
-            refreshHomeStatus()
-        }
+        recoveryFloatingButton = addAction("", primary = false) { performHomeAction(secondary = true) }
 
         root = secondary
         val links = UiKit.column(this).apply { background = UiKit.shape(palette.background, palette.line) }
@@ -612,7 +614,8 @@ class MainActivity : Activity() {
         if (viewport.useTwoPanes) {
             card("사용 준비", "실제 앱 두 개를 Android 분할 화면으로 열고 플로팅 버튼에서 앱과 방향을 승인하세요. 자동 탭 위치가 어긋날 때 영점 조절을 사용하세요.")
         }
-        card("안전한 사용", "한 손가락 짧은 탭만 지원합니다. 최대 20초 후 자동 중지, 볼륨 아래 긴급 중지. 연속 입력이 누락될 수 있으며 원래 터치가 취소될 수 있습니다. 결제·송금·삭제 등 민감한 작업에는 사용하지 마세요.", top = 16)
+        card("안전한 사용", "한 손가락 짧은 탭만 지원하며 최대 20초 후 입력이 자동 중지됩니다. $emergencyStopHelp " +
+            "연속 입력이 누락되거나 원래 터치가 취소될 수 있습니다. 결제·송금·삭제 등 민감한 작업에는 사용하지 마세요.", top = 16)
         root = pageRoot
         refreshHomeStatus()
     }
@@ -626,6 +629,7 @@ class MainActivity : Activity() {
     }
 
     private fun showAccessibilityConsent() {
+        val needsSettings = homeAccess().openSettingsAfterConsent
         val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val theme = if (dark) android.R.style.Theme_Material_Dialog_Alert
@@ -641,8 +645,11 @@ class MainActivity : Activity() {
                 ("두 창과 방향을 승인하고 실행을 누르면 최대 20초 동안 직접 누른 짧은 탭을 승인한 창에만 재현합니다. " +
                     "원래 터치가 취소될 수 있고 모든 민감 화면을 판별할 수 없으니 결제나 송금에는 사용하지 마세요. " +
                     "볼륨 아래 키로 중지할 수 있습니다."),
-            "Android 설정" to
-                "동의하면 Android 접근성 설정이 열립니다. 설치된 앱에서 DualTouch를 직접 켜세요.",
+            "Android 설정" to if (needsSettings) {
+                "동의하면 Android 접근성 설정이 열립니다. 설치된 앱에서 DualTouch를 직접 켜세요."
+            } else {
+                "Android 서비스는 이미 켜져 있습니다. 동의 후 홈에서 연결 상태를 확인하세요."
+            },
         )
         val dialog = AlertDialog.Builder(this, theme).create()
         val padding = if (viewport.stackToolbarActions) 12 else 16
@@ -658,7 +665,7 @@ class MainActivity : Activity() {
             "두 앱에 짧은 탭 전달",
             "화면 저장·전송 없음",
             "원래 터치 취소 가능",
-            "설정에서 직접 켜기",
+            if (needsSettings) "설정에서 직접 켜기" else "접근성 서비스 켜짐",
         )
         summary.forEach { item ->
             UiKit.add(message, UiKit.text(this, palette, item, 13f).apply {
@@ -688,7 +695,7 @@ class MainActivity : Activity() {
             buttonTintList = ColorStateList.valueOf(palette.text)
         }
         UiKit.add(actions, agreement, topDp = 6)
-        val confirm = UiKit.action(this, palette, "동의하고 설정 열기").apply {
+        val confirm = UiKit.action(this, palette, if (needsSettings) "동의하고 설정 열기" else "동의하고 계속").apply {
             isEnabled = false
             if (viewport.stackToolbarActions) {
                 val inset = UiKit.dp(this@MainActivity, 8)
@@ -702,7 +709,7 @@ class MainActivity : Activity() {
                 if (agreement.isChecked) {
                     settings.accessibilityDisclosureAccepted = true
                     dialog.dismiss()
-                    openAccessibilitySettings()
+                    if (homeAccess().openSettingsAfterConsent) openAccessibilitySettings() else go(Page.HOME)
                 }
             }
         }
@@ -881,8 +888,9 @@ class MainActivity : Activity() {
         addLayoutExamples()
         addBody("좌우·상하 분할에서 실제 창을 확인합니다. 서로 크기가 다른 두 창도 Android 분할 조건에 맞으면 연결할 수 있습니다. 같은 앱 두 창은 앱과 OS가 허용할 때만 가능합니다.", secondary = true)
         card("긴급 중지",
-            "최대 20초 후 자동 중지됩니다. 플로팅 버튼의 중지 또는 볼륨 아래 버튼으로 새 입력을 중단할 수 있습니다. 스크롤·길게 누르기·여러 손가락 입력은 지원하지 않습니다. 화면 구성이 바뀌면 다시 연결하세요.")
-        addAction("홈에서 플로팅 표시", top = 20) { go(Page.HOME) }
+            "플로팅 메뉴의 ‘중지’를 누르거나 20초가 지나면 입력만 중지됩니다. $emergencyStopHelp " +
+                "스크롤·길게 누르기·여러 손가락 입력은 지원하지 않습니다. 화면 구성이 바뀌면 다시 연결하세요.")
+        addAction("홈으로 돌아가기", top = 20) { go(Page.HOME) }
     }
 
     private fun experimentLabel(mode: MirrorMode): String = when (mode) {
@@ -960,7 +968,7 @@ class MainActivity : Activity() {
         card("이전 터치 처리 종료를 확인할 수 없을 때",
             "새 입력을 실행하지 마세요. Android 접근성 설정에서 서비스를 끈 뒤 필요한 경우 다시 허용하고 두 창을 다시 승인하세요.")
         card("긴급 중지",
-            "실행 중 볼륨 아래 키로 중지할 수 있습니다. 원래 터치가 작동하지 않거나 " +
+            "$emergencyStopHelp 원래 터치가 작동하지 않거나 " +
                 "두 앱 외에 입력이 발생하면 Android 접근성 설정에서 서비스를 비활성화하세요.")
         addAction("플로팅 숨기기", false) {
             TouchMirrorService.current?.hideFloatingControl()

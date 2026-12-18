@@ -10,6 +10,15 @@ class ThumbUiStateTest {
                       now: Long = 1000L, deadline: Long = 21000L, runExpired: Boolean = false) =
         ThumbUiState.resolve(connected, running, processing, paused, calibrating, issue, deadline, now, runExpired)
 
+    @Test fun visibleCountdownOnlySignalsAnAvailableInputChannel() {
+        val ready = state()
+        for (busy in listOf(state(processing = true), state(paused = true))) {
+            assertNotEquals(ready.label, busy.label)
+            assertFalse(busy.label.endsWith("초"))
+            assertFalse(busy.canRetry)
+        }
+    }
+
     @Test fun countdownUsesDeadlineAndNeverDisplaysNegativeTime() {
         assertEquals(20, ThumbUiState.remainingSeconds(21000L, 1000L))
         assertEquals(1, ThumbUiState.remainingSeconds(21000L, 20999L))

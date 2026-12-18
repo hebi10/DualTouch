@@ -376,8 +376,9 @@ class AppPairPolicyTest {
             assertEquals(BlockedWindowArea.BOTH, blocker.area)
             assertEquals(reason, blocker.samsungReason)
             assertEquals(listOf(
-                SamsungPaneLayer(BlockedWindowArea.LEFT, BlockedWindowLayerRelation.BEHIND),
-                SamsungPaneLayer(BlockedWindowArea.RIGHT, rightOrder),
+                SamsungPaneLayer(BlockedWindowArea.LEFT, BlockedWindowLayerRelation.BEHIND,
+                    touchOverlap = true, reachesInterior = true),
+                SamsungPaneLayer(BlockedWindowArea.RIGHT, rightOrder, touchOverlap = true, reachesInterior = true),
             ), blocker.samsungPaneLayers)
             assertFalse(verify(apps + labelsOnly, approval).allowed)
 

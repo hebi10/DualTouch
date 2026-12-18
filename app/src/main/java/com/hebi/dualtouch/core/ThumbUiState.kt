@@ -40,8 +40,8 @@ internal data class ThumbUiState(
                 expired ->
                     ThumbUiState("대기", "20초 실행 시간이 끝났습니다. 계속하려면 플로팅 버튼에서 실행하세요.", InputRecovery.RETRY_SAME_PAIR)
                 !running || seconds == 0 -> ThumbUiState("대기", "연결됨 · 실행 대기")
-                processing -> ThumbUiState("${seconds}초", "터치 처리 중 · 남은 실행 시간 ${seconds}초")
-                paused -> ThumbUiState("${seconds}초", "입력 일시 중지 · 남은 실행 시간 ${seconds}초")
+                processing -> ThumbUiState("처리 중", "터치 처리 중 · 남은 실행 시간 ${seconds}초 · 숫자가 다시 보이면 탭하세요")
+                paused -> ThumbUiState("일시 정지", "입력 일시 중지 · 남은 실행 시간 ${seconds}초")
                 else -> ThumbUiState("${seconds}초", "실행 중 · 남은 시간 ${seconds}초 · 볼륨 아래 긴급 중지")
             }
         }

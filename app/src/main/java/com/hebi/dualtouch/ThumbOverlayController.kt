@@ -40,6 +40,7 @@ import com.hebi.dualtouch.core.MENU_SETTLE_MS
 import com.hebi.dualtouch.core.mayRefreshUnresolvedSearch
 import com.hebi.dualtouch.core.ExtraAppWindowBlockReason
 import com.hebi.dualtouch.core.SafetyIssue
+import com.hebi.dualtouch.core.SAMSUNG_LAUNCHER_PACKAGE
 import com.hebi.dualtouch.core.SamsungPaneLayer
 import com.hebi.dualtouch.core.SamsungWindowBlockReason
 import com.hebi.dualtouch.core.WindowSafetyPolicy
@@ -147,8 +148,17 @@ private fun SafetyAssessment.hasSamsungSplitLayerBlocker(): Boolean =
             it.samsungReason == SamsungWindowBlockReason.NOT_BEHIND_TARGETS
     } == true
 
-internal fun samsungSplitLayerRecovery(assessment: SafetyAssessment): String? =
-    if (assessment.hasSamsungSplitLayerBlocker()) "분할 화면을 다시 연 뒤 검색해 주세요." else null
+internal fun samsungSplitLayerRecovery(assessment: SafetyAssessment): String? {
+    if (!assessment.hasSamsungSplitLayerBlocker()) return null
+    val launcher = assessment.blockedWindows?.windows?.any {
+        it.packageName == SAMSUNG_LAUNCHER_PACKAGE &&
+            (it.samsungReason == SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER ||
+                it.samsungReason == SamsungWindowBlockReason.NOT_BEHIND_TARGETS)
+    } == true
+    return if (launcher) {
+        "One UI 홈 창이 감지됐습니다. 태스크바가 보이면 잠시 숨기고 분할 화면을 다시 연 뒤 검색해 주세요."
+    } else "분할 화면을 다시 연 뒤 검색해 주세요."
+}
 
 internal fun shouldRefreshPairSearch(assessment: SafetyAssessment): Boolean {
     if (assessment.diagnostics?.confirmedForeignOverlay == true ||
@@ -202,15 +212,39 @@ internal fun extraAppWindowGuidance(assessment: SafetyAssessment): String? {
     }
 }
 
+private fun BlockedWindowArea.appLabel() = when (this) {
+    BlockedWindowArea.LEFT -> "왼쪽 앱"
+    BlockedWindowArea.RIGHT -> "오른쪽 앱"
+    BlockedWindowArea.TOP -> "위쪽 앱"
+    BlockedWindowArea.BOTTOM -> "아래쪽 앱"
+    else -> null
+}
+
+internal fun samsungTouchLabel(window: BlockedWindowDetail): String? {
+    if (window.samsungPaneLayers.isEmpty()) return null
+    val owner = when {
+        window.samsungOwnerVerified -> "소속 검증됨"
+        window.packageName != null -> "표시용 이름만 확인"
+        else -> "소속 미확인"
+    }
+    return window.samsungPaneLayers.joinToString("\n", prefix = "$owner\n") { pane ->
+        val overlap = when (pane.touchOverlap) {
+            true -> "터치 영역 겹침"
+            false -> "터치 영역 분리"
+            null -> "터치 영역 미확인"
+        }
+        val extent = when (pane.reachesInterior) {
+            true -> "안쪽까지"
+            false -> "가장자리만"
+            null -> "범위 미확인"
+        }
+        "${pane.area.appLabel() ?: "분할 앱"} · $overlap · $extent"
+    }
+}
+
 internal fun samsungPaneOrderLabel(panes: List<SamsungPaneLayer>): String? {
     val labels = panes.mapNotNull { (area, relation) ->
-        val app = when (area) {
-            BlockedWindowArea.LEFT -> "왼쪽 앱"
-            BlockedWindowArea.RIGHT -> "오른쪽 앱"
-            BlockedWindowArea.TOP -> "위쪽 앱"
-            BlockedWindowArea.BOTTOM -> "아래쪽 앱"
-            else -> return@mapNotNull null
-        }
+        val app = area.appLabel() ?: return@mapNotNull null
         when (relation) {
             BlockedWindowLayerRelation.BEHIND -> "${app}보다 뒤"
             BlockedWindowLayerRelation.EQUAL -> "${app}과 같은 순서"
@@ -231,7 +265,7 @@ private fun SamsungWindowBlockReason.message(): String = when (this) {
     SamsungWindowBlockReason.OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW ->
         "다른 앱 창 뒤에 있거나 그 영역 밖으로 보고되어 소속 확인을 생략했습니다. 두 분할 앱 기준으로는 안전 여부를 확인하지 못했습니다."
     SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER, SamsungWindowBlockReason.NOT_BEHIND_TARGETS ->
-        "이 창이 분할 앱 중 하나와 같은 순서에 있거나 그 앞에 있습니다."
+        "분할 앱과 같은 순서에 있거나 그 앞에 있는 창입니다. 안전 입력 영역과 분리됐는지 확인할 수 없습니다."
     SamsungWindowBlockReason.OWNER_UNAVAILABLE -> "안전 검사에서 이 창의 소속 정보를 받지 못했습니다."
     SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH -> "소속 조회에서 다른 창의 정보가 돌아와 이 창을 확인하지 못했습니다."
     SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED -> "확인된 소속이 삼성 홈 또는 측면 제스처 창과 일치하지 않습니다."
@@ -315,6 +349,7 @@ internal class ThumbOverlayController(
     private val calibrationProvider: (WindowPair, TouchSide) -> CalibrationOffset,
     private val calibrationSavedProvider: (WindowPair, TouchSide) -> Boolean,
     private val onRunRequest: (Boolean) -> SafetyIssue,
+    private val onCheckMenuRemoval: () -> Boolean,
     private val candidateProvider: (refreshWindows: Boolean, active: () -> Boolean, done: (SafetyAssessment) -> Unit) -> Unit,
     private val failureAssessmentProvider: (SafetyIssue) -> SafetyAssessment,
     private val onDirectionSelected: () -> SafetyIssue,
@@ -427,10 +462,11 @@ internal class ThumbOverlayController(
         }
     }
 
-    private fun updateThumbState() {
+    fun updateThumbState() {
         val state = when {
             pairSearch.approving -> ThumbUiState("확인", "연결 승인 확인 중 · 누르면 취소")
             pairSearch.pending -> ThumbUiState("검색", "두 앱 확인 중")
+            isStartPending -> ThumbUiState("준비 중", "입력 준비 중 · 남은 초가 표시되면 탭하세요. 누르면 취소")
             else -> stateProvider()
         }
         thumb?.view?.let { view ->
@@ -667,7 +703,7 @@ internal class ThumbOverlayController(
             addButton(column, pairLabel) { openPairSelection() },
             addButton(column, "영점 조절") { beginCalibration() },
         )
-        UiKit.add(column, UiKit.text(context, palette, "입력이 중지된 상태에서 플로팅 버튼을 끌어 옮길 수 있습니다.", 12f,
+        UiKit.add(column, UiKit.text(context, palette, "남은 초가 표시될 때 한 번씩 탭하세요. 준비 중·처리 중에는 복제되지 않습니다. 중지 중에는 버튼을 끌어 옮길 수 있습니다.", 12f,
             secondary = true), topDp = 8)
         updateThumbState()
 
@@ -907,6 +943,9 @@ internal class ThumbOverlayController(
                 window.area, candidate = displayed.issue == SafetyIssue.EXTRA_APPLICATION_WINDOWS,
             )
             UiKit.add(info, UiKit.text(context, palette, position, 13f, secondary = true), topDp = 4)
+            samsungTouchLabel(window)?.let { label ->
+                UiKit.add(info, UiKit.text(context, palette, label, 13f), topDp = 4)
+            }
             UiKit.add(column, info, bottomDp = 6)
         }
         addPairSearchActions(column, previous)
@@ -962,6 +1001,7 @@ internal class ThumbOverlayController(
                 if (thumb !== selectedThumb) return
                 if (issue == SafetyIssue.NONE) {
                     onMenuVisibilityChanged(false)
+                    updateThumbState()
                     return
                 }
                 val failure = PairFailureNotice("직전 실행 실패", failureAssessmentProvider(issue))
@@ -973,8 +1013,17 @@ internal class ThumbOverlayController(
             }
         }
         pendingRunRequest = start
-        // Input stays paused while the removed menu window leaves the snapshot.
+        updateThumbState()
+        // A clean first frame can start immediately. If Android is still
+        // removing the menu, keep the bounded fallback. Never run both.
         displayHandler.postDelayed(start, MENU_SETTLE_MS)
+        selectedThumb.view.postOnAnimation {
+            if (pendingRunRequest === start && thumb === selectedThumb && onCheckMenuRemoval() &&
+                pendingRunRequest === start) {
+                displayHandler.removeCallbacks(start)
+                displayHandler.post(start)
+            }
+        }
     }
 
     private fun cancelPairConfirmation() {
