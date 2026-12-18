@@ -164,13 +164,41 @@ data class ObservedWindow(
             }
     }
 
+    // The service supplies only the ID and package from the root of this exact
+    // window. A display label obtained after a failed search cannot authorize it.
+    internal fun resolveSamsungChrome(
+        targets: List<ObservedWindow>,
+        workArea: SplitWorkArea,
+        uniqueId: Boolean,
+        expired: Boolean,
+        describeBlockers: Boolean,
+        readOwner: () -> Pair<Int, String?>?,
+    ): ObservedWindow {
+        fun rejected(reason: SamsungWindowBlockReason) =
+            if (describeBlockers) copy(samsungCheckFailure = reason) else this
+
+        samsungCandidateBlockReason()?.let { return rejected(it) }
+        if (!uniqueId) return rejected(SamsungWindowBlockReason.WINDOW_ID_UNAVAILABLE)
+        if (expired) return rejected(SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT)
+        samsungOwnerLookupGeometryIssue(targets, workArea)?.let { return rejected(it) }
+
+        val (id, owner) = readOwner() ?: return rejected(SamsungWindowBlockReason.OWNER_UNAVAILABLE)
+        if (id != windowId) return rejected(SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH)
+        if (owner.isNullOrBlank()) return rejected(SamsungWindowBlockReason.OWNER_UNAVAILABLE)
+        if (owner != SAMSUNG_GESTURE_PACKAGE && owner != SAMSUNG_LAUNCHER_PACKAGE) {
+            return rejected(SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED)
+        }
+        return copy(packageName = owner, samsungChromeOwner = true)
+    }
+
     internal fun samsungOwnerLookupGeometryIssue(
         targets: List<ObservedWindow>,
         workArea: SplitWorkArea,
     ): SamsungWindowBlockReason? = when {
         isOuterGestureStrip(workArea) -> null
         isOutsideOrBehind(targets) -> SamsungWindowBlockReason.OWNER_LOOKUP_SKIPPED_BEHIND_WINDOW
-        !launcherClearsInput(targets, workArea) -> SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER
+        targets.any { it.verifiedTouchableRegion == null } -> SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED
+        !launcherLeavesSafeInput(targets, workArea) -> SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER
         else -> null
     }
 
@@ -194,31 +222,74 @@ data class ObservedWindow(
             SAMSUNG_GESTURE_PACKAGE ->
                 SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP.takeUnless { isOuterGestureStrip(workArea) }
             SAMSUNG_LAUNCHER_PACKAGE ->
-                SamsungWindowBlockReason.NOT_BEHIND_TARGETS.takeUnless { launcherClearsInput(targets, workArea) }
+                SamsungWindowBlockReason.NOT_BEHIND_TARGETS.takeUnless { launcherLeavesSafeInput(targets, workArea) }
             else -> SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED
         }
     }
 
     // A Fold taskbar can be above both panes. Owner lookup and acceptance must
     // use the same proof. This does not authorize the owner or any individual tap.
-    private fun launcherClearsInput(targets: List<ObservedWindow>, workArea: SplitWorkArea): Boolean {
+    private fun launcherLeavesSafeInput(targets: List<ObservedWindow>, workArea: SplitWorkArea): Boolean {
         val region = verifiedTouchableRegion ?: return false
         if (targets.size != 2 || targets.any { it.displayId != displayId || it.windowId == windowId }) return false
         val inset = workArea.tolerancePx
         val interior = workArea.launcherInterior()
+        if (inset <= 0 || !interior.isValid || workArea.display.intersection(bounds) != bounds ||
+            workArea.display.intersection(workArea.usable) != workArea.usable) return false
+
+        // The window can have separate fragments on either side of the split.
+        // Only the SAME screen edge touching both apps qualifies. Opposite
+        // gesture strips or an unrelated fragment cannot exempt another edge.
+        val sharedEdges = sharedLauncherEdges(targets, workArea.display, interior, inset, region)
         return targets.all { pane ->
             if (pane.zOrder > zOrder) return@all true
             val app = pane.verifiedTouchableRegion ?: return@all false
             val safe = pane.bounds.insetBy(inset)
-            if (inset <= 0 || !interior.isValid || !safe.isValid ||
-                workArea.display.intersection(bounds) != bounds || app.none { it.overlaps(safe) }) return@all false
+            if (!safe.isValid || app.none { it.overlaps(safe) }) return@all false
 
-            // Only permit the outer system edge. A central popup may punch a
-            // hole in the app region, so an empty intersection alone is unsafe.
+            // A central popup may punch a hole in the app region. Reject even
+            // one central pixel, independently of app hit testing or ownership.
             region.none { part ->
                 val overlap = part.intersection(pane.bounds) ?: return@none false
-                val tappable = overlap.intersection(safe)
-                overlap.overlaps(interior) || (tappable != null && app.any { it.overlaps(tappable) })
+                if (overlap.overlaps(interior)) return@none true
+                val tappable = overlap.intersection(safe) ?: return@none false
+                // Pair discovery may proceed, but clearAt still rejects all
+                // covered input, including the exact pixel sent to Android.
+                app.any { rect ->
+                    val covered = rect.intersection(tappable)
+                    covered != null && !covered.isCoveredBy(sharedEdges)
+                }
+            }
+        }
+    }
+
+    private fun sharedLauncherEdges(
+        targets: List<ObservedWindow>,
+        display: ScreenRect,
+        interior: ScreenRect,
+        inset: Int,
+        region: List<ScreenRect>,
+    ): List<ScreenRect> {
+        val apps = targets.map { pane ->
+            if (zOrder <= pane.zOrder) return emptyList()
+            val app = pane.verifiedTouchableRegion ?: return emptyList()
+            val safe = pane.bounds.insetBy(inset)
+            val inner = safe.intersection(interior) ?: return emptyList()
+            if (app.none { it.overlaps(inner) }) return emptyList()
+            safe to app
+        }
+        val edges = listOf(display.copy(bottom = interior.top), display.copy(top = interior.bottom),
+            display.copy(right = interior.left), display.copy(left = interior.right))
+        return edges.filter { edge ->
+            apps.all { (safe, app) ->
+                // A corner pixel outside the usable span of the other pane
+                // cannot establish a shared edge. The depth can vary by pane.
+                val span = if (edge.width == display.width) edge.copy(left = safe.left, right = safe.right)
+                    else edge.copy(top = safe.top, bottom = safe.bottom)
+                app.any { rect ->
+                    val band = rect.intersection(span)
+                    band != null && region.any { it.overlaps(band) }
+                }
             }
         }
     }
@@ -349,11 +420,42 @@ data class SafetyAssessment(
     val extraAppWindows: ExtraAppWindowDetails? = null,
     val blockedWindows: BlockedWindowsDetails? = null,
     val diagnostics: ConnectionDiagnostics? = null,
+    // Transient window geometry only. Never retain touch samples or node content.
+    val excludedEdges: List<ScreenRect> = emptyList(),
 ) {
     val allowed: Boolean get() = issue == SafetyIssue.NONE && pair != null
 }
 
+internal enum class CaptureTarget { THUMB, OBSTRUCTED, APP }
+
+internal fun TapPoint.captureTarget(edges: List<ScreenRect>, thumbDown: Boolean): CaptureTarget = when {
+    // Opening DualTouch's own visible control never forwards a tap to either app.
+    thumbDown -> CaptureTarget.THUMB
+    onExcludedEdge(edges) -> CaptureTarget.OBSTRUCTED
+    else -> CaptureTarget.APP
+}
+
+internal fun TapPoint.onExcludedEdge(edges: List<ScreenRect>): Boolean {
+    if (edges.isEmpty()) return false
+    val pixel = gesturePixel()
+    return edges.any { it.contains(x, y) || it.contains(pixel.x, pixel.y) }
+}
+
 object WindowSafetyPolicy {
+    // Pin the verified Home overlap for capture. A disappearing edge cannot
+    // turn a covered DOWN into a new app tap when the finger is released.
+    internal fun acceptedPair(
+        pair: WindowPair, apps: List<ObservedWindow>, windows: List<ObservedWindow>,
+    ): SafetyAssessment {
+        val edges = windows.filter { it.samsungChromeOwner && it.packageName == SAMSUNG_LAUNCHER_PACKAGE }
+            .flatMap { home ->
+                apps.filter { it.zOrder <= home.zOrder }.flatMap { pane ->
+                    home.verifiedTouchableRegion.orEmpty().mapNotNull { it.intersection(pane.bounds) }
+                }
+            }
+        return SafetyAssessment(pair, SafetyIssue.NONE, excludedEdges = edges)
+    }
+
     // A completed tree traversal does not authorize input after the complete
     // window-read budget has elapsed. Preserve actual unsafe/incomplete
     // reasons rather than labeling them as retryable timeout failures.
@@ -429,7 +531,7 @@ object WindowSafetyPolicy {
             if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != pair.left.displayId) continue
             window.windowControlIssue(applications, workArea)?.let { return SafetyAssessment(null, it) }
         }
-        return SafetyAssessment(pair, SafetyIssue.NONE)
+        return acceptedPair(pair, applications, windows)
     }
 
     fun inputIssue(applications: List<ObservedWindow>): SafetyIssue? = when {

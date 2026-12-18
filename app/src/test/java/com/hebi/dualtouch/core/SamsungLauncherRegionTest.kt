@@ -96,7 +96,13 @@ class SamsungLauncherRegionTest {
             pane.copy(touchableRegion = listOf(b.copy(bottom = 1060), toe))
         }
         allowed(clipped, home(ScreenRect(100, 1060, 900, 1140)))
-        assertFalse(AppPairPolicy.discover(horizontal + home(ScreenRect(100, 1060, 900, 1140)), owner, area).allowed)
+        val bar = home(ScreenRect(100, 1060, 900, 1140))
+        allowed(horizontal, bar)
+        val pair = requireNotNull(AppPairPolicy.discover(horizontal + bar, owner, area).pair)
+        for (app in listOf(pair.left, pair.right)) {
+            val tap = WindowTap(app, TapPoint(app.bounds.left + 200f, 1070f))
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(tap, horizontal + bar, inset = 24f))
+        }
     }
 
     @Test fun everyFragmentAndEveryOverlappedPaneMustBeSafe() {
@@ -104,7 +110,9 @@ class SamsungLauncherRegionTest {
         val footer = ScreenRect(0, 1076, 1020, 1140)
         allowed(horizontal, home(area.display, listOf(header, footer)))
         val dot = ScreenRect(200, 399, 201, 400)
-        val unsafe = listOf(home(header.copy(bottom = 73)), home(footer.copy(top = 1075)),
+        allowed(horizontal, home(header.copy(bottom = 73)))
+        allowed(horizontal, home(footer.copy(top = 1075)))
+        val unsafe = listOf(home(header.copy(bottom = 97)), home(footer.copy(top = 1051)),
             home(area.display), home(area.display, listOf(header, dot, footer)),
             home(dot), home(ScreenRect(496, 180, 529, 510)))
         val approval = AppPairApproval.fromPair(requireNotNull(AppPairPolicy.select(horizontal, owner, area).pair))
@@ -137,13 +145,14 @@ class SamsungLauncherRegionTest {
         for (inset in listOf(24, 36, 48, 63, 72, 96)) {
             val work = area.copy(tolerancePx = inset)
             for (z in listOf(4, 5, 6)) {
-                for (depth in listOf(inset - 1, inset, inset + 1)) {
+                for (depth in listOf(inset - 1, inset, inset + 1, 2 * inset, 2 * inset + 1)) {
                     val strips = listOf(ScreenRect(0, 0, 1020, 48 + depth), ScreenRect(0, 1100 - depth, 1020, 1140),
                         ScreenRect(1020 - depth, 0, 1020, 1140), ScreenRect(0, 0, depth, 1140))
                     for ((i, rect) in strips.withIndex()) {
                         val bar = home(rect).copy(zOrder = z)
                         val front = i != 3 || z >= left.zOrder
-                        val expected = !front || depth <= inset
+                        val sharedEdge = i < 2 && z > maxOf(left.zOrder, right.zOrder)
+                        val expected = !front || depth <= inset || (sharedEdge && depth <= 2 * inset)
                         assertEquals("inset=$inset z=$z strip=$rect", expected,
                             AppPairPolicy.discover(horizontal + bar, owner, work).allowed)
                     }
