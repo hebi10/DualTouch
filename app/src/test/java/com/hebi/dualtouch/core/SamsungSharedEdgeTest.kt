@@ -80,6 +80,17 @@ class SamsungSharedEdgeTest {
         }
     }
 
+    @Test fun aThumbDownOnHomeOpensControlsButNeverGoesToAnApp() {
+        val edges = listOf(shared.bounds)
+        val center = TapPoint(250f, 300f)
+        for (point in listOf(TapPoint(250f, 1061f), TapPoint(250f, 1059.7f))) {
+            assertEquals(CaptureTarget.THUMB, point.captureTarget(edges, thumbDown = true))
+            assertEquals(CaptureTarget.OBSTRUCTED, point.captureTarget(edges, thumbDown = false))
+        }
+        assertEquals(CaptureTarget.THUMB, center.captureTarget(edges, thumbDown = true))
+        assertEquals(CaptureTarget.APP, center.captureTarget(edges, thumbDown = false))
+    }
+
     @Test fun captureRejectsCoveredDownEvenIfHomeDisappearsBeforeUp() {
         val resolved = resolve(shared)
         val pair = requireNotNull(AppPairPolicy.discover(panes + resolved, controller, work).pair)

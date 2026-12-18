@@ -48,7 +48,8 @@ import com.hebi.dualtouch.core.failedConnectionRead
 import com.hebi.dualtouch.core.ApprovalRead
 import com.hebi.dualtouch.core.advancePendingStart
 import com.hebi.dualtouch.core.gesturePixel
-import com.hebi.dualtouch.core.onExcludedEdge
+import com.hebi.dualtouch.core.CaptureTarget
+import com.hebi.dualtouch.core.captureTarget
 import com.hebi.dualtouch.core.mayAwaitMenuRemoval
 import com.hebi.dualtouch.core.withDiagnostics
 import com.hebi.dualtouch.core.InputInspection
@@ -1058,21 +1059,25 @@ class TouchMirrorService : AccessibilityService() {
             stop("잘못된 터치 좌표로 중단")
             return
         }
-        if (point.onExcludedEdge(captureEdges)) {
-            stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
+        val down = event.actionMasked == MotionEvent.ACTION_DOWN
+        if (down && (tapStart != null || event.downTime < captureStartedAt || event.eventTime < event.downTime)) {
+            stop("이전 입력과 겹치는 터치로 중지했습니다. 다시 실행해 주세요.")
             return
+        }
+        val thumbDown = down && mode == MirrorMode.THUMB && overlay?.isControlAt(point.x, point.y) == true
+        when (point.captureTarget(captureEdges, thumbDown)) {
+            CaptureTarget.THUMB -> {
+                if (setCapture(false)) overlay?.openMenuFromCapturedTouch()
+                return
+            }
+            CaptureTarget.OBSTRUCTED -> {
+                stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
+                return
+            }
+            CaptureTarget.APP -> Unit
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (tapStart != null || event.downTime < captureStartedAt || event.eventTime < event.downTime) {
-                    stop("이전 입력과 겹치는 터치로 중지했습니다. 다시 실행해 주세요.")
-                    return
-                }
-                if (mode == MirrorMode.THUMB && overlay?.isControlAt(point.x, point.y) == true) {
-                    tapStart = null
-                    if (setCapture(false)) overlay?.openMenuFromCapturedTouch()
-                    return
-                }
                 val pair = activeWindowPair
                 if (pair == null || listOf(pair.left, pair.right).none {
                         it.bounds.contains(point.x, point.y, safeTapInset)

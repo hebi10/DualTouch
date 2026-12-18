@@ -426,6 +426,15 @@ data class SafetyAssessment(
     val allowed: Boolean get() = issue == SafetyIssue.NONE && pair != null
 }
 
+internal enum class CaptureTarget { THUMB, OBSTRUCTED, APP }
+
+internal fun TapPoint.captureTarget(edges: List<ScreenRect>, thumbDown: Boolean): CaptureTarget = when {
+    // Opening DualTouch's own visible control never forwards a tap to either app.
+    thumbDown -> CaptureTarget.THUMB
+    onExcludedEdge(edges) -> CaptureTarget.OBSTRUCTED
+    else -> CaptureTarget.APP
+}
+
 internal fun TapPoint.onExcludedEdge(edges: List<ScreenRect>): Boolean {
     if (edges.isEmpty()) return false
     val pixel = gesturePixel()
