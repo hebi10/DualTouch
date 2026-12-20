@@ -123,7 +123,7 @@ private fun Snapshot.request(id: Int, target: String, source: String): String {
 
 private fun negativeStep(step: Int) = step >= 6 && ((step - 6) / 2) % 2 == 0
 
-private fun Pane.verifyChange(previous: Pane, target: String, step: Int, requested: Long): Long {
+private fun Pane.verifyChange(previous: Pane, target: String, step: Int, requested: Long, coordinates: Boolean): Long {
     check(id == previous.id && owner == previous.owner && bounds == previous.bounds) { "Probe identity changed" }
     check(controls - target == previous.controls - target) { "A different probe control changed" }
     val before = previous.controls.getValue(target)
@@ -133,10 +133,10 @@ private fun Pane.verifyChange(previous: Pane, target: String, step: Int, request
         "No fresh change from the requested control"
     }
     val valid = when (target) {
-        // The live control actions must not be followed by a synthetic touch replay.
+        // Only coordinate replay produces a DOWN. No replay after a live action.
         SLIDER, LIST -> after["moves"] >= before["moves"] + 2 &&
             (if (negativeStep(step)) after["value"] < before["value"] else after["value"] > before["value"]) &&
-            after["downs"] == before["downs"]
+            after["downs"] == before["downs"] + (if (coordinates) 1L else 0L)
         PAD -> after["moves"] > before["moves"] &&
             after["started"] == before["started"] + 1 && after["ended"] == before["ended"] + 1 &&
             after["cancelled"] == before["cancelled"] && after["taps"] == before["taps"] &&
@@ -222,6 +222,7 @@ internal fun verifyDragTrial(
     observations: JSONArray,
     source: String,
     liveSeries: Boolean,
+    coordinates: Boolean,
     sendDragRequest: (String) -> Unit,
 ) {
     check(output.isDirectory && Build.VERSION.SDK_INT == 36)
@@ -246,7 +247,7 @@ internal fun verifyDragTrial(
         if (target == TAP) automation.checkRing(previous, output, observations)
         // Keep the observer off both trees during live updates, replay and focus handoff.
         // A delayed path plays once per pane and needs time for both confirmations.
-        SystemClock.sleep(if (target == PAD) 4_500 else 3_000)
+        SystemClock.sleep(if (target == PAD || (coordinates && target != TAP)) 5_000 else 3_000)
         var current = automation.snapshot()
         while ((!current.running || current.panes.any { it.controls.getValue(target)["first"] < requested }) &&
             SystemClock.uptimeMillis() - requested < 15_000) {
@@ -255,7 +256,7 @@ internal fun verifyDragTrial(
         }
         check(current.running) { "Session did not resume after step $id" }
         val first = current.panes.zip(previous.panes).map { (now, before) ->
-            now.verifyChange(before, target, id, requested)
+            now.verifyChange(before, target, id, requested, coordinates)
         }
         SystemClock.sleep(1_500)
         check(automation.snapshot() == current) { "Extra input or changed split after step $id" }

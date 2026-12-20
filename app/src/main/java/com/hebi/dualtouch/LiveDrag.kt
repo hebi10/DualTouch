@@ -3,6 +3,7 @@ package com.hebi.dualtouch
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction as Action
 import com.hebi.dualtouch.core.TapPoint
@@ -52,6 +53,14 @@ internal class LiveDrag private constructor(
         } catch (_: RuntimeException) { false }
     }
 
+    // Opt-in only. Bound the combined work for both start locations, including missing children.
+    class LookupBudget {
+        private val deadline = SystemClock.uptimeMillis() + 120L
+        private var remaining = 96
+        fun active() = remaining >= 0 && SystemClock.uptimeMillis() < deadline
+        fun take() = --remaining >= 0 && active()
+    }
+
     companion object {
         private fun eligible(n: AccessibilityNodeInfo, id: Int, pkg: String) =
             n.windowId == id && n.packageName?.toString() == pkg && n.isVisibleToUser &&
@@ -70,22 +79,25 @@ internal class LiveDrag private constructor(
             return relative.takeIf { it in n.actionList }
         }
 
-        fun find(root: AccessibilityNodeInfo?, start: WindowTap, next: TapPoint, rtl: Boolean): LiveDrag? {
+        fun find(
+            root: AccessibilityNodeInfo?, start: WindowTap, next: TapPoint, rtl: Boolean, budget: LookupBudget,
+        ): LiveDrag? {
             val win = start.window
             val p = start.point
             val dx = next.x - p.x
             val dy = next.y - p.y
             val horizontal = abs(dx) > abs(dy)
-            var remaining = 96
             fun visit(node: AccessibilityNodeInfo, depth: Int): LiveDrag? {
-                if (--remaining < 0 || depth > 24 || !eligible(node, win.windowId, win.packageName)) return null
+                if (!budget.active() || !eligible(node, win.windowId, win.packageName)) return null
                 val r = Rect().apply { node.getBoundsInScreen(this) }
                 if (!r.contains(p.x.toInt(), p.y.toInt())) return null
-                for (i in minOf(node.childCount, remaining) - 1 downTo 0) {
-                    if (remaining <= 0) return null
-                    val child = node.getChild(i) ?: continue
+                if (depth >= 24) return null
+                for (i in node.childCount - 1 downTo 0) {
+                    if (!budget.take()) return null
+                    val child = node.getChild(i, 0) ?: continue
                     visit(child, depth + 1)?.let { return it }
                 }
+                if (!budget.active()) return null
                 val kind = when {
                     horizontal && node.className?.toString() == "android.widget.SeekBar" &&
                         r.width() > r.height() && node.rangeInfo != null &&

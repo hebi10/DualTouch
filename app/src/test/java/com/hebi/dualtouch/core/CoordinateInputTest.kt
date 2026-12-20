@@ -1,0 +1,55 @@
+package com.hebi.dualtouch.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CoordinateInputTest {
+    private val pane = ObservedWindow(WindowLayer.APPLICATION, "probe.app", ScreenRect(0, 0, 480, 800),
+        windowId = 7, inputInspection = InputInspection.UNAVAILABLE)
+    private val focus = InputFocus(7, "probe.app", focused = true, editable = false, password = false)
+
+    @Test fun oneFocusQueryPerWindowRegardlessOfListSize() {
+        for (size in listOf(0, 1_174, 10_000)) {
+            var calls = 0
+            val items = List(size) { focus }
+            assertEquals(InputInspection.CLEAR, inspectCoordinateInput(pane, { true }) {
+                calls++
+                items.lastOrNull()
+            })
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test fun unsafeOrUnverifiableFocusCannotAuthorizeTouch() {
+        fun inspect(value: InputFocus) = inspectCoordinateInput(pane, { true }) { value }
+        assertEquals(InputInspection.SENSITIVE, inspect(focus.copy(password = true)))
+        assertEquals(InputInspection.SENSITIVE, inspect(focus.copy(editable = true)))
+        assertEquals(InputInspection.UNAVAILABLE, inspect(focus.copy(windowId = 8)))
+        assertEquals(InputInspection.UNAVAILABLE, inspect(focus.copy(owner = "other.app")))
+        assertEquals(InputInspection.UNAVAILABLE, inspect(focus.copy(focused = false)))
+        assertEquals(InputInspection.UNAVAILABLE, inspectCoordinateInput(pane, { true }) { error("lost window") })
+        assertEquals(InputInspection.UNAVAILABLE, inspectCoordinateInput(pane.copy(packageName = null), { true }) { null })
+        assertEquals(InputInspection.SENSITIVE, inspectCoordinateInput(
+            pane.copy(inputInspection = InputInspection.SENSITIVE), { true }) { null })
+    }
+
+    @Test fun expiredOrCancelledFocusReadIsNeverClear() {
+        var active = true
+        assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, inspectCoordinateInput(pane, { active }) {
+            active = false
+            null
+        })
+        assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, inspectCoordinateInput(pane, { false }) {
+            error("no IPC after expiry")
+        })
+    }
+
+    @Test fun coordinateReplayIsDefaultAndLiveRequiresExplicitOptIn() {
+        assertFalse(useLiveControls())
+        assertFalse(useLiveControls(false))
+        assertTrue(useLiveControls(true))
+        assertFalse(useLiveControls(true, failed = true))
+    }
+}

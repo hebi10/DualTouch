@@ -73,9 +73,9 @@ internal data class ThumbUiState(
                 SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE ->
                     "분할 앱의 입력 영역을 확인하지 못했습니다. 화면이 안정되면 $START_GUIDANCE"
                 SafetyIssue.INPUT_INSPECTION_INCOMPLETE ->
-                    "앱 화면 일부를 확인할 수 없습니다. 화면이 안정되면 $START_GUIDANCE"
+                    "창이나 입력 포커스를 확인할 수 없습니다. 화면이 안정되면 $START_GUIDANCE"
                 SafetyIssue.INPUT_INSPECTION_TIMEOUT ->
-                    "화면 구조 검사 시간이 초과되었습니다. 화면이 안정되면 $START_GUIDANCE"
+                    "창과 입력 포커스 확인 시간이 초과되었습니다. 화면이 안정되면 $START_GUIDANCE"
                 SafetyIssue.TAP_DELIVERY_TIMEOUT ->
                     "탭 전송 시간이 초과되었습니다. 두 앱 상태를 확인한 뒤 $START_GUIDANCE"
                 SafetyIssue.TAP_HELD ->

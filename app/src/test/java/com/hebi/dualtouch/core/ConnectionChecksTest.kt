@@ -18,7 +18,7 @@ class ConnectionChecksTest {
         ScreenRect(0, 100, 200, 260), windowId = 33, zOrder = 5)
 
     private fun check(stage: ConnectionStage, windows: List<ObservedWindow>, elapsed: Long = 9L,
-                      expected: AppPairApproval? = if (stage.requiresInputTrees) approval else null) =
+                      expected: AppPairApproval? = if (stage.requiresInputCheck) approval else null) =
         assessConnection(stage, windows, owner, area, expected, elapsed, expired = elapsed >= 500)
 
     @Test fun onlyMenuRemovalCanKeepTheDelayedStartAlive() {
@@ -36,7 +36,7 @@ class ConnectionChecksTest {
     @Test fun searchNeverAuthorizesInputOrSubstitutesForApproval() {
         val unread = panes.map { it.copy(inputInspection = InputInspection.UNAVAILABLE) }
         for (stage in listOf(ConnectionStage.SEARCH, ConnectionStage.REFRESH)) {
-            assertFalse(stage.requiresInputTrees)
+            assertFalse(stage.requiresInputCheck)
             val found = check(stage, unread)
             assertTrue(approval.matches(requireNotNull(found.pair)))
             assertFalse(check(stage, unread, elapsed = 500).allowed)
@@ -44,7 +44,7 @@ class ConnectionChecksTest {
             assertFalse(check(stage, listOf(first.copy(packageName = "com.android.vending"), second)).allowed)
         }
         for (stage in listOf(ConnectionStage.APPROVAL, ConnectionStage.START)) {
-            assertTrue(stage.requiresInputTrees)
+            assertTrue(stage.requiresInputCheck)
             assertEquals(SafetyIssue.UNAPPROVED_PAIR, check(stage, panes, expected = null).issue)
             assertEquals(SafetyIssue.INPUT_INSPECTION_INCOMPLETE, check(stage, unread).issue)
             assertEquals(SafetyIssue.PAIR_CHANGED, check(stage, listOf(first, second.copy(windowId = 21))).issue)

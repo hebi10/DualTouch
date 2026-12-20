@@ -166,7 +166,7 @@ class ThumbUiStateTest {
                 .contains("연결 후 실행"))
         }
         assertTrue(keyboard.description.contains("키보드를 닫고"))
-        assertTrue(incomplete.description.contains("앱 화면 일부"))
+        assertTrue(incomplete.description.contains("입력 포커스"))
         assertTrue(timeout.description.contains("시간이 초과"))
     }
 

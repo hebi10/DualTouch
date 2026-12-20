@@ -638,7 +638,7 @@ object WindowSafetyPolicy {
             "DualTouch 화면 대신 터치를 동기화할 다른 앱을 열어 주세요. DualTouch는 플로팅 버튼으로 조작합니다."
         SafetyIssue.SENSITIVE_INPUT -> "선택한 창에서 비밀번호나 활성 입력 칸이 감지되어 중지합니다."
         SafetyIssue.APPROVAL_SCREEN_CHANGED -> "승인 중 화면이 바뀌었습니다. 스크롤이나 영상 재생을 멈춘 뒤 다시 검색하고 방향을 선택해 주세요."
-        SafetyIssue.INPUT_INSPECTION_INCOMPLETE -> "앱 화면 일부를 확인할 수 없습니다. 화면이 열린 뒤 다시 검색해 주세요."
+        SafetyIssue.INPUT_INSPECTION_INCOMPLETE -> "창이나 입력 포커스를 확인할 수 없습니다. 화면이 열린 뒤 다시 검색해 주세요."
         SafetyIssue.TAP_OBSTRUCTED -> "터치 위치가 다른 창에 가려졌거나 앱의 입력 영역을 벗어났습니다."
         SafetyIssue.TAP_DELIVERY_TIMEOUT -> "탭 전송 시간이 초과되어 입력을 중지했습니다. 두 앱의 상태를 확인해 주세요."
         SafetyIssue.TAP_HELD -> "길게 눌러 입력을 중지했습니다. 두 앱 모두 탭하지 않았습니다."
@@ -646,7 +646,7 @@ object WindowSafetyPolicy {
         SafetyIssue.INPUT_RECOVERY_REQUIRED -> "이전 터치의 종료를 확인하지 못했습니다. 시스템 접근성 서비스를 껐다 켜고 다시 연결해 주세요."
         SafetyIssue.TOUCH_EXPLORATION_ENABLED -> "화면 읽기 서비스의 터치 탐색이 켜져 있습니다. 필요하면 시스템 접근성 설정에서 터치 탐색 상태를 확인해 주세요."
         SafetyIssue.CAPTURE_UNAVAILABLE -> "접근성 입력을 준비할 수 없습니다. 서비스 권한·화면 잠금·다른 접근성 기능을 확인해 주세요."
-        SafetyIssue.INPUT_INSPECTION_TIMEOUT -> "화면 구조 검사 시간이 초과되었습니다. 화면이 안정되면 다시 검색해 주세요."
+        SafetyIssue.INPUT_INSPECTION_TIMEOUT -> "창과 입력 포커스 확인 시간이 초과되었습니다. 화면이 안정되면 다시 검색해 주세요."
     }
 }
 

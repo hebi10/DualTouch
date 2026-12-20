@@ -141,7 +141,7 @@ class SettingsActivity : Activity() {
         root = settingsGroup(controls)
         UiKit.add(root, UiKit.sectionHeader(this, palette, "초기화"))
         UiKit.add(root, UiKit.text(this, palette,
-            "버튼과 영점 기준점의 크기·색상·불투명도만 복원합니다. 실행 시간, 터치 위치 표시, 방향과 영점 보정값은 유지됩니다.",
+            "버튼과 영점 기준점의 크기·색상·불투명도만 복원합니다. 실행 시간, 터치 위치 표시, 드래그 방식, 방향과 영점 보정값은 유지됩니다.",
             13f, secondary = true), topDp = 8)
         val reset = UiKit.action(this, palette, "표시 설정 기본값 복원", false)
         reset.setOnClickListener {
@@ -200,8 +200,23 @@ class SettingsActivity : Activity() {
         }
         UiKit.add(card, choices, topDp = 6)
         addDivider(card)
-        val indicator = Switch(this).apply {
-            text = "반대편 터치 위치 표시"
+        UiKit.add(card, optionSwitch("반대편 터치 위치 표시", store.showTouchIndicator) {
+            store.showTouchIndicator = it
+            TouchMirrorService.current?.refreshFloatingAppearance()
+        })
+        UiKit.add(card, UiKit.text(this, palette,
+            "점선 원은 보낼 위치, 실선 원은 전송을 마친 위치입니다. 표시를 꺼도 터치는 전달됩니다.",
+            14f, secondary = true), topDp = 4)
+        addDivider(card)
+        UiKit.add(card, optionSwitch("실시간 드래그 시도", store.tryLiveDrag) { store.tryLiveDrag = it })
+        UiKit.add(card, UiKit.text(this, palette,
+            "기본은 손을 뗀 뒤 좌표로 전달합니다. 켜면 다음 실행부터 드래그 시작점의 슬라이더와 스크롤 지원 여부를 확인합니다. 두 앱이 모두 지원할 때만 손가락을 따라 움직입니다.",
+            14f, secondary = true), topDp = 4)
+    }
+
+    private fun optionSwitch(label: String, selected: Boolean, change: (Boolean) -> Unit) =
+        Switch(this).apply {
+            text = label
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
             minHeight = dp(48)
@@ -212,17 +227,9 @@ class SettingsActivity : Activity() {
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
                 intArrayOf(palette.success, palette.actionLine),
             )
-            isChecked = store.showTouchIndicator
-            setOnCheckedChangeListener { _, checked ->
-                store.showTouchIndicator = checked
-                TouchMirrorService.current?.refreshFloatingAppearance()
-            }
+            isChecked = selected
+            setOnCheckedChangeListener { _, checked -> change(checked) }
         }
-        UiKit.add(card, indicator)
-        UiKit.add(card, UiKit.text(this, palette,
-            "점선 원은 보낼 위치, 실선 원은 전송을 마친 위치입니다. 표시를 꺼도 터치는 전달됩니다.",
-            14f, secondary = true), topDp = 4)
-    }
 
     private fun addDivider(parent: LinearLayout = root) {
         parent.addView(View(this).apply { setBackgroundColor(palette.line) },

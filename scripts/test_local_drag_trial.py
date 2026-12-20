@@ -120,6 +120,16 @@ class DragProofTest(unittest.TestCase):
 
         self.observations.append(dict(solid_ring_verified=True, ring_samples=48, marker_error_half_px=2))
 
+    def test_coordinate_only_rejects_live_or_reversed_replay(self):
+        with self.assertRaises(RuntimeError):
+            drag.verify_trial(self.observations, self.contacts, coordinates=True)
+        for item in self.observations:
+            if item.get("mode") == "live":
+                item.update(mode="delayed", before_release=False)
+        drag.verify_trial(self.observations, self.contacts, coordinates=True)
+        with self.assertRaises(RuntimeError):
+            drag.match_probe_times([dict(drag_id=1, direct_first_ms=3400, replica_first_ms=3250)], self.contacts)
+
     def test_thirty_live_contacts_are_opt_in_and_need_individual_proofs(self):
         with self.assertRaises(RuntimeError):
             drag.verify_trial(self.observations, self.contacts, live_series=True)
