@@ -27,6 +27,22 @@ class PairedGestureTest {
         assertEquals(75L, tapDuration(paired = false))
     }
 
+    @Test fun onlyACompletedPairCanRequestOneFreshCaptureCheckAfterTimeout() {
+        val timeout = SafetyIssue.INPUT_INSPECTION_TIMEOUT
+        val submitted = TapProgress.PAIRED_SUBMITTED
+        assertTrue(submitted.canRecheckCapture(timeout, capturing = false, running = true))
+        assertFalse(submitted.canRecheckCapture(timeout, capturing = true, running = true))
+        assertFalse(submitted.canRecheckCapture(timeout, capturing = false, running = false))
+        // A refresh without a new completed gesture cannot schedule another read.
+        assertFalse(null.canRecheckCapture(timeout, capturing = false, running = true))
+        for (step in TapProgress.entries - submitted) {
+            assertFalse(step.canRecheckCapture(timeout, capturing = false, running = true))
+        }
+        for (issue in SafetyIssue.entries - timeout) {
+            assertFalse(submitted.canRecheckCapture(issue, capturing = false, running = true))
+        }
+    }
+
     @Test fun orderDoesNotSwapTheLogicalPaths() {
         val inputs = listOf(a, b)
         assertEquals(listOf(b, a), inputs.focusFirst(replicaFocused = true))

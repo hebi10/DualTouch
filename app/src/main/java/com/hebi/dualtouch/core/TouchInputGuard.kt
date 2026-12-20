@@ -162,6 +162,12 @@ internal enum class TapProgress(val interruptionNotice: String) {
     REPLICA_SUBMITTED("직접 탭 전송은 끝났습니다. 자동 탭 결과는 상대 앱에서 확인해 주세요."),
 }
 
+// Only the success callback has a completed step. A new capture check receives
+// no step, so another timeout always suspends input. Never retry a gesture.
+internal fun TapProgress?.canRecheckCapture(issue: SafetyIssue, capturing: Boolean, running: Boolean) =
+    this == TapProgress.PAIRED_SUBMITTED && issue == SafetyIssue.INPUT_INSPECTION_TIMEOUT &&
+        !capturing && running
+
 internal enum class TapRejection(val notice: String) {
     INTERRUPTED("터치가 이어지지 않아 중지했습니다."),
     SCROLL("스크롤이 감지되어 중지했습니다."),

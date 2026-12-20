@@ -59,6 +59,7 @@ import com.hebi.dualtouch.core.RunSession
 import com.hebi.dualtouch.core.ReplayPlan
 import com.hebi.dualtouch.core.focusFirst
 import com.hebi.dualtouch.core.tapDuration
+import com.hebi.dualtouch.core.canRecheckCapture
 import com.hebi.dualtouch.core.ReplicaStep
 import com.hebi.dualtouch.core.DispatchPermission
 import com.hebi.dualtouch.core.DispatchSnapshot
@@ -1976,8 +1977,9 @@ class TouchMirrorService : AccessibilityService() {
         if (!success) {
             stop("Android에서 터치 전송을 취소했거나 전송할 수 없어 중지했습니다.")
         } else {
+            val completed = tapProgress
             tapProgress = null
-            refreshCapture()
+            refreshCapture(completed = completed)
             overlay?.updateThumbState()
         }
     }
@@ -2000,7 +2002,11 @@ class TouchMirrorService : AccessibilityService() {
         return node.takeIf { it.isClickable && it.isEnabled && it.isVisibleToUser }
     }
 
-    private fun refreshCapture(settledLayout: SafetyAssessment? = null, refreshLayout: Boolean = false) {
+    private fun refreshCapture(
+        settledLayout: SafetyAssessment? = null,
+        refreshLayout: Boolean = false,
+        completed: TapProgress? = null,
+    ) {
         if (!armed || dispatching) return
         if (gestureFlight.pending) {
             setCapture(false)
@@ -2014,11 +2020,24 @@ class TouchMirrorService : AccessibilityService() {
         val assessment = settledLayout ?: if (mode == MirrorMode.THUMB && !thumbRunning) {
             readApprovedLayout(InspectionUse.OTHER, passive = true, refreshWindows = refreshLayout) ?: return
         } else {
-            inspectWindows().assessment
+            inspectWindows(if (refreshLayout) InspectionUse.CAPTURE_RECHECK else InspectionUse.OTHER).assessment
         }
         if (!checkCaptureConditions(token)) return
         val pair = assessment.pair
         if (mode == MirrorMode.THUMB) {
+            if (completed.canRecheckCapture(assessment.issue, capturing, thumbRunning && !menuPaused)) {
+                // The apps can be busy redrawing both panes after UP. Keep capture off,
+                // discard the expired read, and drain pending stops before one fresh
+                // check. There is no pending path or authorization to submit a touch.
+                dispatching = true
+                handler.post {
+                    if (!dispatchGeneration.valid(token) || !dispatching) return@post
+                    dispatching = false
+                    refreshCapture(refreshLayout = true)
+                    overlay?.updateThumbState()
+                }
+                return
+            }
             if (!ensureThumbOverlay()) {
                 stop("플로팅 버튼을 열 수 없습니다. 접근성 설정을 확인해 주세요.")
                 return
@@ -2162,7 +2181,7 @@ class TouchMirrorService : AccessibilityService() {
 
     private enum class InspectionUse {
         SEARCH, REFRESH, APPROVAL, START, PAIRED, PAIRED_RECHECK, DRAG_PART,
-        DIRECT, DIRECT_RECHECK, REPLICA, REPLICA_RECHECK, EVENT_LAYOUT, IDLE, OTHER,
+        DIRECT, DIRECT_RECHECK, REPLICA, REPLICA_RECHECK, CAPTURE_RECHECK, EVENT_LAYOUT, IDLE, OTHER,
     }
 
     private enum class InspectionPhase { WINDOWS, APP_ROOT, OVERLAY_ROOT, TREE, WORK_AREA }
@@ -2494,7 +2513,8 @@ class TouchMirrorService : AccessibilityService() {
             return WindowInspection(SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR), emptyList(), emptyList())
         }
         val environment = readWindowEnvironment(use = use, validUntil = deadline, approval = approval,
-            refreshWindows = use == InspectionUse.REPLICA_RECHECK || use == InspectionUse.PAIRED_RECHECK,
+            refreshWindows = use == InspectionUse.REPLICA_RECHECK || use == InspectionUse.PAIRED_RECHECK ||
+                use == InspectionUse.CAPTURE_RECHECK,
             thumbMode = thumbMode, attached = attached, currentRevision = currentRevision, active = active)
             ?: return WindowInspection(SafetyAssessment(null, if (SystemClock.uptimeMillis() >= deadline) {
                 SafetyIssue.TAP_DELIVERY_TIMEOUT

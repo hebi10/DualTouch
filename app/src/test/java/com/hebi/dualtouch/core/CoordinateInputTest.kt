@@ -46,6 +46,17 @@ class CoordinateInputTest {
         })
     }
 
+    @Test fun lateSensitiveFocusBlocksCaptureInsteadOfSchedulingARecheck() {
+        for (unsafe in listOf(focus.copy(password = true), focus.copy(editable = true))) {
+            var active = true
+            val result = inspectCoordinateInput(pane, { active }) {
+                active = false
+                unsafe
+            }
+            assertEquals(InputInspection.SENSITIVE, result)
+        }
+    }
+
     @Test fun changedReplicaDoesNotSpendItsDeadlineQueryingThePreviousFocus() {
         val generation = DispatchGeneration()
         val budget = DispatchBudget(1_000, 500)
