@@ -88,17 +88,17 @@ class ConnectionFeedbackTest {
             .contains("검사 대기 16ms · 검사 484ms · 결과 전달 15ms"))
     }
 
-    @Test fun diagnosticsSeparateSlowIdentificationFromPartialTreeScans() {
+    @Test fun diagnosticsDistinguishWindowDiscoveryFromFocusChecks() {
         val work = InspectionBreakdown(10, 1397, 0, 0, 0, 0)
         val slow = SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_TIMEOUT,
             diagnostics = diagnostics.copy(breakdown = work, elapsedMs = 1408, timedOut = true))
         val first = requireNotNull(connectionInspectionSummary(slow))
         assertTrue(first.contains("앱 확인 1397ms"))
-        assertFalse(first.contains("화면 검사"))
+        assertFalse(first.contains("입력 포커스"))
         val partial = slow.copy(diagnostics = diagnostics.copy(stage = ConnectionStage.APPROVAL,
-            breakdown = InspectionBreakdown(3, 4, 1, 30, 637, 2)))
+            breakdown = InspectionBreakdown(3, 4, 1, 30, 2, 1)))
         val detail = requireNotNull(connectionInspectionSummary(partial))
-        assertTrue(detail.contains("화면 검사 30ms · 637개 확인 · 2개 읽기 실패"))
+        assertTrue(detail.contains("입력 포커스 30ms · 창 2개 확인 · 1개 읽기 실패"))
         assertEquals(1, pairFailureNotices(slow,
             PairFailureNotice("직전 검색", slow.copy(diagnostics = diagnostics.copy(
                 breakdown = work.copy(appRootMs = 780), timedOut = true)))).size)

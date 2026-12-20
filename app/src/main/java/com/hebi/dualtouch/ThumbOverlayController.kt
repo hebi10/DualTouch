@@ -107,9 +107,9 @@ internal fun connectionInspectionSummary(assessment: SafetyAssessment): String? 
         val work = info.breakdown ?: return@buildString
         if (info.freshReads > 0) append("\n마지막 검사")
         append("\n창 목록 ${work.windowsMs}ms · 앱 확인 ${work.appRootMs}ms · 오버레이 ${work.overlayRootMs}ms")
-        if (info.stage.requiresInputTrees) {
-            append("\n화면 검사 ${work.treeMs}ms · ${work.visitedNodes}개 확인")
-            if (work.missingChildren > 0) append(" · ${work.missingChildren}개 읽기 실패")
+        if (info.stage.requiresInputCheck) {
+            append("\n입력 포커스 ${work.focusMs}ms · 창 ${work.checkedWindows}개 확인")
+            if (work.unavailableWindows > 0) append(" · ${work.unavailableWindows}개 읽기 실패")
         }
     }
 }
@@ -183,7 +183,7 @@ internal fun samsungSplitLayerRecovery(assessment: SafetyAssessment): String? {
 
 internal fun shouldRefreshPairSearch(assessment: SafetyAssessment): Boolean {
     if (assessment.diagnostics?.confirmedForeignOverlay == true ||
-        assessment.diagnostics?.stage?.requiresInputTrees == true) return false
+        assessment.diagnostics?.stage?.requiresInputCheck == true) return false
     if (assessment.mayRefreshUnresolvedSearch()) return true
     return when (assessment.issue) {
         SafetyIssue.NO_FOCUSED_TARGET -> true
@@ -718,7 +718,7 @@ internal class ThumbOverlayController(
         }.also { column.addView(it, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT) }
         menuControls = UiKit.column(context).also { UiKit.add(column, it, topDp = 4) }
         menuDragHint = UiKit.text(context, palette,
-            "실시간 드래그를 지원하지 않으면 지연 방식으로 손을 뗀 뒤 전달합니다.",
+            "지연 방식에서는 손을 뗀 뒤 드래그 경로를 좌표로 전달합니다.",
             13f, secondary = true).also { UiKit.add(column, it, topDp = 8) }
         if (runFailure != null) addWindowFeedback(column, runFailure, runFailure)
         updateThumbState()
@@ -977,8 +977,8 @@ internal class ThumbOverlayController(
                 guidance
         }
         return when (assessment.issue) {
-            SafetyIssue.INPUT_INSPECTION_TIMEOUT -> "화면 검사 시간이 초과되었습니다. 로딩이 끝나면 다시 검색해 주세요. 반복되면 목록이 짧은 화면에서 시도해 주세요."
-            SafetyIssue.INPUT_INSPECTION_INCOMPLETE -> "화면 일부를 읽지 못했습니다. 두 앱을 다시 열고 화면이 다 뜨면 다시 검색해 주세요."
+            SafetyIssue.INPUT_INSPECTION_TIMEOUT -> "창과 입력 포커스 확인 시간이 초과되었습니다. 두 앱이 열린 뒤 다시 검색해 주세요."
+            SafetyIssue.INPUT_INSPECTION_INCOMPLETE -> "창이나 입력 포커스를 확인할 수 없습니다. 두 앱을 다시 열고 검색해 주세요."
             SafetyIssue.PAIR_CHANGED -> "앱이나 분할 위치가 바뀌었습니다. 두 앱이 보이도록 맞춘 뒤 다시 검색하고 방향을 확인해 주세요."
             SafetyIssue.ACCESSIBILITY_OVERLAY -> overlayGuidance(assessment)
             SafetyIssue.COVERED_BY_SYSTEM -> "시스템 창이 앱을 덮고 있습니다. 알림창이나 시스템 팝업을 닫고 다시 검색해 주세요."

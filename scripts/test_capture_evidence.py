@@ -70,7 +70,8 @@ class RepeatedProbeTest(unittest.TestCase):
         self.timings = []
         for cycle in (1, 2):
             self.approvals.extend([
-                dict(cycle=cycle, complex_sensitive_approval_blocked=True, nested_probe_labels=48),
+                dict(cycle=cycle, complex_sensitive_approval_blocked=True, password_focus_verified=True,
+                     nested_probe_labels=48),
                 dict(cycle=cycle, complex_reapproval_verified=True, nested_probe_labels=48,
                      same_split_windows=True),
             ])
@@ -85,6 +86,13 @@ class RepeatedProbeTest(unittest.TestCase):
             ))
             self.timings.extend(dict(stage=stage, outcome="complete", total_ms=25)
                                 for stage in ("direct", "replica"))
+
+    def test_reapproval_requires_focused_password_evidence_without_keyboard(self):
+        for i in (0, 2):
+            evidence = self.approvals.copy()
+            evidence[i] = dict(evidence[i], password_focus_verified=False)
+            with self.assertRaises(AssertionError):
+                verify_reapproval_cycles(evidence)
 
     def test_two_explicit_reapprovals_and_two_expired_sessions(self):
         verify_reapproval_cycles(self.approvals)

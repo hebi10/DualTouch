@@ -54,6 +54,7 @@ def verify_reapproval_cycles(observations):
         blocked, approved = events[2 * (cycle - 1):2 * cycle]
         assert blocked.get("cycle") == approved.get("cycle") == cycle, "Approval cycle mismatch"
         assert blocked.get("nested_probe_labels") == approved.get("nested_probe_labels") == 48
+        assert blocked.get("password_focus_verified") is True, "Missing password focus evidence"
         assert blocked.get(denial) is True and approval not in blocked, "Sensitive field did not block approval"
         assert approved.get(approval) is True and denial not in approved and approved.get("same_split_windows") is True, (
             "Manual reapproval of the same panes missing")

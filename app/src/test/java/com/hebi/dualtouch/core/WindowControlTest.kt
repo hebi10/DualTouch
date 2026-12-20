@@ -109,7 +109,7 @@ class WindowControlTest {
         val approval = AppPairApproval.fromPair(requireNotNull(discover(panes).pair))
         for (stage in ConnectionStage.entries) {
             val failure = assessConnection(stage, windows, controller, work,
-                if (stage.requiresInputTrees) approval else null, 9, false)
+                if (stage.requiresInputCheck) approval else null, 9, false)
             assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL, failure.issue)
             assertEquals(stage.name, stage == ConnectionStage.SEARCH,
                 com.hebi.dualtouch.shouldRefreshPairSearch(failure))
@@ -126,7 +126,7 @@ class WindowControlTest {
             val approval = AppPairApproval.fromPair(pair)
             for (stage in ConnectionStage.entries) {
                 val result = assessConnection(stage, windows, controller, work,
-                    if (stage.requiresInputTrees) approval else null, 13, false)
+                    if (stage.requiresInputCheck) approval else null, 13, false)
                 assertTrue(stage.name, result.allowed)
                 assertEquals(listOf(bar.bounds), result.excludedEdges)
             }

@@ -3,10 +3,12 @@ package com.hebi.dualtouch
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction as Action
 import com.hebi.dualtouch.core.TapPoint
 import com.hebi.dualtouch.core.WindowTap
+import com.hebi.dualtouch.core.resolveDragControl
 import com.hebi.dualtouch.core.scrollFraction
 import com.hebi.dualtouch.core.sliderValue
 import kotlin.math.abs
@@ -52,6 +54,14 @@ internal class LiveDrag private constructor(
         } catch (_: RuntimeException) { false }
     }
 
+    // Opt-in only. Bound the combined work for both start locations, including missing children.
+    class LookupBudget {
+        private val deadline = SystemClock.uptimeMillis() + 120L
+        private var remaining = 96
+        fun active() = remaining >= 0 && SystemClock.uptimeMillis() < deadline
+        fun take() = --remaining >= 0 && active()
+    }
+
     companion object {
         private fun eligible(n: AccessibilityNodeInfo, id: Int, pkg: String) =
             n.windowId == id && n.packageName?.toString() == pkg && n.isVisibleToUser &&
@@ -70,22 +80,17 @@ internal class LiveDrag private constructor(
             return relative.takeIf { it in n.actionList }
         }
 
-        fun find(root: AccessibilityNodeInfo?, start: WindowTap, next: TapPoint, rtl: Boolean): LiveDrag? {
+        fun find(
+            root: AccessibilityNodeInfo?, start: WindowTap, next: TapPoint, rtl: Boolean, budget: LookupBudget,
+        ): LiveDrag? {
             val win = start.window
             val p = start.point
             val dx = next.x - p.x
             val dy = next.y - p.y
             val horizontal = abs(dx) > abs(dy)
-            var remaining = 96
-            fun visit(node: AccessibilityNodeInfo, depth: Int): LiveDrag? {
-                if (--remaining < 0 || depth > 24 || !eligible(node, win.windowId, win.packageName)) return null
-                val r = Rect().apply { node.getBoundsInScreen(this) }
-                if (!r.contains(p.x.toInt(), p.y.toInt())) return null
-                for (i in minOf(node.childCount, remaining) - 1 downTo 0) {
-                    if (remaining <= 0) return null
-                    val child = node.getChild(i) ?: continue
-                    visit(child, depth + 1)?.let { return it }
-                }
+            fun bounds(node: AccessibilityNodeInfo) = Rect().apply { node.getBoundsInScreen(this) }
+            fun control(node: AccessibilityNodeInfo): LiveDrag? {
+                val r = bounds(node)
                 val kind = when {
                     horizontal && node.className?.toString() == "android.widget.SeekBar" &&
                         r.width() > r.height() && node.rangeInfo != null &&
@@ -97,7 +102,13 @@ internal class LiveDrag private constructor(
                 }
                 return LiveDrag(node, r, win.windowId, win.packageName, kind, rtl)
             }
-            return try { root?.let { visit(it, 0) } } catch (_: RuntimeException) { null }
+            return try {
+                resolveDragControl(root ?: return null, active = budget::active,
+                    hit = { it.isVisibleToUser && bounds(it).contains(p.x.toInt(), p.y.toInt()) },
+                    allowed = { eligible(it, win.windowId, win.packageName) },
+                    control = ::control, count = { it.childCount },
+                    child = { node, index -> if (budget.take()) node.getChild(index, 0) else null })
+            } catch (_: RuntimeException) { null }
         }
     }
 }

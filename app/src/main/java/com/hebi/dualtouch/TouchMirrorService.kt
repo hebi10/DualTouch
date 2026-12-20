@@ -87,6 +87,8 @@ import com.hebi.dualtouch.core.SplitWorkArea
 import com.hebi.dualtouch.core.WindowPair
 import com.hebi.dualtouch.core.WindowTap
 import com.hebi.dualtouch.core.canRetrySamePair
+import com.hebi.dualtouch.core.InputFocus
+import com.hebi.dualtouch.core.inspectCoordinateInput
 import com.hebi.dualtouch.core.inspectInputTree
 import com.hebi.dualtouch.core.isInconclusiveInspection
 import com.hebi.dualtouch.core.requiresPackageIdentity
@@ -207,7 +209,7 @@ class TouchMirrorService : AccessibilityService() {
     private var pendingDrag: ReplayPlan? = null
     private var abortContinuation: (() -> Unit)? = null
     private var delayedDrag = true
-    private var liveFailed = false
+    private var liveOptIn = false
     private var activeWindowPair: WindowPair? = null
     private var overlay: ThumbOverlayController? = null
     private var sourceSide = TouchSide.LEFT
@@ -316,7 +318,7 @@ class TouchMirrorService : AccessibilityService() {
             // The start request runs after the menu has been removed. The
             // fresh inspection above authorizes this transition on this thread.
             menuPaused = false
-            liveFailed = false
+            liveOptIn = preferences.tryLiveDrag
             delayedDrag = true
             startInputTimeout()
             if (!setCapture(true, startEdges)) {
@@ -435,7 +437,7 @@ class TouchMirrorService : AccessibilityService() {
         val started = SystemClock.uptimeMillis()
         val timing = InspectionTiming()
         val environment = readWindowEnvironment(
-            readInputTrees = stage.requiresInputTrees,
+            checkInputs = stage.requiresInputCheck,
             describeBlockers = true,
             refreshWindows = stage != ConnectionStage.SEARCH,
             use = when (stage) {
@@ -455,7 +457,7 @@ class TouchMirrorService : AccessibilityService() {
         val assessment = environment.deniedLayout?.withDiagnostics(
             stage, visible, packageName, elapsed, expired, breakdown,
         ) ?: assessConnection(stage, visible, packageName, environment.workArea, approval, elapsed, expired, breakdown)
-        if (!stage.requiresInputTrees && !expired && assessment.issue == SafetyIssue.UNKNOWN_WINDOW) {
+        if (!stage.requiresInputCheck && !expired && assessment.issue == SafetyIssue.UNKNOWN_WINDOW) {
             // Candidate discovery already denied connection. These optional reads
             // only enrich the diagnostics shown on request.
             val deadline = SystemClock.uptimeMillis() + BLOCKER_OWNER_READ_BUDGET_MS
@@ -891,16 +893,16 @@ class TouchMirrorService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!armed) return
         val contentChange = event?.takeIf { it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED }
+        if (mode == MirrorMode.THUMB && event?.isPassword == true && (thumbRunning || dispatching)) {
+            stopForInspection(SafetyIssue.SENSITIVE_INPUT)
+            return
+        }
         if (contentChange?.packageName?.toString() == packageName) return
         if (dispatching) {
             // An event can accompany an unreported change to a node's safety properties.
             // Even presentation updates invalidate an inspection already in handoff.
             val extendsReplicaQuiet = contentChange == null || !isApprovedPanePresentationUpdate(contentChange)
             dispatchGeneration.windowsChanged(SystemClock.uptimeMillis(), extendsReplicaQuiet)
-            if (mode == MirrorMode.THUMB && event?.isPassword == true) {
-                stopForInspection(SafetyIssue.SENSITIVE_INPUT)
-                return
-            }
             if (contentChange != null && extendsReplicaQuiet && mode == MirrorMode.THUMB &&
                 !capturing && tapProgress == TapProgress.DIRECT_COMPLETED && !gestureFlight.pending) {
                 // Do not defer a password, subtree or unknown-owner change as a
@@ -972,7 +974,7 @@ class TouchMirrorService : AccessibilityService() {
             // Reject it or request a fresh full inspection on the service thread.
             if (replicaHandoff.reading) return
             // Invalidate the pending result now and enqueue one complete layout
-            // and input tree read behind the current burst, with no added timer.
+            // and focus read behind the current burst, with no added timer.
             // Any new change after that read still cancels the queued submission.
             if (mode == MirrorMode.THUMB && !capturing && !gestureFlight.pending &&
                 tapProgress == TapProgress.DIRECT_COMPLETED &&
@@ -1248,7 +1250,7 @@ class TouchMirrorService : AccessibilityService() {
                 return
             }
             var initial: WindowInspection? = null
-            if (!resolved && !up && !liveFailed) {
+            if (!resolved && !up && tracker.route.shouldResolveLiveControls(liveOptIn)) {
                 resolved = true
                 initial = freshInspection() ?: return
                 resolveControls(current, mapped, initial)
@@ -1296,13 +1298,14 @@ class TouchMirrorService : AccessibilityService() {
                 if (!ready || !checkCaptureConditions(token) || !tracker.route.beginLive() ||
                     !control.move(lastApplied, current) ||
                     (other != null && (previous == null || mapped == null || !other.valid() ||
+                        freshInspection()?.clearTrace(WindowTap(target, previous), listOf(previous, mapped), captureEdges) != true ||
                         !checkCaptureConditions(token) || !other.move(previous, mapped)))) {
                     discard()
                     if (dispatchGeneration.valid(token)) {
-                        liveFailed = true
+                        if (inspectionDiagnosticsEnabled) android.util.Log.i("DualTouchInspection", "live contact=interrupted")
                         showDelayedMode(true)
                         android.widget.Toast.makeText(this@TouchMirrorService,
-                            "일부만 움직였을 수 있어요. 다음 드래그부터 손을 뗀 뒤 전달합니다.",
+                            "한쪽만 움직였을 수 있어요. 두 창을 확인한 뒤 새로 드래그해 주세요.",
                             android.widget.Toast.LENGTH_SHORT).show()
                     }
                     return
@@ -1330,10 +1333,11 @@ class TouchMirrorService : AccessibilityService() {
 
         private fun resolveControls(current: TapPoint, mapped: TapPoint?, inspection: WindowInspection) {
             val rtl = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            val budget = LiveDrag.LookupBudget()
             fun find(tap: WindowTap, next: TapPoint): LiveDrag? {
-                if (!inspection.canReach(tap, captureEdges)) return null
+                if (!budget.active() || !inspection.canReach(tap, captureEdges)) return null
                 val root = try { inspection.windowFor(tap)?.getRoot(0) } catch (_: RuntimeException) { null }
-                return LiveDrag.find(root, tap, next, rtl)
+                return LiveDrag.find(root, tap, next, rtl, budget)
             }
             val first = find(start, current) ?: return
             if (mirrored) {
@@ -1342,7 +1346,7 @@ class TouchMirrorService : AccessibilityService() {
                 if (first.kind != second.kind) return
                 replicaControl = second
             }
-            directControl = first
+            if (budget.active()) directControl = first
         }
     }
 
@@ -1567,7 +1571,8 @@ class TouchMirrorService : AccessibilityService() {
         // Android's gesture callback can arrive before the app has posted its
         // content/focus events. Briefly coalesce the burst before a fresh full
         // inspection. A busy queue can delay the read but cannot replace it.
-        fun nextCheckAt() = budget.replicaReadAt(dispatchGeneration, awaitingFocus)
+        val settlingScroll = recheck && pendingDrag != null
+        fun nextCheckAt() = budget.replicaReadAt(dispatchGeneration, awaitingFocus, settlingScroll)
         val verify = object : Runnable {
             private var drainPending = true
             override fun run() {
@@ -1589,7 +1594,11 @@ class TouchMirrorService : AccessibilityService() {
             }
         }
         // Do not jump ahead of stop or window callbacks already on the looper.
-        handler.postAtTime(verify, maxOf(SystemClock.uptimeMillis(), nextCheckAt()))
+        val now = SystemClock.uptimeMillis()
+        val checkAt = nextCheckAt()
+        // With no quiet time left, start the drain here instead of posting twice.
+        // DRAIN still posts once behind already queued stop and window callbacks.
+        if (recheck && checkAt <= now) verify.run() else handler.postAtTime(verify, maxOf(now, checkAt))
     }
 
     private fun deliveryTimeout(stage: String) {
@@ -1627,7 +1636,8 @@ class TouchMirrorService : AccessibilityService() {
         val queued = worker.post read@{
             if (!replicaHandoff.reading(snapshot) || SystemClock.uptimeMillis() >= snapshot.deadline) return@read
             val inspection = try {
-                inspectWindows(use, snapshot.deadline, approval, true, attached) {
+                inspectWindows(use, snapshot.deadline, approval, true, attached,
+                    currentRevision = { dispatchGeneration.sameWindowRevision(snapshot) }) {
                     replicaHandoff.reading(snapshot)
                 }
             } catch (_: RuntimeException) {
@@ -1666,7 +1676,7 @@ class TouchMirrorService : AccessibilityService() {
                 val retry = budget.retryIncompleteReplica(issue, inspection.verifiedReplicaLayout,
                     recheck, SystemClock.uptimeMillis())
                 if (retry != null) {
-                    // The direct gesture already completed. Discard the partial tree and
+                    // The direct gesture already completed. Discard the incomplete read and
                     // validate both panes from scratch before any replica submission.
                     if (inspectionDiagnosticsEnabled) android.util.Log.i("DualTouchInspection",
                         "replica recheck=incomplete_tree")
@@ -2133,11 +2143,11 @@ class TouchMirrorService : AccessibilityService() {
     private enum class InspectionPhase { WINDOWS, APP_ROOT, OVERLAY_ROOT, TREE, WORK_AREA }
 
     private class InspectionTiming {
-        var visitedNodes = 0
-        var missingChildren = 0
+        var checkedWindows = 0
+        var unavailableWindows = 0
         fun breakdown() = InspectionBreakdown(
             get(InspectionPhase.WINDOWS), get(InspectionPhase.APP_ROOT), get(InspectionPhase.OVERLAY_ROOT),
-            get(InspectionPhase.TREE), visitedNodes, missingChildren,
+            get(InspectionPhase.TREE), checkedWindows, unavailableWindows,
         )
         private val elapsed = LongArray(InspectionPhase.values().size)
         fun add(phase: InspectionPhase, duration: Long) {
@@ -2160,7 +2170,7 @@ class TouchMirrorService : AccessibilityService() {
     )
 
     private fun readWindowEnvironment(
-        readInputTrees: Boolean = true,
+        checkInputs: Boolean = true,
         use: InspectionUse = InspectionUse.OTHER,
         describeBlockers: Boolean = false,
         refreshWindows: Boolean = false,
@@ -2169,6 +2179,7 @@ class TouchMirrorService : AccessibilityService() {
         attached: List<AttachedOverlay> = attachedOverlays(),
         timing: InspectionTiming? = if (inspectionDiagnosticsEnabled) InspectionTiming() else null,
         validUntil: Long = Long.MAX_VALUE,
+        currentRevision: () -> Boolean = { true },
         active: () -> Boolean = { true },
     ): ReadEnvironment? {
         val started = SystemClock.uptimeMillis()
@@ -2176,17 +2187,16 @@ class TouchMirrorService : AccessibilityService() {
         var outcome = "exception"
         return try {
             val workArea = timing.measure(InspectionPhase.WORK_AREA) { splitWorkArea() }
-            val observed = observeWindows(deadline, timing, readInputTrees, refreshWindows, workArea, thumbMode, attached, active)
+            val observed = observeWindows(deadline, timing, checkInputs, refreshWindows, workArea, thumbMode, attached, active)
             val layout = identifySamsungChrome(observed, workArea, deadline, timing, describeBlockers, active)
-            // Reject changed panes and known obstructions before inspecting the contents of any pane.
-            // A matching layout never substitutes for the complete policy check after the scan.
-            val plan = if (readInputTrees && thumbMode) {
+            // Layout gates focus queries. The final assessment also requires all input checks.
+            val plan = if (checkInputs && thumbMode) {
                 planWindowInspection(layout.map { it.metadata }, packageName, workArea, approval,
                     describeBlockers, SystemClock.uptimeMillis() >= deadline)
             } else null
-            val snapshot = if (!readInputTrees || plan?.denied != null) layout else {
+            val snapshot = if (!checkInputs || plan?.denied != null) layout else {
                 val scans = plan?.applicationIndices ?: layout.indices.filter { layout[it].root != null }
-                scanInputTrees(layout, scans, deadline, timing, active)
+                checkWindowInputs(layout, scans, thumbMode, deadline, timing, active, currentRevision)
             }
             val expired = SystemClock.uptimeMillis() >= deadline ||
                 snapshot.any { it.metadata.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED }
@@ -2252,7 +2262,7 @@ class TouchMirrorService : AccessibilityService() {
     private fun observeWindows(
         deadline: Long,
         timing: InspectionTiming?,
-        readInputTrees: Boolean,
+        checkInputs: Boolean,
         refreshWindows: Boolean,
         workArea: SplitWorkArea,
         thumbMode: Boolean,
@@ -2279,8 +2289,7 @@ class TouchMirrorService : AccessibilityService() {
                     ?.takeIf { it.isFocused && it.isVisibleToUser && !it.isEditable && !it.isPassword }
             }
         } else null
-        // Read all window identities and regions before traversing any application's children.
-        // A deep first pane must not consume the budget for identifying the second pane.
+        // Read window identities and regions before querying input focus in any pane.
         val observed = current.map { window ->
             check(active())
             val bounds = Rect()
@@ -2332,7 +2341,7 @@ class TouchMirrorService : AccessibilityService() {
                     else -> null
                 },
                 platformType = platformType,
-            ), root = verifiedRoot?.takeIf { readInputTrees && layer == WindowLayer.APPLICATION })
+            ), root = verifiedRoot?.takeIf { checkInputs && layer == WindowLayer.APPLICATION })
         }
         val focused = focusNode?.packageName?.toString()?.let { focusedPackage ->
             AppPairPolicy.windowWithVerifiedInputFocus(
@@ -2345,44 +2354,54 @@ class TouchMirrorService : AccessibilityService() {
         }
     }
 
-    private fun scanInputTrees(
+    private fun checkWindowInputs(
         layout: List<ReadWindow>,
         order: List<Int>,
+        thumbMode: Boolean,
         deadline: Long,
         timing: InspectionTiming?,
         active: () -> Boolean,
+        currentRevision: () -> Boolean,
     ): List<ReadWindow> {
         val result = layout.toMutableList()
         for (index in order) {
             val read = layout[index]
             val root = read.root ?: continue
             if (read.metadata.inputInspection != InputInspection.UNAVAILABLE) continue
+            // Keep the existing tree_ms diagnostics field for the evidence reader.
             val input = timing.measure(InspectionPhase.TREE) {
-                inspectInputTree(
-                    root,
-                    isSensitive = { node ->
-                        if (timing != null) timing.visitedNodes++
-                        isSensitiveInput(node)
-                    },
-                    shouldContinue = { active() && SystemClock.uptimeMillis() < deadline },
-                    children = { node ->
-                        val count = node.childCount
-                        // Most nodes are leaves. Avoid creating a range, sequence and
-                        // mapping closure for each node; never fetch unvisited children.
-                        if (count == 0) emptyList<AccessibilityNodeInfo>().iterator()
-                        else object : Iterator<AccessibilityNodeInfo?> {
-                            private var nextChild = 0
-                            override fun hasNext() = nextChild < count
-                            override fun next(): AccessibilityNodeInfo? {
-                                val child = nextChild++
-                                val item = readAppNode(deadline, childPrefetch(child, count)) { node.getChild(child, it) }
-                                if (timing != null && item == null) timing.missingChildren++
-                                return item
-                            }
+                if (thumbMode) {
+                    if (timing != null) timing.checkedWindows++
+                    inspectCoordinateInput(read.metadata, { active() && SystemClock.uptimeMillis() < deadline },
+                        currentRevision) {
+                        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
+                            InputFocus(it.windowId, it.packageName?.toString(), it.isFocused, it.isEditable, it.isPassword)
                         }
-                    },
-                )
+                    }
+                } else {
+                    // Explicit developer experiments are confined to the two test packages.
+                    inspectInputTree(
+                        root,
+                        isSensitive = ::isSensitiveInput,
+                        shouldContinue = { active() && SystemClock.uptimeMillis() < deadline },
+                        children = { node ->
+                            val count = node.childCount
+                            // Most nodes are leaves. Avoid creating a range, sequence and
+                            // mapping closure for each node; never fetch unvisited children.
+                            if (count == 0) emptyList<AccessibilityNodeInfo>().iterator()
+                            else object : Iterator<AccessibilityNodeInfo?> {
+                                private var nextChild = 0
+                                override fun hasNext() = nextChild < count
+                                override fun next(): AccessibilityNodeInfo? {
+                                    val child = nextChild++
+                                    return readAppNode(deadline, childPrefetch(child, count)) { node.getChild(child, it) }
+                                }
+                            }
+                        },
+                    )
+                }
             }
+            if (timing != null && input == InputInspection.UNAVAILABLE) timing.unavailableWindows++
             result[index] = read.copy(metadata = read.metadata.copy(inputInspection = input), root = null)
             if (input == InputInspection.SENSITIVE || input == InputInspection.TIME_BUDGET_EXCEEDED) break
         }
@@ -2407,8 +2426,7 @@ class TouchMirrorService : AccessibilityService() {
         if (apps.size < 2) return windows
         // Use the same pane candidates as the final safety assessment. Keep auxiliary windows in the snapshot.
         val targets = AppPairPolicy.splitAppWindows(apps, snapshot, workArea) ?: return windows
-        // Establish window ownership before inspecting descendants. Both phases
-        // share a single deadline.
+        // Window ownership and input checks share a single deadline.
         return windows.map { observed ->
             check(active())
             val window = observed.metadata
@@ -2444,6 +2462,7 @@ class TouchMirrorService : AccessibilityService() {
         approval: AppPairApproval? = approvedAppPair,
         thumbMode: Boolean = mode == MirrorMode.THUMB,
         attached: List<AttachedOverlay> = attachedOverlays(),
+        currentRevision: () -> Boolean = { true },
         active: () -> Boolean = { true },
     ): WindowInspection {
         if (thumbMode && approval == null) {
@@ -2451,7 +2470,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         val environment = readWindowEnvironment(use = use, validUntil = deadline, approval = approval,
             refreshWindows = use == InspectionUse.REPLICA_RECHECK,
-            thumbMode = thumbMode, attached = attached, active = active)
+            thumbMode = thumbMode, attached = attached, currentRevision = currentRevision, active = active)
             ?: return WindowInspection(SafetyAssessment(null, if (SystemClock.uptimeMillis() >= deadline) {
                 SafetyIssue.TAP_DELIVERY_TIMEOUT
             } else SafetyIssue.INPUT_INSPECTION_INCOMPLETE), emptyList(), emptyList())
@@ -2484,7 +2503,7 @@ class TouchMirrorService : AccessibilityService() {
         val started = SystemClock.uptimeMillis()
         val timing = if (starting || inspectionDiagnosticsEnabled) InspectionTiming() else null
         val environment = readWindowEnvironment(
-            readInputTrees = false, use = when {
+            checkInputs = false, use = when {
                 starting -> InspectionUse.START
                 passive -> InspectionUse.IDLE
                 else -> use

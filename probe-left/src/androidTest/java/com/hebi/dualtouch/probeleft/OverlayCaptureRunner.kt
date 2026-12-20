@@ -65,6 +65,7 @@ class OverlayCaptureRunner : Instrumentation() {
     private val observations = JSONArray()
     private var dragTrial = false
     private var liveSeries = false
+    private var coordinateTrial = false
     private var selectedRunDurationSeconds: Int? = null
     private val localTrial get() = scenario in LOCAL_DIRECTIONS
     private val touchTrial get() = localTrial || scenario == VERTICAL_TOUCH
@@ -77,6 +78,8 @@ class OverlayCaptureRunner : Instrumentation() {
         trial = arguments?.getString("trial").orEmpty()
         dragTrial = arguments?.getString("dragTrial") == "true"
         liveSeries = dragTrial && arguments?.getString("liveSeries") == "true"
+        coordinateTrial = dragTrial && arguments?.getString("coordinateTrial") == "true"
+        check(!liveSeries || !coordinateTrial)
         start()
     }
 
@@ -640,6 +643,16 @@ class OverlayCaptureRunner : Instrumentation() {
         }
         selectedRunDurationSeconds = if (selected.text == "20초") 20 else 0
         observations.put(JSONObject().put("selected_run_duration_seconds", selectedRunDurationSeconds))
+        if (dragTrial || freshInstall) {
+            stage = "verify coordinate default or explicitly enable live dragging"
+            fun VisibleNode.liveSwitch() = pkg == APP && text == "실시간 드래그 시도" && enabled && clickable
+            val live = awaitWithScroll(APP, "drag mode switch") { it.liveSwitch() }
+            if (freshInstall) check(!live.checked) { "Coordinate replay must be the default" }
+            val wanted = dragTrial && !coordinateTrial
+            if (live.checked != wanted) tap(live)
+            awaitNode("selected drag mode") { it.liveSwitch() && it.checked == wanted }
+            observations.put(JSONObject().put("live_drag_opt_in", wanted))
+        }
         shell("input keyevent KEYCODE_BACK")
         awaitNode("home after duration selection") { it.pkg == APP && it.text == "현재 상태" }
     }
@@ -1065,7 +1078,7 @@ class OverlayCaptureRunner : Instrumentation() {
                 }
                 val field = EditText(probe).apply {
                     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                    isFocusable = false
+                    isFocusableInTouchMode = true
                     showSoftInputOnFocus = false
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                     importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
@@ -1073,6 +1086,7 @@ class OverlayCaptureRunner : Instrumentation() {
                 panel.addView(field)
                 probe.addContentView(panel, ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                check(field.requestFocus()) { "QA field must gain input focus without showing the keyboard" }
                 panel to field
             }
         }
@@ -1086,7 +1100,10 @@ class OverlayCaptureRunner : Instrumentation() {
                 var passwords = 0
                 fun inspect(node: AccessibilityNodeInfo, depth: Int) {
                     check(depth <= 40 && node.windowId == leftId)
-                    if (node.isPassword) passwords++ else {
+                    if (node.isPassword) {
+                        check(node.isFocused) { "QA password has lost input focus" }
+                        passwords++
+                    } else {
                         node.text?.toString()?.takeIf { it in labels }?.let { seen.add(it) }
                     }
                     for (index in 0 until node.childCount) {
@@ -1095,7 +1112,9 @@ class OverlayCaptureRunner : Instrumentation() {
                     }
                 }
                 inspect(root, 0)
-                seen == labels && passwords == (if (passwordExpected) 1 else 0)
+                val input = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                seen == labels && passwords == (if (passwordExpected) 1 else 0) &&
+                    (input?.isPassword == true) == passwordExpected
             }
             check(exactProbeWindows() == original) { "Nested probe changed the approved window candidates" }
             check(automation.windows.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD })
@@ -1115,7 +1134,7 @@ class OverlayCaptureRunner : Instrumentation() {
                     it.text in setOf(START, "실행", "중지") })
             check(exactProbeWindows() == original)
             observations.put(JSONObject().put("cycle", cycle).put("complex_sensitive_approval_blocked", true)
-                .put("nested_probe_labels", labels.size))
+                .put("nested_probe_labels", labels.size).put("password_focus_verified", true))
 
             stage = "home-return $cycle / manual reapproval of unchanged nested probe"
             runOnMainSync { panel.removeView(field) }
@@ -1858,7 +1877,7 @@ class OverlayCaptureRunner : Instrumentation() {
         if (dragTrial) {
             stage = "unlimited drag"
             startSession()
-            verifyDragTrial(automation, output, observations, source, liveSeries, ::sendDragRequest)
+            verifyDragTrial(automation, output, observations, source, liveSeries, coordinateTrial, ::sendDragRequest)
             return
         }
         if (touchTrial) {

@@ -1,6 +1,7 @@
 """Verify live, delayed and short input on the dedicated API 36 probe emulator.
 
 Use --prior-consent-report from the first local_split_touch.py trial on a reused AVD.
+Add --coordinates to test all four drags as coordinate strokes after release.
 Add --live-series to follow the five gestures with 30 alternating slider and scroll inputs.
 Only guest contact IDs and times are retained from the touchscreen stream.
 """
@@ -20,7 +21,9 @@ SCENARIO = "left-to-right"
 MODES = ("live", "live", "delayed", "delayed", "tap")
 
 
-def expected_modes(live_series):
+def expected_modes(live_series, coordinates=False):
+    if coordinates:
+        return ("delayed",) * 4 + ("tap",)
     return MODES + ("live",) * 30 if live_series else MODES
 
 
@@ -150,12 +153,14 @@ def match_probe_times(observations, contacts):
                 min(first) < release <= max(first)):
             raise RuntimeError(f"Stale or one-sided timing evidence at step {number}")
         live = max(first) < release
+        if not live and first[0] >= first[1]:
+            raise RuntimeError(f"Replica did not follow the direct gesture at step {number}")
         item["before_release"] = live
         item["mode"] = "live" if live else ("tap" if number == 5 else "delayed")
 
 
-def verify_trial(observations, contacts, live_series=False):
-    modes = expected_modes(live_series)
+def verify_trial(observations, contacts, live_series=False, coordinates=False):
+    modes = expected_modes(live_series, coordinates)
 
     def values(key):
         return [item[key] for item in observations if key in item]
@@ -247,11 +252,12 @@ def install_build(args):
     return hashes
 
 
-def instrument(trial, source, panel, out, live_series):
+def instrument(trial, source, panel, out, live_series, coordinates):
     command = [*split.ADB, "shell", "am", "instrument", "-w", "-r",
                "-e", "source_sha", source, "-e", "scenario", SCENARIO,
                "-e", "trial", trial, "-e", "dragTrial", "true",
-               "-e", "liveSeries", str(live_series).lower(), split.RUNNER]
+               "-e", "liveSeries", str(live_series).lower(),
+               "-e", "coordinateTrial", str(coordinates).lower(), split.RUNNER]
     contacts = []
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         timeout = threading.Timer(720 if live_series else 360, process.terminate)
@@ -274,7 +280,7 @@ def instrument(trial, source, panel, out, live_series):
         raise RuntimeError(failure or "Drag trial did not complete")
     if report["scenario"] != SCENARIO or report["base_commit"] != source or report["android_api"] != 36:
         raise RuntimeError("Unexpected drag trial report")
-    verify_trial(report["observations"], contacts, live_series)
+    verify_trial(report["observations"], contacts, live_series, coordinates)
 
 
 def run(args):
@@ -303,12 +309,12 @@ def run(args):
         split.shell("wm", "density", "320")
         split.shell("wm", "user-rotation", "lock", "1")
         split.shell("wm", "dismiss-keyguard")
-        instrument(trial, base, tuple(map(int, panel.groups())), out, args.live_series)
+        instrument(trial, base, tuple(map(int, panel.groups())), out, args.live_series, args.coordinates)
     finally:
         split.shell("wm", "density", density[1] if density else "reset")
         split.shell("wm", "user-rotation", *rotation)
     split.put(out / "result.json", {"emulator_drag_verified": True, "physical_device_verified": False,
-                                    "direction": SCENARIO, "modes": expected_modes(args.live_series), "base_commit": base})
+                                    "direction": SCENARIO, "modes": expected_modes(args.live_series, args.coordinates), "base_commit": base})
     print("PASS", SCENARIO)
 
 
@@ -321,5 +327,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, default=split.REPO / module / "build/outputs/apk" / suffix)
     parser.add_argument("--out", type=Path, default=split.REPO / "qa/local-drag-trial")
     parser.add_argument("--prior-consent-report", type=Path)
-    parser.add_argument("--live-series", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--live-series", action="store_true")
+    mode.add_argument("--coordinates", action="store_true")
     run(parser.parse_args())

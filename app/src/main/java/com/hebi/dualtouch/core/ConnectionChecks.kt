@@ -2,7 +2,7 @@ package com.hebi.dualtouch.core
 
 internal const val MENU_SETTLE_MS = 300L
 
-enum class ConnectionStage(val requiresInputTrees: Boolean) {
+enum class ConnectionStage(val requiresInputCheck: Boolean) {
     SEARCH(false), REFRESH(false), APPROVAL(true), START(true),
 }
 
@@ -10,9 +10,9 @@ data class InspectionBreakdown(
     val windowsMs: Long,
     val appRootMs: Long,
     val overlayRootMs: Long,
-    val treeMs: Long,
-    val visitedNodes: Int,
-    val missingChildren: Int,
+    val focusMs: Long,
+    val checkedWindows: Int,
+    val unavailableWindows: Int,
 )
 
 data class ApprovalTiming(val queueMs: Long, val inspectionMs: Long, val deliveryMs: Long)
@@ -86,7 +86,7 @@ internal fun SafetyAssessment.withDiagnostics(
 
 internal fun SafetyAssessment.mayRefreshUnresolvedSearch(): Boolean {
     val info = diagnostics ?: return false
-    if (info.stage.requiresInputTrees || info.confirmedForeignOverlay) return false
+    if (info.stage.requiresInputCheck || info.confirmedForeignOverlay) return false
     return when (issue) {
         SafetyIssue.ACCESSIBILITY_OVERLAY -> info.unknownOverlayOwner
         SafetyIssue.INPUT_INSPECTION_INCOMPLETE, SafetyIssue.INPUT_INSPECTION_TIMEOUT -> true
@@ -111,7 +111,7 @@ internal fun SafetyAssessment.mayRefreshUnresolvedSearch(): Boolean {
 }
 
 // Only a deferred menu transition leaves the timer pending. A clean layout
-// advances the request to a full input inspection. A denial cancels it now.
+// advances the request to fresh window and input checks. A denial cancels it now.
 internal fun SafetyAssessment?.advancePendingStart(reject: (SafetyAssessment) -> Unit): Boolean {
     val layout = this ?: return false
     if (!layout.allowed) reject(layout)

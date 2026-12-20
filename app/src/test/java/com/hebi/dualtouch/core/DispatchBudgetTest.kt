@@ -30,6 +30,23 @@ class DispatchBudgetTest {
         }
     }
 
+    @Test fun aChangedDragAllowsScrollUpdatesToSettleWithoutExtendingOrConsumingTheWholeDeadline() {
+        val generation = DispatchGeneration()
+        val budget = DispatchBudget(1000, 500)
+        generation.windowsChanged(1109)
+        val retry = budget.settleAfterChange(1110)
+        assertEquals(1142L, retry.replicaReadAt(generation))
+        assertEquals(1222L, retry.replicaReadAt(generation, settlingScroll = true))
+        generation.windowsChanged(1200)
+        assertEquals(1254L, retry.replicaReadAt(generation, settlingScroll = true))
+        assertEquals(1500L, retry.deadline)
+        for (now in listOf(1200L, 1260L, 1300L, 1453L)) {
+            val late = budget.settleAfterChange(now)
+            assertEquals(maxOf(now, 1300L), late.replicaReadAt(generation, settlingScroll = true))
+            assertNull(late.snapshot(generation, 1500))
+        }
+    }
+
     @Test fun aPendingFocusTransferCanSettleOnlyBeforeTheFirstRead() {
         val generation = DispatchGeneration()
         val first = DispatchBudget(1000, 500)
