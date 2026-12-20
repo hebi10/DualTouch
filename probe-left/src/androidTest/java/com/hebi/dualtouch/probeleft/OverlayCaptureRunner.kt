@@ -618,7 +618,9 @@ class OverlayCaptureRunner : Instrumentation() {
         stage = "execution time / visible settings"
         check(activeApplicationPackage() == APP)
         tap(awaitWithScroll(APP, "open display settings") { it.isNativeAction("표시 설정") })
-        awaitWithScroll(APP, "execution time section") { it.text == "실행 시간" }
+        // Run settings are the first card. On a cold launch, scrolling while the
+        // new activity is still populating its tree can move past that card.
+        awaitNode("execution time section") { it.pkg == APP && it.text == "실행 시간" }
         fun VisibleNode.isDuration(label: String) = pkg == APP && className == "android.widget.RadioButton" &&
             text == label && enabled && clickable
         if (freshInstall) {
