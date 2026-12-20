@@ -23,7 +23,7 @@ class ComplexAppConnectionTest {
 
     private fun ObservedWindow.inspected(root: Node?, deadlineAt: Node? = null): ObservedWindow {
         var expired = false
-        val input = inspectInputTree(root, MAX_INPUT_NODES_PER_WINDOW, isSensitive = { it.sensitive },
+        val input = inspectInputTree(root, isSensitive = { it.sensitive },
             shouldContinue = { !expired }) { node ->
             if (node === deadlineAt) expired = true
             node.children.iterator()
@@ -90,15 +90,44 @@ class ComplexAppConnectionTest {
         }
     }
 
-    @Test fun nodeLimitAppliesToEachPaneAndIsRecheckedOnStart() {
+    // Count the root as well as the leaves, like the on-device diagnostic.
+    private fun feed(size: Int, last: Node? = Node()) = Node(List(size - 2) { Node() } + last)
+
+    @Test fun densePanesCanBeApprovedStartedAndCheckedAgainInEitherOrder() {
         val approval = displayedPair()
-        val full = Node(List(MAX_INPUT_NODES_PER_WINDOW - 1) { Node() })
-        val safe = listOf(reader.inspected(article()), player.inspected(full))
+        for (size in listOf(1024, 1025, 1174, 10_000)) {
+            val left = reader.inspected(feed(size))
+            val right = player.inspected(feed(150))
+            for (windows in listOf(listOf(left, right), listOf(right, left))) {
+                assertTrue("approval at $size", assess(ConnectionStage.APPROVAL, windows, approval).allowed)
+                assertTrue("start at $size", assess(ConnectionStage.START, windows, approval).allowed)
+                assertTrue("input at $size", AppPairPolicy.verify(windows, controller, area, approval).allowed)
+            }
+        }
+    }
+
+    @Test fun aNewSensitiveLastItemInEitherLargePaneBlocksStartAndInput() {
+        val approval = displayedPair()
+        val safe = listOf(reader.inspected(feed(10_000)), player.inspected(feed(10_000)))
         assertTrue(assess(ConnectionStage.APPROVAL, safe, approval).allowed)
-        val expanded = Node(full.children + Node())
-        val latest = listOf(safe.first(), player.inspected(expanded))
-        assertEquals(SafetyIssue.INPUT_INSPECTION_LIMIT, assess(ConnectionStage.START, latest, approval).issue)
-        assertFalse(AppPairPolicy.verify(latest, controller, area, approval).allowed)
+        for (index in safe.indices) {
+            val current = safe.toMutableList()
+            current[index] = current[index].inspected(feed(10_000, Node(sensitive = true)))
+            assertEquals(SafetyIssue.SENSITIVE_INPUT, assess(ConnectionStage.START, current, approval).issue)
+            assertEquals(SafetyIssue.SENSITIVE_INPUT, AppPairPolicy.verify(current, controller, area, approval).issue)
+        }
+    }
+
+    @Test fun aMissingLastItemOrExpiredSecondPaneStillPreventsApproval() {
+        val approval = displayedPair()
+        val first = reader.inspected(feed(10_000))
+        val missing = player.inspected(feed(10_000, null))
+        val last = Node()
+        val late = player.inspected(feed(10_000, last), deadlineAt = last)
+        assertEquals(SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
+            assess(ConnectionStage.APPROVAL, listOf(first, missing), approval).issue)
+        assertEquals(SafetyIssue.INPUT_INSPECTION_TIMEOUT,
+            assess(ConnectionStage.APPROVAL, listOf(first, late), approval).issue)
     }
 
     @Test fun anExpiredReadDuringNestedTraversalDoesNotReuseTheApprovedTree() {

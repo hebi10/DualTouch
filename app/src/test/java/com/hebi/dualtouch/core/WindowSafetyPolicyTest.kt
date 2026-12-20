@@ -172,26 +172,44 @@ class WindowSafetyPolicyTest {
         assertFalse(WindowSafetyPolicy.isTapUnobstructed(tap, listOf(app.copy(windowId = 12))))
     }
 
-    @Test fun treeOnlyReadsUpToItsBudgetAndReportsUnavailableNodes() {
+    @Test fun canceledWideScanDoesNotRequestAnotherChild() {
         var childrenRead = 0
         val result = inspectInputTree(
-            root = 0, limit = 3, isSensitive = { false },
+            root = 0, isSensitive = { false },
+            shouldContinue = { childrenRead < 2000 },
             children = { node ->
-                if (node == 0) (1..1000).asSequence().map { ++childrenRead }.iterator()
+                if (node == 0) (1..10_000).asSequence().onEach { childrenRead++ }.iterator()
                 else emptyList<Int>().iterator()
             },
         )
-        assertEquals(InputInspection.LIMIT_REACHED, result)
-        assertEquals(2, childrenRead)
+        assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, result)
+        assertEquals(2000, childrenRead)
+    }
 
-        val exactBudget = inspectInputTree(0, 3, { false }) { node ->
-            if (node == 0) listOf(1, 2).iterator() else emptyList<Int>().iterator()
-        }
-        assertEquals(InputInspection.CLEAR, exactBudget)
+    @Test fun aMissingChildCannotHideASensitiveSibling() {
         assertEquals(InputInspection.UNAVAILABLE,
-            inspectInputTree(0, 3, { false }) { listOf<Int?>(null).iterator() })
+            inspectInputTree(0, { false }, { true }) { listOf<Int?>(null).iterator() })
         assertEquals(InputInspection.SENSITIVE,
-            inspectInputTree(0, 3, { it == 1 }) { listOf<Int?>(null, 1).iterator() })
+            inspectInputTree(0, { it == 1 }, { true }) { listOf<Int?>(null, 1).iterator() })
+    }
+
+    @Test fun deepTreesUseAnIterativeScanAndRejectCyclesWithoutSkippingSharedBranches() {
+        var remaining = 40_000
+        assertEquals(InputInspection.CLEAR, inspectInputTree(0, { false }, { --remaining > 0 }) { n ->
+            if (n == 10_000) emptyList<Int>().iterator() else listOf(n + 1).iterator()
+        })
+        remaining = 50
+        assertEquals(InputInspection.UNAVAILABLE, inspectInputTree(0, { false }, { --remaining > 0 }) { n ->
+            listOf(1 - n).iterator()
+        })
+        var reads = 0
+        assertEquals(InputInspection.SENSITIVE, inspectInputTree(0, { it == 1 && ++reads == 2 }, { true }) { n ->
+            when (n) {
+                0 -> listOf(1, 1)
+                1 -> listOf(2)
+                else -> emptyList()
+            }.iterator()
+        })
     }
 
     @Test fun onlyAppsAndAccessibilityOverlaysRequirePackageIdentity() {
@@ -201,12 +219,11 @@ class WindowSafetyPolicyTest {
         )
     }
 
-    @Test fun largerTreesStillRequireACompleteScanWithinBothBudgets() {
+    @Test fun largeTreesRequireACompleteScanBeforeTheDeadline() {
         fun inspect(lastChild: Int, sensitive: Int? = null, deadlineAt: Int? = null): InputInspection {
             var lastRead = 0
             return inspectInputTree(
                 root = 0,
-                limit = MAX_INPUT_NODES_PER_WINDOW,
                 isSensitive = { it == sensitive },
                 shouldContinue = { lastRead != deadlineAt },
             ) { node ->
@@ -216,14 +233,13 @@ class WindowSafetyPolicyTest {
         }
 
         assertEquals(InputInspection.CLEAR, inspect(lastChild = 300))
-        // 513 nodes fit the time budget but the old per-window limit rejected them.
         assertEquals(InputInspection.CLEAR, inspect(lastChild = 512))
         assertEquals(InputInspection.SENSITIVE, inspect(lastChild = 512, sensitive = 512))
-        assertEquals(InputInspection.SENSITIVE, inspect(lastChild = MAX_INPUT_NODES_PER_WINDOW - 1,
-            sensitive = MAX_INPUT_NODES_PER_WINDOW - 1))
+        assertEquals(InputInspection.SENSITIVE, inspect(lastChild = 9999, sensitive = 9999))
         assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, inspect(lastChild = 640, deadlineAt = 512))
         assertEquals(InputInspection.SENSITIVE, inspect(lastChild = 300, sensitive = 299))
-        assertEquals(InputInspection.LIMIT_REACHED, inspect(lastChild = MAX_INPUT_NODES_PER_WINDOW))
+        assertEquals(InputInspection.CLEAR, inspect(lastChild = 10_000))
+        assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, inspect(lastChild = 10_000, deadlineAt = 9999))
         assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, inspect(lastChild = 300, deadlineAt = 275))
     }
 
@@ -249,7 +265,7 @@ class WindowSafetyPolicyTest {
 
     @Test fun readDeadlinePreservesKnownUnsafeOrIncompleteReasons() {
         val blocked = listOf(
-            SafetyIssue.SENSITIVE_INPUT, SafetyIssue.INPUT_INSPECTION_LIMIT,
+            SafetyIssue.SENSITIVE_INPUT,
             SafetyIssue.INPUT_INSPECTION_INCOMPLETE, SafetyIssue.ACCESSIBILITY_OVERLAY,
             SafetyIssue.PROTECTED_APP, SafetyIssue.PAIR_CHANGED
         )

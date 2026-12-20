@@ -382,7 +382,6 @@ enum class SafetyIssue {
     SENSITIVE_INPUT,
     APPROVAL_SCREEN_CHANGED,
     INPUT_INSPECTION_INCOMPLETE,
-    INPUT_INSPECTION_LIMIT,
     TAP_OBSTRUCTED,
     TAP_DELIVERY_TIMEOUT,
     TAP_HELD,
@@ -572,7 +571,6 @@ object WindowSafetyPolicy {
 
     fun inputIssue(applications: List<ObservedWindow>): SafetyIssue? = when {
         applications.any { it.inputInspection == InputInspection.SENSITIVE } -> SafetyIssue.SENSITIVE_INPUT
-        applications.any { it.inputInspection == InputInspection.LIMIT_REACHED } -> SafetyIssue.INPUT_INSPECTION_LIMIT
         applications.any { it.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED } -> SafetyIssue.INPUT_INSPECTION_TIMEOUT
         applications.any { it.inputInspection == InputInspection.UNAVAILABLE } -> SafetyIssue.INPUT_INSPECTION_INCOMPLETE
         else -> null
@@ -641,7 +639,6 @@ object WindowSafetyPolicy {
         SafetyIssue.SENSITIVE_INPUT -> "선택한 창에서 비밀번호나 활성 입력 칸이 감지되어 중지합니다."
         SafetyIssue.APPROVAL_SCREEN_CHANGED -> "승인 중 화면이 바뀌었습니다. 스크롤이나 영상 재생을 멈춘 뒤 다시 검색하고 방향을 선택해 주세요."
         SafetyIssue.INPUT_INSPECTION_INCOMPLETE -> "앱 화면 일부를 확인할 수 없습니다. 화면이 열린 뒤 다시 검색해 주세요."
-        SafetyIssue.INPUT_INSPECTION_LIMIT -> "이 화면에는 확인할 항목이 너무 많습니다. 간단한 화면에서 다시 검색해 주세요."
         SafetyIssue.TAP_OBSTRUCTED -> "터치 위치가 다른 창에 가려졌거나 앱의 입력 영역을 벗어났습니다."
         SafetyIssue.TAP_DELIVERY_TIMEOUT -> "탭 전송 시간이 초과되어 입력을 중지했습니다. 두 앱의 상태를 확인해 주세요."
         SafetyIssue.TAP_HELD -> "길게 눌러 입력을 중지했습니다. 두 앱 모두 탭하지 않았습니다."
@@ -653,40 +650,41 @@ object WindowSafetyPolicy {
     }
 }
 
-enum class InputInspection { CLEAR, SENSITIVE, UNAVAILABLE, LIMIT_REACHED, TIME_BUDGET_EXCEEDED }
+enum class InputInspection { CLEAR, SENSITIVE, UNAVAILABLE, TIME_BUDGET_EXCEEDED }
 
-// A larger tree still has to finish within the same wall-clock deadline for both panes.
-internal const val MAX_INPUT_NODES_PER_WINDOW = 1_024
-
+// Both panes share the caller's deadline. A complete read is required regardless of tree size.
 internal fun <Node : Any> inspectInputTree(
     root: Node?,
-    limit: Int,
     isSensitive: (Node) -> Boolean,
-    shouldContinue: () -> Boolean = { true },
+    shouldContinue: () -> Boolean,
     children: (Node) -> Iterator<Node?>,
 ): InputInspection {
     if (root == null) return InputInspection.UNAVAILABLE
     return try {
-        val stack = ArrayDeque<Iterator<Node?>>()
-        stack.addLast(listOf(root).iterator())
-        var inspected = 0
+        // Keep only the current path. A cyclic provider must not grow the stack
+        // indefinitely, and a shared child in another branch must still be scanned.
+        val ancestors = HashSet<Node>()
+        val stack = ArrayDeque<Pair<Node?, Iterator<Node?>>>()
+        stack.addLast(null to listOf(root).iterator())
         var missingChild = false
         while (stack.isNotEmpty()) {
             if (!shouldContinue()) return InputInspection.TIME_BUDGET_EXCEEDED
-            val branch = stack.last()
+            val (parent, branch) = stack.last()
             if (!branch.hasNext()) {
                 stack.removeLast()
+                if (parent != null) ancestors.remove(parent)
                 continue
             }
-            if (inspected >= limit) return InputInspection.LIMIT_REACHED
-            inspected++
             val node = branch.next()
             if (node == null) {
                 missingChild = true
             } else {
                 if (isSensitive(node)) return InputInspection.SENSITIVE
                 val descendants = children(node)
-                if (descendants.hasNext()) stack.addLast(descendants)
+                if (descendants.hasNext()) {
+                    if (!ancestors.add(node)) return InputInspection.UNAVAILABLE
+                    stack.addLast(node to descendants)
+                }
             }
         }
         if (!shouldContinue()) InputInspection.TIME_BUDGET_EXCEEDED

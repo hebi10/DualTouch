@@ -5,7 +5,6 @@ internal fun SafetyIssue.canRetrySamePair(): Boolean = when (this) {
     SafetyIssue.BLOCKING_WINDOW_CONTROL,
     SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE,
     SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
-    SafetyIssue.INPUT_INSPECTION_LIMIT,
     SafetyIssue.TAP_DELIVERY_TIMEOUT,
     SafetyIssue.TAP_HELD,
     SafetyIssue.INPUT_INSPECTION_TIMEOUT -> true
@@ -154,8 +153,7 @@ object AppPairPolicy {
             // tree for an entirely covered auxiliary can be disregarded.
             val inputWindows = if (reportedApps.size == apps.size) reportedApps else {
                 reportedApps.filterNot { window ->
-                    (window.inputInspection == InputInspection.UNAVAILABLE ||
-                        window.inputInspection == InputInspection.LIMIT_REACHED) &&
+                    window.inputInspection == InputInspection.UNAVAILABLE &&
                         apps.none { it === window } && window.isFullyCoveredBy(apps)
                 }
             }

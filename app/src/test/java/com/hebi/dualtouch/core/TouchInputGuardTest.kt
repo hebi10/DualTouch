@@ -158,7 +158,7 @@ class TouchInputGuardTest {
     @Test fun timeBudgetAndFrameworkExceptionsFailClosed() {
         var clock = 0
         val result = inspectInputTree(
-            root = 0, limit = 256, isSensitive = { false },
+            root = 0, isSensitive = { false },
             shouldContinue = { clock < 2 },
             children = { node ->
                 if (node == 0) (1..10).asSequence().map { clock++; it }.iterator()
@@ -167,7 +167,7 @@ class TouchInputGuardTest {
         )
         assertEquals(InputInspection.TIME_BUDGET_EXCEEDED, result)
         assertEquals(2, clock)
-        val unavailable = inspectInputTree(0, 256, { false }) {
+        val unavailable = inspectInputTree(0, { false }, { true }) {
             throw IllegalStateException("window disappeared")
         }
         assertEquals(InputInspection.UNAVAILABLE, unavailable)

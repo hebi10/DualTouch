@@ -551,11 +551,9 @@ class AppPairPolicyTest {
         val auxiliary = second.copy(windowId = 47, bounds = bounds, zOrder = 4, touchableRegion = listOf(bounds))
         val approval = AppPairApproval.fromPair(requireNotNull(select(listOf(first, second)).pair))
 
-        for (inspection in listOf(InputInspection.UNAVAILABLE, InputInspection.LIMIT_REACHED)) {
-            val windows = listOf(first, second, auxiliary.copy(inputInspection = inspection))
-            assertEquals(inspection.name, SafetyIssue.NONE, select(windows).issue)
-            assertTrue(inspection.name, verify(windows, approval).allowed)
-        }
+        val windows = listOf(first, second, auxiliary.copy(inputInspection = InputInspection.UNAVAILABLE))
+        assertEquals(SafetyIssue.NONE, select(windows).issue)
+        assertTrue(verify(windows, approval).allowed)
     }
 
     @Test fun aPartlyExposedAuxiliaryStillNeedsACompleteInputTree() {
@@ -565,14 +563,9 @@ class AppPairPolicyTest {
         val windows = listOf(first, second, auxiliary)
         val approval = AppPairApproval.fromPair(requireNotNull(select(windows).pair))
 
-        for ((inspection, issue) in listOf(
-            InputInspection.UNAVAILABLE to SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
-            InputInspection.LIMIT_REACHED to SafetyIssue.INPUT_INSPECTION_LIMIT,
-        )) {
-            val incomplete = listOf(first, second, auxiliary.copy(inputInspection = inspection))
-            assertEquals(issue, select(incomplete).issue)
-            assertEquals(issue, verify(incomplete, approval).issue)
-        }
+        val incomplete = listOf(first, second, auxiliary.copy(inputInspection = InputInspection.UNAVAILABLE))
+        assertEquals(SafetyIssue.INPUT_INSPECTION_INCOMPLETE, select(incomplete).issue)
+        assertEquals(SafetyIssue.INPUT_INSPECTION_INCOMPLETE, verify(incomplete, approval).issue)
     }
 
     @Test fun aFullyCoveredAuxiliaryStillBlocksOnSensitiveInputOrTimeout() {
@@ -813,11 +806,10 @@ class AppPairPolicyTest {
         val keyboard = ObservedWindow(WindowLayer.INPUT_METHOD, null, ScreenRect(0, 700, 1020, 1100))
 
         assertTrue(AppPairPolicy.verifyLayout(windows, owner, workArea, approval).allowed)
-        assertFalse(verify(windows, approval).allowed)
-        val limit = verify(listOf(first, second.copy(inputInspection = InputInspection.LIMIT_REACHED)), approval)
-        assertEquals(SafetyIssue.INPUT_INSPECTION_LIMIT, limit.issue)
-        assertTrue(limit.issue.canRetrySamePair())
-        assertFalse(limit.allowed)
+        val unavailable = verify(windows, approval)
+        assertEquals(SafetyIssue.INPUT_INSPECTION_INCOMPLETE, unavailable.issue)
+        assertTrue(unavailable.issue.canRetrySamePair())
+        assertFalse(unavailable.allowed)
         assertEquals(SafetyIssue.KEYBOARD,
             AppPairPolicy.verifyLayout(windows + keyboard, owner, workArea, approval).issue)
         assertFalse(AppPairPolicy.verifyLayout(
@@ -1138,14 +1130,14 @@ class AppPairPolicyTest {
         assertEquals(SafetyIssue.NOT_SPLIT_LAYOUT, select(farApart).issue)
     }
 
-    @Test fun blocksPictureInPictureAndDistinguishesUnavailableAndOversizedTrees() {
+    @Test fun blocksPictureInPictureAndDistinguishesUnavailableAndExpiredTrees() {
         val (first, second) = pair()
         assertEquals(SafetyIssue.PICTURE_IN_PICTURE,
             select(listOf(first, second.copy(pictureInPicture = true))).issue)
         assertEquals(SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
             select(listOf(first, second.copy(packageName = null))).issue)
-        assertEquals(SafetyIssue.INPUT_INSPECTION_LIMIT,
-            select(listOf(first, second.copy(inputInspection = InputInspection.LIMIT_REACHED))).issue)
+        assertEquals(SafetyIssue.INPUT_INSPECTION_TIMEOUT,
+            select(listOf(first, second.copy(inputInspection = InputInspection.TIME_BUDGET_EXCEEDED))).issue)
     }
 
     @Test fun detectsUnevenSplitFillingTheWorkAreaWithSystemInsets() {
