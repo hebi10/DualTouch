@@ -36,7 +36,6 @@ internal fun appIdentityRow(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(UiKit.dp(context, 10), UiKit.dp(context, 8), UiKit.dp(context, 10), UiKit.dp(context, 8))
-        background = UiKit.shape(palette.surface)
     }
     val application = visibleApplication(context, packageName)
     val drawable = try {
@@ -54,7 +53,21 @@ internal fun appIdentityRow(
         marginEnd = UiKit.dp(context, 10)
     })
     val text = UiKit.column(context)
-    UiKit.add(text, UiKit.text(context, palette, if (label == packageName) "$position 앱" else "$position · $label", 15f, true))
+    val heading = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    heading.addView(UiKit.text(context, palette, position, 12f, bold = true).apply {
+        background = UiKit.rounded(context, palette.inset, 8)
+        setPadding(UiKit.dp(context, 6), UiKit.dp(context, 2), UiKit.dp(context, 6), UiKit.dp(context, 2))
+    }, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    if (label != packageName) {
+        heading.addView(UiKit.text(context, palette, label, 15f, bold = true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = UiKit.dp(context, 7)
+            })
+    }
+    UiKit.add(text, heading)
     UiKit.add(text, UiKit.text(context, palette, packageName, 12f, secondary = true), topDp = 3)
     row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
     return row
@@ -64,7 +77,7 @@ internal fun appIdentityRow(
 internal fun appIdentityTile(context: Context, palette: UiPalette, packageName: String, role: String): LinearLayout {
     val tile = UiKit.column(context, 8).apply {
         gravity = Gravity.CENTER_HORIZONTAL
-        background = UiKit.shape(palette.background, palette.line)
+        background = UiKit.rounded(context, palette.inset, 12)
     }
     val application = visibleApplication(context, packageName)
     val drawable = try { application?.loadIcon(context.packageManager) } catch (_: RuntimeException) { null }

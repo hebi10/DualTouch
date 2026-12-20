@@ -26,6 +26,7 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -61,6 +62,8 @@ class MainActivity : Activity() {
     private lateinit var scrollContainer: ScrollView
     private var restoreScrollY = 0
     private var page = Page.HOME
+    private var statusCard: LinearLayout? = null
+    private var statusBadge: ImageView? = null
     private var statusLabel: TextView? = null
     private var permissionStatus: TextView? = null
     private var floatingStatus: TextView? = null
@@ -239,6 +242,8 @@ class MainActivity : Activity() {
         UiKit.applyWindowInsets(scrollContainer)
         setContentView(scrollContainer)
         UiKit.applySystemBarAppearance(this)
+        statusCard = null
+        statusBadge = null
         statusLabel = null
         permissionStatus = null
         floatingStatus = null
@@ -330,8 +335,13 @@ class MainActivity : Activity() {
     }
 
     private fun updateStatusRow(view: TextView?, label: String, color: Int) {
+        if (view == null) return
         updateText(view, label)
-        view?.setTextColor(color)
+        if (view.tag == color) return
+        view.tag = color
+        val neutral = color == palette.secondary
+        view.background = UiKit.rounded(this, if (neutral) palette.inset else color, 40)
+        view.setTextColor(if (neutral) palette.text else AppearanceRules.readableTextColor(color))
     }
 
     private fun refreshHomeStatus() {
@@ -381,16 +391,21 @@ class MainActivity : Activity() {
         val iconKey = statusIcon to statusColor
         if (lastStatusIcon != iconKey) {
             lastStatusIcon = iconKey
-            statusLabel?.setCompoundDrawablesRelativeWithIntrinsicBounds(UiKit.icon(this, statusIcon, statusColor, 32), null, null, null)
+            val outline = (statusColor and 0x00FFFFFF) or 0x66000000
+            statusCard?.background = UiKit.rounded(this, palette.tint(statusColor), 16, outline)
+            statusBadge?.setImageDrawable(UiKit.icon(this, statusIcon, statusColor, 30))
+            statusLabel?.setTextColor(statusColor)
+            stateDetail?.setTextColor(statusColor)
         }
         val serviceStatus = service?.statusText ?: "터치 실행 중지"
         val interruption = service?.interruptedTapNotice
         updateText(stateDetail, when {
-            access.needsConsentOnly -> "Android 서비스는 켜져 있습니다. 앱에서 고지를 확인하고 다시 동의해 주세요."
-            !access.disclosed -> "터치 실행 중지"
+            access.needsConsentOnly -> "서비스가 켜져 있습니다. 앱에서 다시 동의해 주세요."
+            !access.disclosed -> "동의 후 설정에서 DualTouch를 켜세요."
             access.serviceState == HomeServiceState.CONNECTING ->
-                "서비스가 켜져 있습니다. 잠시 기다린 뒤에도 연결되지 않으면 시스템 설정을 확인하세요."
-            !permission -> "Android 접근성 설정에서 DualTouch 서비스를 확인하세요."
+                "연결이 늦어지면 Android 설정을 확인하세요."
+            access.serviceState == HomeServiceState.OFF -> "접근성 설정에서 DualTouch를 켜세요."
+            !permission -> "접근성 설정에서 DualTouch를 확인하세요."
             floating || recovery != null -> display?.description ?: serviceStatus
             interruption.isNullOrBlank() || serviceStatus.contains(interruption) -> serviceStatus
             else -> "$serviceStatus\n$interruption"
@@ -505,55 +520,62 @@ class MainActivity : Activity() {
         addAction("나중에", false, top = 6) { finish() }
     }
 
-    private fun statusRow(parent: LinearLayout, label: String, kind: LineIcon): TextView {
-        val row = LinearLayout(this).apply {
+    private fun homeRow(parent: LinearLayout): LinearLayout {
+        if (parent.childCount > 0) {
+            val divider = View(this).apply { setBackgroundColor(palette.line) }
+            parent.addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+        }
+        val horizontal = UiKit.dp(this, 16)
+        val vertical = UiKit.dp(this, 8)
+        return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = UiKit.dp(this@MainActivity, 48)
-            setPadding(UiKit.dp(this@MainActivity, 12), UiKit.dp(this@MainActivity, 6), UiKit.dp(this@MainActivity, 12), UiKit.dp(this@MainActivity, 6))
-        }
-        val icon = UiKit.iconView(this, kind, palette.text, 24)
-        row.addView(icon, LinearLayout.LayoutParams(UiKit.dp(this, 28), UiKit.dp(this, 28)))
+            minimumHeight = UiKit.dp(context, 54)
+            setPadding(horizontal, vertical, horizontal, vertical)
+        }.also { UiKit.add(parent, it) }
+    }
+
+    private fun statusRow(parent: LinearLayout, label: String, kind: LineIcon): TextView {
+        val row = homeRow(parent)
+        val icon = UiKit.iconView(this, kind, palette.text, 22)
+        row.addView(icon, LinearLayout.LayoutParams(UiKit.dp(this, 24), UiKit.dp(this, 24)))
         val title = UiKit.text(this, palette, label, 15f, true)
-        val value = UiKit.text(this, palette, "", 14f, true)
+        val value = UiKit.text(this, palette, "", 13f, true).apply {
+            val horizontal = UiKit.dp(context, 10)
+            val vertical = UiKit.dp(context, 4)
+            gravity = Gravity.CENTER
+            setPadding(horizontal, vertical, horizontal, vertical)
+        }
+        val badgeParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         if (viewport.stackSettingValues) {
             val labels = UiKit.column(this)
             UiKit.add(labels, title)
-            UiKit.add(labels, value, topDp = 4)
+            badgeParams.topMargin = UiKit.dp(this, 4)
+            labels.addView(value, badgeParams)
             row.addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = UiKit.dp(this@MainActivity, 8)
+                marginStart = UiKit.dp(this@MainActivity, 10)
             })
         } else {
             row.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = UiKit.dp(this@MainActivity, 8)
+                marginStart = UiKit.dp(this@MainActivity, 10)
+                marginEnd = UiKit.dp(this@MainActivity, 8)
             })
-            value.gravity = Gravity.END
-            row.addView(value, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            row.addView(value, badgeParams)
         }
-        if (parent.childCount > 0) {
-            parent.addView(View(this).apply { setBackgroundColor(palette.line) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 1)))
-        }
-        UiKit.add(parent, row)
         return value
     }
 
-    private fun helpLink(parent: LinearLayout, label: String, kind: LineIcon, action: () -> Unit) {
-        if (parent.childCount > 0) {
-            parent.addView(View(this).apply { setBackgroundColor(palette.line) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 1)))
-        }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = UiKit.dp(this@MainActivity, 48)
-            setPadding(UiKit.dp(this@MainActivity, 12), UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 12), UiKit.dp(this@MainActivity, 8))
+    private fun helpLink(parent: LinearLayout, label: String, action: () -> Unit) {
+        val row = homeRow(parent).apply {
+            background = UiKit.rowFeedback(context, palette)
             isClickable = true
             isFocusable = true
             setOnClickListener { action() }
         }
-        row.addView(UiKit.iconView(this, kind, palette.text, 21), LinearLayout.LayoutParams(UiKit.dp(this, 24), UiKit.dp(this, 24)))
-        row.addView(UiKit.text(this, palette, label, 15f, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = UiKit.dp(this@MainActivity, 12) })
-        row.addView(UiKit.iconView(this, LineIcon.CHEVRON, palette.secondary, 18), LinearLayout.LayoutParams(UiKit.dp(this, 18), UiKit.dp(this, 24)))
-        UiKit.add(parent, row)
+        row.addView(UiKit.text(this, palette, label, 15f, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(UiKit.iconView(this, LineIcon.CHEVRON, palette.secondary, 20),
+            LinearLayout.LayoutParams(UiKit.dp(this, 20), UiKit.dp(this, 24)))
     }
 
     private fun openDisplaySettings() = startActivity(Intent(this, SettingsActivity::class.java))
@@ -578,20 +600,35 @@ class MainActivity : Activity() {
         }
 
         root = primary
-        val stateCard = UiKit.card(this, palette, 14)
-        UiKit.add(stateCard, UiKit.text(this, palette, "현재 상태", 14f, true))
-        statusLabel = UiKit.text(this, palette, "", 21f, true).apply { compoundDrawablePadding = UiKit.dp(this@MainActivity, 12) }
-        UiKit.add(stateCard, requireNotNull(statusLabel), topDp = 8)
-        stateDetail = UiKit.text(this, palette, "", 14f, secondary = true).apply { setPaddingRelative(UiKit.dp(this@MainActivity, 44), 0, 0, 0) }
-        UiKit.add(stateCard, requireNotNull(stateDetail), topDp = 2)
+        UiKit.add(root, UiKit.text(this, palette, "현재 상태", 14f, true, secondary = true).apply {
+            isAccessibilityHeading = true
+        }, topDp = if (viewport.useTwoPanes) 0 else 16)
+        val stateCard = UiKit.column(this, 14)
+        statusCard = stateCard
+        val summary = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val badge = UiKit.iconView(this, LineIcon.INFO, palette.text, 30)
+        statusBadge = badge
+        summary.addView(badge, LinearLayout.LayoutParams(UiKit.dp(this, 30), UiKit.dp(this, 30)))
+        val message = UiKit.column(this)
+        statusLabel = UiKit.text(this, palette, "", 17f, true)
+        stateDetail = UiKit.text(this, palette, "", 14f)
+        UiKit.add(message, requireNotNull(statusLabel))
+        UiKit.add(message, requireNotNull(stateDetail), topDp = 2)
+        summary.addView(message, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = UiKit.dp(this@MainActivity, 12)
+        })
+        UiKit.add(stateCard, summary)
         pairDetails = UiKit.column(this).apply { visibility = View.GONE }
         UiKit.add(stateCard, requireNotNull(pairDetails), topDp = 12)
-        UiKit.add(root, stateCard, topDp = 10)
-        val readiness = UiKit.column(this).apply { background = UiKit.shape(palette.background, palette.line) }
+        UiKit.add(root, stateCard, topDp = 8)
+        val readiness = UiKit.card(this, palette, 0)
         permissionStatus = statusRow(readiness, "접근성 권한", LineIcon.ACCESSIBILITY)
         floatingStatus = statusRow(readiness, "플로팅 버튼", LineIcon.FLOATING)
         pairStatus = statusRow(readiness, "분할 앱 연결", LineIcon.SPLIT)
-        UiKit.add(root, readiness, topDp = 12)
+        UiKit.add(root, readiness, topDp = 16)
 
         homeActionButton = addAction("", top = 16) { performHomeAction(secondary = false) }
         nextStepStatus = UiKit.text(this, palette, "", 13f, secondary = true)
@@ -599,18 +636,18 @@ class MainActivity : Activity() {
         recoveryFloatingButton = addAction("", primary = false) { performHomeAction(secondary = true) }
 
         root = secondary
-        val links = UiKit.column(this).apply { background = UiKit.shape(palette.background, palette.line) }
-        helpLink(links, "분할 화면 안내", LineIcon.BOOK) { go(Page.GUIDE) }
-        helpLink(links, "접근성 권한 안내", LineIcon.INFO) { showAccessibilityConsent() }
-        helpLink(links, "오류·중지 안내", LineIcon.WARNING) { go(Page.HELP) }
-        helpLink(links, "개인정보처리방침", LineIcon.SHIELD) {
+        val links = UiKit.card(this, palette, 0).apply { clipToOutline = true }
+        helpLink(links, "분할 화면 안내") { go(Page.GUIDE) }
+        helpLink(links, "접근성 권한 안내") { showAccessibilityConsent() }
+        helpLink(links, "오류·중지 안내") { go(Page.HELP) }
+        helpLink(links, "개인정보처리방침") {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(getString(R.string.privacy_policy_url))))
             } catch (_: ActivityNotFoundException) {
                 Toast.makeText(this, "웹 브라우저를 사용할 수 없습니다.", Toast.LENGTH_LONG).show()
             }
         }
-        UiKit.add(root, links, topDp = if (viewport.useTwoPanes) 10 else 12)
+        UiKit.add(root, links, topDp = if (viewport.useTwoPanes) 0 else 16)
         if (viewport.useTwoPanes) {
             card("사용 준비", "실제 앱 두 개를 Android 분할 화면으로 열고 플로팅 버튼에서 앱과 방향을 승인하세요. 자동 탭 위치가 어긋날 때 영점 조절을 사용하세요.")
         }
@@ -782,7 +819,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.TOP
             }
             val number = UiKit.centeredLabel(this, (index + 1).toString(), palette.buttonText, 14f).apply {
-                background = UiKit.shape(palette.button)
+                background = UiKit.rounded(context, palette.button, 10)
                 setPadding(UiKit.dp(this@MainActivity, 4), UiKit.dp(this@MainActivity, 5),
                     UiKit.dp(this@MainActivity, 4), UiKit.dp(this@MainActivity, 5))
             }
@@ -809,7 +846,7 @@ class MainActivity : Activity() {
         fun examplePane(label: String, color: Int): LinearLayout {
             return UiKit.column(this, 6).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                background = UiKit.shape(palette.background, palette.line)
+                background = UiKit.rounded(context, palette.inset, 10, palette.line)
                 UiKit.add(this, UiKit.centeredLabel(this@MainActivity, label, palette.text, 14f))
                 val marker = View(this@MainActivity).apply {
                     background = android.graphics.drawable.GradientDrawable().apply {
@@ -848,14 +885,15 @@ class MainActivity : Activity() {
                 val tile = UiKit.column(this)
                 val diagram = LinearLayout(this).apply {
                     orientation = if (fraction == null) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-                    background = UiKit.shape(palette.background, palette.line)
+                    background = UiKit.rounded(context, palette.inset, 8, palette.line)
+                    clipToOutline = true
                     contentDescription = if (fraction == null) "상하 분할 예시" else "$label 좌우 분할 예시"
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 }
                 val diagramHeight = UiKit.dp(this, maxOf(52, (52 * resources.configuration.fontScale).toInt()))
                 listOf("A", "B").forEachIndexed { side, name ->
                     val pane = UiKit.centeredLabel(this, name, palette.text, 12f).apply {
-                        background = UiKit.shape(palette.background, palette.actionLine)
+                        background = UiKit.rounded(context, palette.inset, 6, palette.actionLine)
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }
                     val share = if (side == 0) fraction ?: 0.5f else 1f - (fraction ?: 0.5f)

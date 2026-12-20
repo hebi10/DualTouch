@@ -819,7 +819,7 @@ class TouchMirrorService : AccessibilityService() {
             setPadding(padding, padding, padding, padding)
             maxWidth = UiKit.dp(context, 360)
             gravity = Gravity.CENTER
-            background = UiKit.shape(palette.surface, palette.line, UiKit.dp(context, 8).toFloat())
+            background = UiKit.rounded(context, palette.surface, 14, palette.actionLine)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         // A text toast from this background service can be suppressed by Android.
@@ -869,7 +869,7 @@ class TouchMirrorService : AccessibilityService() {
                 // Do not defer a password, subtree or unknown-owner change as a
                 // harmless focus burst. Pending submissions still have one recheck.
                 if (contentChange.isPassword) stopForInspection(SafetyIssue.SENSITIVE_INPUT)
-                else replicaHandoff.recheckChanged(dispatchGeneration, SystemClock.uptimeMillis())
+                else queueReplicaRecheck()
                 return
             }
             // A focus handoff within the approved pair is checked by the mandatory full
@@ -922,17 +922,22 @@ class TouchMirrorService : AccessibilityService() {
         return event.packageName?.toString() == window.packageName
     }
 
+    private fun queueReplicaRecheck() =
+        replicaHandoff.recheckChanged(dispatchGeneration, SystemClock.uptimeMillis()) { read ->
+            handler.post { read() }
+        }
+
     private fun checkActiveWindows() {
         if (!armed) return
         if (dispatching) {
             val token = dispatchGeneration.current()
             if (!checkCaptureConditions(token)) return
-            // A structural event invalidated the pending result. Inspect the full
-            // current layout AND input trees now, consuming the single recheck.
+            // Invalidate the pending result now and enqueue one complete layout
+            // and input tree read behind the current burst, with no added timer.
             // Any new change after that read still cancels the queued submission.
             if (mode == MirrorMode.THUMB && !capturing && !gestureFlight.pending &&
                 tapProgress == TapProgress.DIRECT_COMPLETED &&
-                replicaHandoff.recheckChanged(dispatchGeneration, SystemClock.uptimeMillis())) return
+                queueReplicaRecheck()) return
             // During a Thumb gesture, capture is off. Only verify layout here;
             // each unsent gesture and capture restoration perform their own full read.
             val layoutOnly = mode == MirrorMode.THUMB
@@ -1225,7 +1230,8 @@ class TouchMirrorService : AccessibilityService() {
             }
             return
         }
-        replayGesture(original, checkedReplica, snapshot, revalidate)
+        replayGesture(original, checkedReplica, snapshot, revalidate,
+            movingFocus = mode == MirrorMode.THUMB && inspection.windowFor(original)?.isFocused == false)
     }
 
     private fun dispatchPermission(token: Long): DispatchPermission {
@@ -1277,6 +1283,7 @@ class TouchMirrorService : AccessibilityService() {
         snapshot: DispatchSnapshot,
         revalidate: (() -> Unit)?,
         blockedReason: String? = null,
+        movingFocus: Boolean = false,
     ) {
         val token = snapshot.token
         if (replica != null && mode == MirrorMode.DUAL_STROKE) {
@@ -1290,9 +1297,13 @@ class TouchMirrorService : AccessibilityService() {
                     !success -> completeDispatch(false, token)
                     blockedReason != null -> stop(blockedReason)
                     replica == null -> completeDispatch(true, token)
-                    else -> waitForReplicaWindowSettle(
-                        replica, token, DispatchBudget(SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS),
-                    )
+                    else -> {
+                        val now = SystemClock.uptimeMillis()
+                        // The pre-tap focus is only a timing hint. Both panes are
+                        // always identified and inspected anew before delivery.
+                        waitForReplicaWindowSettle(replica, token, DispatchBudget(now, INSPECTION_BUDGET_MS),
+                            awaitingFocus = movingFocus && dispatchGeneration.valid(snapshot, now))
+                    }
                 }
             }
         }
@@ -1300,11 +1311,12 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun waitForReplicaWindowSettle(
         replica: WindowTap, token: Long, budget: DispatchBudget, recheck: Boolean = false,
+        awaitingFocus: Boolean = false,
     ) {
         // Android's gesture callback can arrive before the app has posted its
         // content/focus events. Briefly coalesce the burst before a fresh full
         // inspection. A busy queue can delay the read but cannot replace it.
-        fun nextCheckAt() = budget.replicaReadAt(dispatchGeneration)
+        fun nextCheckAt() = budget.replicaReadAt(dispatchGeneration, awaitingFocus)
         val verify = object : Runnable {
             private var drainPending = true
             override fun run() {
@@ -1352,7 +1364,7 @@ class TouchMirrorService : AccessibilityService() {
             }
             !reachable -> stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
             else -> {
-                // Structural changes require an immediate inspection. A queued
+                // Structural changes immediately queue a full inspection. A queued
                 // handoff invalidated by focus/content callbacks can first drain
                 // that burst. Only one path may consume this snapshot.
                 val structural: (() -> Unit)? = if (recheck) null else {

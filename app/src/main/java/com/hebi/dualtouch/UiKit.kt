@@ -2,8 +2,12 @@ package com.hebi.dualtouch
 
 import android.content.Context
 import android.app.Activity
+import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -19,18 +23,27 @@ class UiPalette(context: Context) {
         (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-    val background = if (dark) 0xFF121212.toInt() else 0xFFFFFFFF.toInt()
-    val surface = if (dark) 0xFF202020.toInt() else 0xFFF5F5F5.toInt()
-    val text = if (dark) 0xFFF2F2F2.toInt() else 0xFF191919.toInt()
-    val secondary = if (dark) 0xFFB7B7B7.toInt() else 0xFF666666.toInt()
-    val line = if (dark) 0xFF535353.toInt() else 0xFFD0D0D0.toInt()
-    val actionLine = if (dark) 0xFF737373.toInt() else 0xFFAAAAAA.toInt()
-    val button = if (dark) 0xFFF0F0F0.toInt() else 0xFF242424.toInt()
-    val buttonText = if (dark) 0xFF171717.toInt() else 0xFFFFFFFF.toInt()
-    val success = if (dark) 0xFF86EFAC.toInt() else 0xFF166534.toInt()
-    val warning = if (dark) 0xFFFBBF24.toInt() else 0xFF9A4C00.toInt()
-    val danger = if (dark) 0xFFFCA5A5.toInt() else 0xFFB91C1C.toInt()
-    val stopFill = if (dark) 0xFFB91C1C.toInt() else 0xFFC62828.toInt()
+    val background = if (dark) 0xFF101216.toInt() else 0xFFF4F5F8.toInt()
+    val surface = if (dark) 0xFF1C1F25.toInt() else Color.WHITE
+    val inset = if (dark) 0xFF2A2E36.toInt() else 0xFFEBEEF3.toInt()
+    val text = if (dark) 0xFFF5F6FA.toInt() else 0xFF151B29.toInt()
+    val secondary = if (dark) 0xFFBEC5D1.toInt() else 0xFF545E70.toInt()
+    val line = if (dark) 0xFF3D424D.toInt() else 0xFFD9DEE6.toInt()
+    val actionLine = if (dark) 0xFF727A8B.toInt() else 0xFFB5BDCB.toInt()
+    val button = if (dark) 0xFFF0F3F9.toInt() else 0xFF141A28.toInt()
+    val buttonText = if (dark) 0xFF111622.toInt() else Color.WHITE
+    val success = if (dark) 0xFF77E3AC.toInt() else 0xFF08673F.toInt()
+    val warning = if (dark) 0xFFFFBA72.toInt() else 0xFFA23E00.toInt()
+    val danger = if (dark) 0xFFFFA2A2.toInt() else 0xFFB5202C.toInt()
+    val stopFill = 0xFFBD2031.toInt()
+
+    /** Opaque so that the same status stays readable over other apps. */
+    fun tint(color: Int): Int {
+        val percent = if (dark) 14 else 8
+        fun blend(base: Int, accent: Int) = base + (accent - base) * percent / 100
+        return Color.rgb(blend(Color.red(surface), Color.red(color)),
+            blend(Color.green(surface), Color.green(color)), blend(Color.blue(surface), Color.blue(color)))
+    }
 }
 
 object UiKit {
@@ -112,6 +125,17 @@ object UiKit {
             if (stroke != null) setStroke(1, stroke)
         }
 
+    fun rounded(context: Context, fill: Int, radiusDp: Int = 12, stroke: Int? = null) =
+        shape(fill, radius = dp(context, radiusDp).toFloat()).apply {
+            if (stroke != null) setStroke(dp(context, 1).coerceAtLeast(1), stroke)
+        }
+
+    private fun rippleColor(foreground: Int) =
+        ColorStateList.valueOf((foreground and 0x00FFFFFF) or 0x28000000)
+
+    fun rowFeedback(context: Context, palette: UiPalette) =
+        RippleDrawable(rippleColor(palette.text), null, rounded(context, Color.WHITE))
+
     fun column(context: Context, padding: Int = 0) = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         val d = dp(context, padding)
@@ -133,7 +157,7 @@ object UiKit {
         if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD
     }
 
-    fun action(context: Context, palette: UiPalette, label: String, primary: Boolean = true) =
+    fun action(context: Context, palette: UiPalette, label: String, primary: Boolean = true, radiusDp: Int = 12) =
         Button(context).apply {
             text = label
             isAllCaps = false
@@ -142,25 +166,22 @@ object UiKit {
             minHeight = dp(context, 52)
             setPadding(dp(context, 12), dp(context, 8),
                 dp(context, 12), dp(context, 8))
-            setTextColor(if (primary) palette.buttonText else palette.text)
-            background = actionBackground(context, palette, primary)
-            stateListAnimator = null
+            styleAction(this, palette, primary, radiusDp = radiusDp)
         }
 
-    fun actionBackground(context: Context, palette: UiPalette, primary: Boolean, danger: Boolean = false): android.graphics.drawable.Drawable {
-        val normal = if (danger) palette.stopFill else if (primary) palette.button else palette.background
-        val radius = dp(context, 2).toFloat()
-        val states = android.graphics.drawable.StateListDrawable()
-        states.addState(intArrayOf(-android.R.attr.state_enabled), shape(palette.surface, palette.line, radius))
-        states.addState(intArrayOf(), shape(normal, if (primary || danger) null else palette.actionLine, radius).apply {
-            if (!primary && !danger) setStroke(dp(context, 1).coerceAtLeast(1), palette.actionLine)
-        })
-        return states
-    }
-
-    fun styleAction(button: Button, palette: UiPalette, primary: Boolean, danger: Boolean = false) {
-        button.background = actionBackground(button.context, palette, primary, danger)
-        button.setTextColor(if (danger) 0xFFFFFFFF.toInt() else if (primary) palette.buttonText else palette.text)
+    fun styleAction(button: Button, palette: UiPalette, primary: Boolean, danger: Boolean = false, radiusDp: Int = 12) {
+        val context = button.context
+        val normal = if (danger) palette.stopFill else if (primary) palette.button else palette.surface
+        val foreground = if (danger) Color.WHITE else if (primary) palette.buttonText else palette.text
+        val stroke = if (primary || danger) null else palette.actionLine
+        val disabled = intArrayOf(-android.R.attr.state_enabled)
+        val default = intArrayOf()
+        button.background = StateListDrawable().apply {
+            addState(disabled, rounded(context, palette.inset, radiusDp))
+            addState(default, RippleDrawable(rippleColor(foreground),
+                rounded(context, normal, radiusDp, stroke), null))
+        }
+        button.setTextColor(ColorStateList(arrayOf(disabled, default), intArrayOf(palette.secondary, foreground)))
         button.stateListAnimator = null
     }
 
@@ -175,7 +196,7 @@ object UiKit {
                 contentDescription = "뒤로가기"
                 setImageDrawable(icon(context, LineIcon.BACK, palette.text))
                 scaleType = android.widget.ImageView.ScaleType.CENTER
-                background = shape(palette.background)
+                background = rowFeedback(context, palette)
                 stateListAnimator = null
                 setOnClickListener { back() }
             }
@@ -183,7 +204,7 @@ object UiKit {
         }
         row.addView(text(context, palette, title, 24f, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (trailing != null && onTrailing != null) {
-            val button = action(context, palette, trailing, false).apply {
+            val button = action(context, palette, trailing, primary = false, radiusDp = 24).apply {
                 textSize = 13f
                 minHeight = dp(context, 48)
                 minimumHeight = dp(context, 48)
@@ -231,10 +252,10 @@ object UiKit {
     }
 
     fun sectionHeader(context: Context, palette: UiPalette, heading: String) =
-        text(context, palette, heading, 18f, true)
+        text(context, palette, heading, 18f, true).apply { isAccessibilityHeading = true }
 
     fun card(context: Context, palette: UiPalette, padding: Int = 16) =
-        column(context, padding).apply { background = shape(palette.surface) }
+        column(context, padding).apply { background = rounded(context, palette.surface, 16, palette.line) }
 
     fun centeredLabel(context: Context, value: String, color: Int, sizeSp: Float = 13f) =
         TextView(context).apply {
