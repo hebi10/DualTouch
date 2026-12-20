@@ -69,6 +69,8 @@ internal data class ThumbUiState(
                     "화면 구조 검사 시간이 초과되었습니다. 화면이 안정되면 플로팅 버튼에서 실행하세요."
                 SafetyIssue.TAP_DELIVERY_TIMEOUT ->
                     "탭 전송 시간이 초과되었습니다. 두 앱 상태를 확인한 뒤 플로팅 버튼에서 다시 실행하세요."
+                SafetyIssue.TAP_HELD ->
+                    "길게 눌러 두 앱 모두 탭하지 않았습니다. 다시 실행한 뒤 짧게 눌러 주세요."
                 else -> "중지 사유를 확인한 뒤 플로팅 버튼에서 실행하세요."
             }
             return "입력 일시 중지 · $guidance"

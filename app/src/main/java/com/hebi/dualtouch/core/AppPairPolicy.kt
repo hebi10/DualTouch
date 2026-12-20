@@ -7,6 +7,7 @@ internal fun SafetyIssue.canRetrySamePair(): Boolean = when (this) {
     SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
     SafetyIssue.INPUT_INSPECTION_LIMIT,
     SafetyIssue.TAP_DELIVERY_TIMEOUT,
+    SafetyIssue.TAP_HELD,
     SafetyIssue.INPUT_INSPECTION_TIMEOUT -> true
     else -> false
 }

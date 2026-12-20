@@ -57,8 +57,40 @@ internal class DispatchBudget(
  * The original posted callback then does nothing. Neither path grants input.
  */
 internal class ReplicaHandoff {
+    // Only the service thread mutates these fields. The read worker can check
+    // cancellation between framework calls, never approve or dispatch a tap.
+    @Volatile private var inFlight: DispatchSnapshot? = null
     private var pending: DispatchSnapshot? = null
     private var inspect: (() -> Unit)? = null
+
+    val reading: Boolean get() = inFlight != null
+
+    fun beginRead(snapshot: DispatchSnapshot): Boolean {
+        if (inFlight != null || pending != null) return false
+        inFlight = snapshot
+        return true
+    }
+
+    fun reading(snapshot: DispatchSnapshot) = inFlight === snapshot
+
+    fun finishRead(snapshot: DispatchSnapshot, generation: DispatchGeneration, now: Long,
+                   recheck: Boolean): ReplicaResult {
+        if (!reading(snapshot)) return ReplicaResult.DISCARD
+        inFlight = null
+        return when {
+            !generation.valid(snapshot.token) -> ReplicaResult.DISCARD
+            now >= snapshot.deadline -> ReplicaResult.TIMEOUT
+            generation.valid(snapshot, now) -> ReplicaResult.CURRENT
+            recheck -> ReplicaResult.CHANGED
+            else -> ReplicaResult.RECHECK
+        }
+    }
+
+    fun cancel() {
+        inFlight = null
+        pending = null
+        inspect = null
+    }
 
     fun queue(snapshot: DispatchSnapshot, inspectAgain: () -> Unit) {
         pending = snapshot
@@ -84,6 +116,8 @@ internal class ReplicaHandoff {
     }
 }
 
+internal enum class ReplicaResult { DISCARD, TIMEOUT, CURRENT, RECHECK, CHANGED }
+
 internal enum class ReplicaStep { CANCELED, EXPIRE_SESSION, TIMEOUT, WAIT, DRAIN, INSPECT }
 
 internal enum class DispatchPermission {
@@ -107,16 +141,22 @@ internal enum class TapProgress(val interruptionNotice: String) {
     REPLICA_SUBMITTED("직접 탭 전송은 끝났습니다. 자동 탭 결과는 상대 앱에서 확인해 주세요."),
 }
 
+internal enum class TapRejection(val notice: String) {
+    INTERRUPTED("터치가 이어지지 않아 중지했습니다."),
+    SCROLL("스크롤이 감지되어 중지했습니다."),
+    LONG_PRESS("길게 누르기가 감지되어 중지했습니다."),
+}
+
 internal data class TapStart(
     val point: TapPoint,
     val downTime: Long,
     val eventTime: Long,
 ) {
-    fun rejectionReason(current: TapPoint, currentDownTime: Long, currentEventTime: Long,
-                        touchSlop: Int, maxDurationMs: Long): String? = when {
-        currentDownTime != downTime || currentEventTime < eventTime -> "터치가 이어지지 않아 중지했습니다."
-        abs(current.x - point.x) > touchSlop || abs(current.y - point.y) > touchSlop -> "스크롤이 감지되어 중지했습니다."
-        currentEventTime - downTime > maxDurationMs -> "길게 누르기가 감지되어 중지했습니다."
+    fun rejection(current: TapPoint, currentDownTime: Long, currentEventTime: Long,
+                  touchSlop: Int, maxDurationMs: Long): TapRejection? = when {
+        currentDownTime != downTime || currentEventTime < eventTime -> TapRejection.INTERRUPTED
+        abs(current.x - point.x) > touchSlop || abs(current.y - point.y) > touchSlop -> TapRejection.SCROLL
+        currentEventTime - downTime > maxDurationMs -> TapRejection.LONG_PRESS
         else -> null
     }
 }

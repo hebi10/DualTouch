@@ -1,0 +1,26 @@
+import unittest
+
+from local_split_touch import guest_contact, release_wait
+
+
+class GuestContactTest(unittest.TestCase):
+    def test_round_trip_counts_toward_press(self):
+        self.assertAlmostEqual(release_wait(5.0, 5.020), 0.055)
+        self.assertEqual(release_wait(5.0, 5.100), 0)
+        self.assertEqual(release_wait(5.0, 5.490), 0)
+
+    def test_guest_timing_distinguishes_long_contact_from_delivery_timeout(self):
+        for duration, is_short in [(101100, True), (500000, True), (641300, False)]:
+            lines = ("[  345.000000] EV_ABS ABS_MT_TRACKING_ID 00000101\n"
+                     f"[  345.{duration:06}] EV_ABS ABS_MT_TRACKING_ID ffffffff\n")
+            stats = guest_contact(lines)
+            self.assertEqual(stats["guest_press_us"], duration)
+            self.assertEqual(stats["short_contact"], is_short)
+            self.assertEqual(stats["tracking_presses"], 1)
+            self.assertEqual(stats["tracking_releases"], 1)
+
+    def test_missing_out_of_order_and_multiple_contacts_are_not_proof(self):
+        down = "[ 120.000000] EV_ABS ABS_MT_TRACKING_ID 00000003\n"
+        up = "[ 120.099999] EV_ABS ABS_MT_TRACKING_ID ffffffff\n"
+        for sample in ("", down, up + down, down + down + up, down + up + down + up, down + "SYN_DROPPED\n" + up):
+            self.assertFalse(guest_contact(sample)["short_contact"])

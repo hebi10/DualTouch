@@ -124,6 +124,22 @@ def touchscreen(panel):
     return rotation, w, h, device[1]
 
 
+def release_wait(start, now):
+    # The adb press command may already have consumed part of the intended hold.
+    return max(0.0, 0.075 - (now - start))
+
+
+def guest_contact(event_lines):
+    # Measure on the guest clock, without persisting the raw events or coordinates.
+    events = re.findall(r"\[\s*(\d+)\.(\d{6})\]\s+EV_ABS\s+ABS_MT_TRACKING_ID\s+([0-9a-fA-F]+)", event_lines)
+    stamps = [(int(s) * 1_000_000 + int(us), int(value, 16) != 0xffffffff) for s, us, value in events]
+    presses = sum(pressed for _, pressed in stamps)
+    single = len(stamps) == 2 and stamps[0][1] and not stamps[1][1] and "SYN_DROPPED" not in event_lines
+    elapsed = stamps[1][0] - stamps[0][0] if single else None
+    return {"tracking_presses": presses, "tracking_releases": len(stamps) - presses,
+            "guest_press_us": elapsed, "short_contact": elapsed is not None and 0 < elapsed <= 500_000}
+
+
 def send_finger(request, panel, expected_horizontal, evidence):
     rotation, width, height, device = touchscreen(panel)
     x, y = request["x"], request["y"]
@@ -137,21 +153,22 @@ def send_finger(request, panel, expected_horizontal, evidence):
     try:
         time.sleep(0.25)
         try:
+            start = time.monotonic()
             evidence["press_ok"] = adb(*event_command, "1", timeout=3).strip() == b"OK"
-            time.sleep(0.075)
+            time.sleep(release_wait(start, time.monotonic()))
         finally:
             evidence["release_ok"] = adb(*event_command, "0", timeout=3).strip() == b"OK"
         time.sleep(0.20)
     finally:
         events.terminate()
         event_lines = events.communicate(timeout=4)[0].decode("ascii", errors="replace")
-    tracking = re.findall(r"ABS_MT_TRACKING_ID\s+([0-9a-fA-F]+)", event_lines)
-    evidence["tracking_presses"] = sum(int(value, 16) != 0xffffffff for value in tracking)
-    evidence["tracking_releases"] = sum(int(value, 16) == 0xffffffff for value in tracking)
+    evidence.update(guest_contact(event_lines))
     evidence["rotation"] = rotation
     if not (evidence["press_ok"] and evidence["release_ok"] and
             evidence["tracking_presses"] == evidence["tracking_releases"] == 1):
         raise RuntimeError("Guest did not observe one virtual finger press and release")
+    if not evidence["short_contact"]:
+        raise RuntimeError("Guest did not observe a short tap; check guest_press_us")
 
 
 def run(args):
@@ -242,7 +259,7 @@ def run(args):
                                          "direct_center_after", "replica_center_after")] == [0, 0, 1, 1] and
                 proof["duplicate_observation_ms"] >= 1500 and transport.get("tracking_presses") == 1 and
                 transport.get("tracking_releases") == 1 and not transport.get("error")):
-            raise RuntimeError(report["error"] or transport.get("error") or "Missing trial evidence")
+            raise RuntimeError(transport.get("error") or report["error"] or "Missing trial evidence")
         if not proof.get("session_expiry_frame_captured") or not (out / "session-ended.png").is_file():
             raise RuntimeError("Missing frame captured after session expiry")
         if args.check_notice_ocr:

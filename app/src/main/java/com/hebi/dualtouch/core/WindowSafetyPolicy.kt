@@ -385,6 +385,7 @@ enum class SafetyIssue {
     INPUT_INSPECTION_LIMIT,
     TAP_OBSTRUCTED,
     TAP_DELIVERY_TIMEOUT,
+    TAP_HELD,
     INPUT_FINISHING,
     INPUT_RECOVERY_REQUIRED,
     CAPTURE_UNAVAILABLE,
@@ -643,6 +644,7 @@ object WindowSafetyPolicy {
         SafetyIssue.INPUT_INSPECTION_LIMIT -> "이 화면에는 확인할 항목이 너무 많습니다. 간단한 화면에서 다시 검색해 주세요."
         SafetyIssue.TAP_OBSTRUCTED -> "터치 위치가 다른 창에 가려졌거나 앱의 입력 영역을 벗어났습니다."
         SafetyIssue.TAP_DELIVERY_TIMEOUT -> "탭 전송 시간이 초과되어 입력을 중지했습니다. 두 앱의 상태를 확인해 주세요."
+        SafetyIssue.TAP_HELD -> "길게 눌러 입력을 중지했습니다. 두 앱 모두 탭하지 않았습니다."
         SafetyIssue.INPUT_FINISHING -> "Android가 이전 터치를 처리 중입니다. 잠시 뒤 다시 실행해 주세요."
         SafetyIssue.INPUT_RECOVERY_REQUIRED -> "이전 터치의 종료를 확인하지 못했습니다. 시스템 접근성 서비스를 껐다 켜고 다시 연결해 주세요."
         SafetyIssue.TOUCH_EXPLORATION_ENABLED -> "화면 읽기 서비스의 터치 탐색이 켜져 있습니다. 필요하면 시스템 접근성 설정에서 터치 탐색 상태를 확인해 주세요."
