@@ -17,12 +17,15 @@ internal data class InputFocus(
 internal fun inspectCoordinateInput(
     window: ObservedWindow,
     active: () -> Boolean,
+    currentRevision: () -> Boolean = { true },
     findFocus: () -> InputFocus?,
 ): InputInspection {
     if (window.inputInspection == InputInspection.SENSITIVE ||
         window.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED) return window.inputInspection
     if (window.windowId < 0 || window.packageName.isNullOrBlank()) return InputInspection.UNAVAILABLE
     if (!active()) return InputInspection.TIME_BUDGET_EXCEEDED
+    // Never authorize a stale read. Let the existing handoff perform its one fresh check.
+    if (!currentRevision()) return InputInspection.UNAVAILABLE
     val focus = try { findFocus() } catch (_: RuntimeException) { return InputInspection.UNAVAILABLE }
     return when {
         !active() -> InputInspection.TIME_BUDGET_EXCEEDED

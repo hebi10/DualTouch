@@ -1593,7 +1593,11 @@ class TouchMirrorService : AccessibilityService() {
             }
         }
         // Do not jump ahead of stop or window callbacks already on the looper.
-        handler.postAtTime(verify, maxOf(SystemClock.uptimeMillis(), nextCheckAt()))
+        val now = SystemClock.uptimeMillis()
+        val checkAt = nextCheckAt()
+        // With no quiet time left, start the drain here instead of posting twice.
+        // DRAIN still posts once behind already queued stop and window callbacks.
+        if (recheck && checkAt <= now) verify.run() else handler.postAtTime(verify, maxOf(now, checkAt))
     }
 
     private fun deliveryTimeout(stage: String) {
@@ -1631,7 +1635,8 @@ class TouchMirrorService : AccessibilityService() {
         val queued = worker.post read@{
             if (!replicaHandoff.reading(snapshot) || SystemClock.uptimeMillis() >= snapshot.deadline) return@read
             val inspection = try {
-                inspectWindows(use, snapshot.deadline, approval, true, attached) {
+                inspectWindows(use, snapshot.deadline, approval, true, attached,
+                    currentRevision = { dispatchGeneration.sameWindowRevision(snapshot) }) {
                     replicaHandoff.reading(snapshot)
                 }
             } catch (_: RuntimeException) {
@@ -2173,6 +2178,7 @@ class TouchMirrorService : AccessibilityService() {
         attached: List<AttachedOverlay> = attachedOverlays(),
         timing: InspectionTiming? = if (inspectionDiagnosticsEnabled) InspectionTiming() else null,
         validUntil: Long = Long.MAX_VALUE,
+        currentRevision: () -> Boolean = { true },
         active: () -> Boolean = { true },
     ): ReadEnvironment? {
         val started = SystemClock.uptimeMillis()
@@ -2189,7 +2195,7 @@ class TouchMirrorService : AccessibilityService() {
             } else null
             val snapshot = if (!checkInputs || plan?.denied != null) layout else {
                 val scans = plan?.applicationIndices ?: layout.indices.filter { layout[it].root != null }
-                checkWindowInputs(layout, scans, thumbMode, deadline, timing, active)
+                checkWindowInputs(layout, scans, thumbMode, deadline, timing, active, currentRevision)
             }
             val expired = SystemClock.uptimeMillis() >= deadline ||
                 snapshot.any { it.metadata.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED }
@@ -2354,6 +2360,7 @@ class TouchMirrorService : AccessibilityService() {
         deadline: Long,
         timing: InspectionTiming?,
         active: () -> Boolean,
+        currentRevision: () -> Boolean,
     ): List<ReadWindow> {
         val result = layout.toMutableList()
         for (index in order) {
@@ -2364,7 +2371,8 @@ class TouchMirrorService : AccessibilityService() {
             val input = timing.measure(InspectionPhase.TREE) {
                 if (thumbMode) {
                     if (timing != null) timing.checkedWindows++
-                    inspectCoordinateInput(read.metadata, { active() && SystemClock.uptimeMillis() < deadline }) {
+                    inspectCoordinateInput(read.metadata, { active() && SystemClock.uptimeMillis() < deadline },
+                        currentRevision) {
                         root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
                             InputFocus(it.windowId, it.packageName?.toString(), it.isFocused, it.isEditable, it.isPassword)
                         }
@@ -2453,6 +2461,7 @@ class TouchMirrorService : AccessibilityService() {
         approval: AppPairApproval? = approvedAppPair,
         thumbMode: Boolean = mode == MirrorMode.THUMB,
         attached: List<AttachedOverlay> = attachedOverlays(),
+        currentRevision: () -> Boolean = { true },
         active: () -> Boolean = { true },
     ): WindowInspection {
         if (thumbMode && approval == null) {
@@ -2460,7 +2469,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         val environment = readWindowEnvironment(use = use, validUntil = deadline, approval = approval,
             refreshWindows = use == InspectionUse.REPLICA_RECHECK,
-            thumbMode = thumbMode, attached = attached, active = active)
+            thumbMode = thumbMode, attached = attached, currentRevision = currentRevision, active = active)
             ?: return WindowInspection(SafetyAssessment(null, if (SystemClock.uptimeMillis() >= deadline) {
                 SafetyIssue.TAP_DELIVERY_TIMEOUT
             } else SafetyIssue.INPUT_INSPECTION_INCOMPLETE), emptyList(), emptyList())

@@ -696,7 +696,8 @@ internal fun <Node : Any> inspectInputTree(
 
 class DispatchGeneration {
     private var number = 0L
-    private var windowRevision = 0L
+    // Only the main thread advances the revision. The read worker can abandon stale focus queries.
+    @Volatile private var windowRevision = 0L
     private var lastWindowChangeAt = 0L
 
     fun current(): Long = number
@@ -719,8 +720,10 @@ class DispatchGeneration {
     internal fun snapshot(deadline: Long): DispatchSnapshot =
         DispatchSnapshot(number, windowRevision, deadline)
 
+    internal fun sameWindowRevision(snapshot: DispatchSnapshot): Boolean = windowRevision == snapshot.windowRevision
+
     internal fun valid(snapshot: DispatchSnapshot, now: Long): Boolean =
-        valid(snapshot.token) && windowRevision == snapshot.windowRevision && now < snapshot.deadline
+        valid(snapshot.token) && sameWindowRevision(snapshot) && now < snapshot.deadline
 }
 
 internal data class DispatchSnapshot(val token: Long, val windowRevision: Long, val deadline: Long)

@@ -46,6 +46,36 @@ class CoordinateInputTest {
         })
     }
 
+    @Test fun changedReplicaDoesNotSpendItsDeadlineQueryingThePreviousFocus() {
+        val generation = DispatchGeneration()
+        val budget = DispatchBudget(1_000, 500)
+        val first = checkNotNull(budget.snapshot(generation, 1_115))
+        val handoff = ReplicaHandoff()
+        assertTrue(handoff.beginRead(first))
+        var queries = 0
+        fun read(snapshot: DispatchSnapshot) = inspectCoordinateInput(pane, { handoff.reading(snapshot) },
+            { generation.sameWindowRevision(snapshot) }) {
+            queries++
+            focus
+        }
+        assertEquals(InputInspection.CLEAR, read(first))
+        generation.windowsChanged(1_280)
+        assertEquals(InputInspection.UNAVAILABLE, read(first))
+        assertEquals(1, queries)
+        assertEquals(ReplicaResult.RECHECK, handoff.finishRead(first, generation, 1_285, false))
+        val retry = checkNotNull(budget.retryIncompleteReplica(
+            SafetyIssue.INPUT_INSPECTION_INCOMPLETE, layoutVerified = true, recheck = false, now = 1_285))
+        val fresh = checkNotNull(retry.snapshot(generation, 1_320))
+        assertEquals(first.deadline, fresh.deadline)
+        assertTrue(handoff.beginRead(fresh))
+        assertEquals(InputInspection.CLEAR, read(fresh))
+        assertEquals(2, queries)
+        generation.windowsChanged(1_340)
+        assertEquals(InputInspection.UNAVAILABLE, read(fresh))
+        assertEquals(ReplicaResult.CHANGED, handoff.finishRead(fresh, generation, 1_350, true))
+        assertEquals(2, queries)
+    }
+
     @Test fun coordinateReplayIsDefaultAndLiveRequiresExplicitOptIn() {
         val contact = DragDispatcher()
         assertFalse(contact.shouldResolveLiveControls())
