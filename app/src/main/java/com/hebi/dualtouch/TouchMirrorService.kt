@@ -1571,7 +1571,8 @@ class TouchMirrorService : AccessibilityService() {
         // Android's gesture callback can arrive before the app has posted its
         // content/focus events. Briefly coalesce the burst before a fresh full
         // inspection. A busy queue can delay the read but cannot replace it.
-        fun nextCheckAt() = budget.replicaReadAt(dispatchGeneration, awaitingFocus)
+        val settlingScroll = recheck && pendingDrag != null
+        fun nextCheckAt() = budget.replicaReadAt(dispatchGeneration, awaitingFocus, settlingScroll)
         val verify = object : Runnable {
             private var drainPending = true
             override fun run() {

@@ -11,6 +11,9 @@ internal class DispatchBudget(
     private companion object {
         const val MAX_SETTLE_MS = 64L
         const val RECHECK_RESERVE_MS = 128L
+        const val SCROLL_QUIET_MS = 112L
+        const val SCROLL_SETTLE_LIMIT_MS = 144L
+        const val SCROLL_READ_RESERVE_MS = 200L
     }
 
     // A late focus burst starts a new quiet interval, never a new delivery deadline.
@@ -47,9 +50,16 @@ internal class DispatchBudget(
         else -> ReplicaStep.INSPECT
     }
 
-    // Reserve the rest of the same 500 ms for a full tree read, any required
-    // reinspection and the final dispatch. A busy looper never extends it.
-    fun replicaReadAt(generation: DispatchGeneration, awaitingFocus: Boolean = false): Long {
+    // Scheduling never changes the original deadline or authorizes a gesture.
+    fun replicaReadAt(
+        generation: DispatchGeneration, awaitingFocus: Boolean = false, settlingScroll: Boolean = false,
+    ): Long {
+        if (settlingScroll) {
+            // A scroll may publish several updates after UP. Only the single recheck
+            // waits for these, preserving the last 200 ms for verification and handoff.
+            val limit = (deadline - startedAt - SCROLL_READ_RESERVE_MS).coerceIn(0L, SCROLL_SETTLE_LIMIT_MS)
+            return nextWindowCheckAt(generation, quietMs = SCROLL_QUIET_MS, maxWaitMs = limit)
+        }
         if (!awaitingFocus) return nextWindowCheckAt(generation, quietMs = 32L, maxWaitMs = settleLimitMs)
         // Immediately querying both roots while WindowManager is switching panes
         // can block delivery of the focus updates that would invalidate that read.
