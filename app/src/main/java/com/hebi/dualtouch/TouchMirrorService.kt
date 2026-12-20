@@ -90,7 +90,6 @@ import com.hebi.dualtouch.core.canRetrySamePair
 import com.hebi.dualtouch.core.InputFocus
 import com.hebi.dualtouch.core.inspectCoordinateInput
 import com.hebi.dualtouch.core.inspectInputTree
-import com.hebi.dualtouch.core.useLiveControls
 import com.hebi.dualtouch.core.isInconclusiveInspection
 import com.hebi.dualtouch.core.requiresPackageIdentity
 import com.hebi.dualtouch.core.SAFE_TAP_INSET_DP
@@ -211,7 +210,6 @@ class TouchMirrorService : AccessibilityService() {
     private var abortContinuation: (() -> Unit)? = null
     private var delayedDrag = true
     private var liveOptIn = false
-    private var liveFailed = false
     private var activeWindowPair: WindowPair? = null
     private var overlay: ThumbOverlayController? = null
     private var sourceSide = TouchSide.LEFT
@@ -321,7 +319,6 @@ class TouchMirrorService : AccessibilityService() {
             // fresh inspection above authorizes this transition on this thread.
             menuPaused = false
             liveOptIn = preferences.tryLiveDrag
-            liveFailed = false
             delayedDrag = true
             startInputTimeout()
             if (!setCapture(true, startEdges)) {
@@ -977,7 +974,7 @@ class TouchMirrorService : AccessibilityService() {
             // Reject it or request a fresh full inspection on the service thread.
             if (replicaHandoff.reading) return
             // Invalidate the pending result now and enqueue one complete layout
-            // and input tree read behind the current burst, with no added timer.
+            // and focus read behind the current burst, with no added timer.
             // Any new change after that read still cancels the queued submission.
             if (mode == MirrorMode.THUMB && !capturing && !gestureFlight.pending &&
                 tapProgress == TapProgress.DIRECT_COMPLETED &&
@@ -1253,7 +1250,7 @@ class TouchMirrorService : AccessibilityService() {
                 return
             }
             var initial: WindowInspection? = null
-            if (!resolved && !up && useLiveControls(liveOptIn, liveFailed)) {
+            if (!resolved && !up && tracker.route.shouldResolveLiveControls(liveOptIn)) {
                 resolved = true
                 initial = freshInspection() ?: return
                 resolveControls(current, mapped, initial)
@@ -1305,10 +1302,10 @@ class TouchMirrorService : AccessibilityService() {
                         !checkCaptureConditions(token) || !other.move(previous, mapped)))) {
                     discard()
                     if (dispatchGeneration.valid(token)) {
-                        liveFailed = true
+                        if (inspectionDiagnosticsEnabled) android.util.Log.i("DualTouchInspection", "live contact=interrupted")
                         showDelayedMode(true)
                         android.widget.Toast.makeText(this@TouchMirrorService,
-                            "일부만 움직였을 수 있어요. 다음 드래그부터 손을 뗀 뒤 전달합니다.",
+                            "한쪽만 움직였을 수 있어요. 두 창을 확인한 뒤 새로 드래그해 주세요.",
                             android.widget.Toast.LENGTH_SHORT).show()
                     }
                     return
@@ -1673,7 +1670,7 @@ class TouchMirrorService : AccessibilityService() {
                 val retry = budget.retryIncompleteReplica(issue, inspection.verifiedReplicaLayout,
                     recheck, SystemClock.uptimeMillis())
                 if (retry != null) {
-                    // The direct gesture already completed. Discard the partial tree and
+                    // The direct gesture already completed. Discard the incomplete read and
                     // validate both panes from scratch before any replica submission.
                     if (inspectionDiagnosticsEnabled) android.util.Log.i("DualTouchInspection",
                         "replica recheck=incomplete_tree")

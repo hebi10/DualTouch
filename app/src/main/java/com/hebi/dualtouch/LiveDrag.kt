@@ -91,13 +91,8 @@ internal class LiveDrag private constructor(
                 if (!budget.active() || !eligible(node, win.windowId, win.packageName)) return null
                 val r = Rect().apply { node.getBoundsInScreen(this) }
                 if (!r.contains(p.x.toInt(), p.y.toInt())) return null
-                if (depth >= 24) return null
-                for (i in node.childCount - 1 downTo 0) {
-                    if (!budget.take()) return null
-                    val child = node.getChild(i, 0) ?: continue
-                    visit(child, depth + 1)?.let { return it }
-                }
-                if (!budget.active()) return null
+                // A supported container already owns the requested operation.
+                // Do not spend the lookup budget walking its list items.
                 val kind = when {
                     horizontal && node.className?.toString() == "android.widget.SeekBar" &&
                         r.width() > r.height() && node.rangeInfo != null &&
@@ -105,9 +100,16 @@ internal class LiveDrag private constructor(
                     Build.VERSION.SDK_INT >= 35 && node.isGranularScrollingSupported &&
                         node.isScrollable && scrollAction(node, horizontal, (if (horizontal) dx else dy) < 0f) != null ->
                         if (horizontal) Kind.HORIZONTAL else Kind.VERTICAL
-                    else -> return null
+                    else -> null
                 }
-                return LiveDrag(node, r, win.windowId, win.packageName, kind, rtl)
+                if (kind != null) return LiveDrag(node, r, win.windowId, win.packageName, kind, rtl)
+                if (depth >= 24) return null
+                for (i in node.childCount - 1 downTo 0) {
+                    if (!budget.take()) return null
+                    val child = node.getChild(i, 0) ?: continue
+                    visit(child, depth + 1)?.let { return it }
+                }
+                return null
             }
             return try { root?.let { visit(it, 0) } } catch (_: RuntimeException) { null }
         }

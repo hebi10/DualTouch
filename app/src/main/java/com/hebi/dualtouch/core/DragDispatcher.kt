@@ -10,6 +10,9 @@ internal class DragDispatcher {
     val live: Boolean get() = mode == Mode.LIVE
     val rejected: Boolean get() = mode == Mode.REJECTED
 
+    // A failed live move invalidates this contact, not subsequent user gestures.
+    fun shouldResolveLiveControls(optedIn: Boolean = false) = optedIn && mode == Mode.NEW
+
     fun beginLive(): Boolean {
         if (mode != Mode.NEW && mode != Mode.LIVE) return false
         mode = Mode.LIVE

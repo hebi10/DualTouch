@@ -33,5 +33,3 @@ internal fun inspectCoordinateInput(
         else -> InputInspection.CLEAR
     }
 }
-
-internal fun useLiveControls(optedIn: Boolean = false, failed: Boolean = false) = optedIn && !failed
