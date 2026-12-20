@@ -124,7 +124,7 @@ internal class TouchIndicatorOverlay(
             }
             if (finished) {
                 hide?.let(handler::removeCallbacks)
-                hide = Runnable { if (ticket == id) clear() }.also { handler.postDelayed(it, 350L) }
+                hide = Runnable { if (ticket == id) clear() }.also { handler.postDelayed(it, 600L) }
             }
         } catch (_: RuntimeException) {
             release()

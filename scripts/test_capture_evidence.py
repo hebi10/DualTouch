@@ -81,11 +81,10 @@ class RepeatedProbeTest(unittest.TestCase):
                 cycle=cycle, tap=tap, upper_package="com.hebi.dualtouch.probeleft",
                 lower_package="com.hebi.dualtouch.proberight", upper_center_before=before,
                 lower_center_before=before, upper_center_after=after, lower_center_after=after,
-                approved_window_identity_preserved=True, duplicate_observation_ms=1500,
+                approved_window_identity_preserved=True, synchronized_touch=True, duplicate_observation_ms=1500,
                 session_expired=True, selected_run_duration_seconds=20,
             ))
-            self.timings.extend(dict(stage=stage, outcome="complete", total_ms=25)
-                                for stage in ("direct", "replica"))
+            self.timings.append(dict(stage="paired", outcome="complete", total_ms=25))
 
     def test_reapproval_requires_focused_password_evidence_without_keyboard(self):
         for i in (0, 2):
@@ -96,7 +95,7 @@ class RepeatedProbeTest(unittest.TestCase):
 
     def test_two_explicit_reapprovals_and_two_expired_sessions(self):
         verify_reapproval_cycles(self.approvals)
-        self.timings.insert(2, dict(stage="replica_recheck", outcome="complete", total_ms=74))
+        self.timings.insert(2, dict(stage="paired_recheck", outcome="complete", total_ms=74))
         verify_touch_cycles(self.commands, self.proofs, self.timings)
 
     def test_expiration_requires_explicit_twenty_second_selection_in_both_sessions(self):
@@ -118,7 +117,7 @@ class RepeatedProbeTest(unittest.TestCase):
             for change in (dict(lower_center_after=index), dict(upper_center_after=index + 2),
                            dict(upper_center_after=index), dict(lower_center_after=index + 2),
                            dict(lower_center_before=index + 1), dict(approved_window_identity_preserved=False),
-                           dict(session_expired=False), dict(duplicate_observation_ms=1499)):
+                           dict(session_expired=False), dict(synchronized_touch=False), dict(duplicate_observation_ms=1499)):
                 proofs = self.proofs.copy()
                 proofs[index] = dict(proofs[index], **change)
                 with self.assertRaises(AssertionError):
@@ -156,11 +155,13 @@ class RepeatedProbeTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             pending_touch_cycle(first + second, marker, [dict(self.commands[0], release_ok=False)])
 
-    def test_extra_check_missing_replica_or_timeout_fails(self):
-        direct, replica = self.timings[:2]
-        for timings in (self.timings[:-1], self.timings + [replica], [direct, direct] + self.timings[2:],
-                        self.timings[:2] + self.timings[4:], self.timings[:-1] + [dict(replica, total_ms=501)],
-                        self.timings[:-1] + [dict(replica, outcome="timeout")]):
+    def test_extra_check_missing_paired_input_sequential_or_timeout_fails(self):
+        paired = self.timings[0]
+        extra = dict(paired, stage="paired_recheck")
+        for timings in (self.timings[:-1], self.timings + [paired], [extra] + self.timings,
+                        self.timings + [extra, extra], self.timings[:-1] + [dict(paired, total_ms=501)],
+                        [dict(paired, stage=stage) for stage in ("direct", "replica")] * 4,
+                        self.timings[:-1] + [dict(paired, outcome="timeout")]):
             with self.assertRaises(AssertionError):
                 verify_touch_cycles(self.commands, self.proofs, timings)
 

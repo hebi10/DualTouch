@@ -210,7 +210,7 @@ class SettingsActivity : Activity() {
         addDivider(card)
         UiKit.add(card, optionSwitch("실시간 드래그 시도", store.tryLiveDrag) { store.tryLiveDrag = it })
         UiKit.add(card, UiKit.text(this, palette,
-            "기본은 손을 뗀 뒤 좌표로 전달합니다. 켜면 다음 실행부터 드래그 시작점의 슬라이더와 스크롤 지원 여부를 확인합니다. 두 앱이 모두 지원할 때만 손가락을 따라 움직입니다.",
+            "두 앱이 지원하는 슬라이더와 스크롤은 손가락을 따라 움직입니다. 탭과 그 밖의 드래그는 손을 떼면 두 창에 함께 보냅니다. 끄면 다음 실행부터 좌표만 사용합니다.",
             14f, secondary = true), topDp = 4)
     }
 

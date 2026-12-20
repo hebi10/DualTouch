@@ -4,6 +4,8 @@ import kotlin.math.abs
 
 /** One physical contact can take one route. Never replay a partially applied action. */
 internal class DragDispatcher {
+    companion object { const val PREFER_LIVE = true }
+
     private enum class Mode { NEW, LIVE, REPLAY, REJECTED }
     private var mode = Mode.NEW
     val canReplay: Boolean get() = mode == Mode.NEW
@@ -11,7 +13,7 @@ internal class DragDispatcher {
     val rejected: Boolean get() = mode == Mode.REJECTED
 
     // A failed live move invalidates this contact, not subsequent user gestures.
-    fun shouldResolveLiveControls(optedIn: Boolean = false) = optedIn && mode == Mode.NEW
+    fun shouldResolveLiveControls(optedIn: Boolean = PREFER_LIVE) = optedIn && mode == Mode.NEW
 
     fun beginLive(): Boolean {
         if (mode != Mode.NEW && mode != Mode.LIVE) return false

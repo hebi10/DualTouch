@@ -76,9 +76,9 @@ class CoordinateInputTest {
         assertEquals(2, queries)
     }
 
-    @Test fun coordinateReplayIsDefaultAndLiveRequiresExplicitOptIn() {
+    @Test fun preferLiveUnlessUserExplicitlySelectedCoordinates() {
         val contact = DragDispatcher()
-        assertFalse(contact.shouldResolveLiveControls())
+        assertTrue(contact.shouldResolveLiveControls())
         assertFalse(contact.shouldResolveLiveControls(false))
         assertTrue(contact.shouldResolveLiveControls(true))
         assertTrue(contact.beginReplay())

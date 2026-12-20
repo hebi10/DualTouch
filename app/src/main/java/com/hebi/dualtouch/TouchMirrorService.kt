@@ -57,6 +57,8 @@ import com.hebi.dualtouch.core.ReplicaHandoff
 import com.hebi.dualtouch.core.ReplicaResult
 import com.hebi.dualtouch.core.RunSession
 import com.hebi.dualtouch.core.ReplayPlan
+import com.hebi.dualtouch.core.focusFirst
+import com.hebi.dualtouch.core.tapDuration
 import com.hebi.dualtouch.core.ReplicaStep
 import com.hebi.dualtouch.core.DispatchPermission
 import com.hebi.dualtouch.core.DispatchSnapshot
@@ -162,7 +164,6 @@ class TouchMirrorService : AccessibilityService() {
         private const val EXPERIMENT_SECONDS = 20
         private const val READY_WAIT_MS = 60_000L
         private const val TAP_MAX_MS = 500L
-        private const val STROKE_MS = 75L
         private const val INSPECTION_BUDGET_MS = 500L
         private const val BLOCKER_OWNER_READ_BUDGET_MS = 100L
         private const val MAX_BLOCKER_OWNER_READS = 3
@@ -319,7 +320,7 @@ class TouchMirrorService : AccessibilityService() {
             // fresh inspection above authorizes this transition on this thread.
             menuPaused = false
             liveOptIn = preferences.tryLiveDrag
-            delayedDrag = true
+            delayedDrag = !liveOptIn
             startInputTimeout()
             if (!setCapture(true, startEdges)) {
                 if (armed) stop("접근성 입력을 준비할 수 없어 중지했습니다.")
@@ -1271,7 +1272,7 @@ class TouchMirrorService : AccessibilityService() {
                         "탭으로 처리될 수 있어요. 조금 더 길게 끌어 주세요.", android.widget.Toast.LENGTH_SHORT).show()
                     return
                 }
-                // Use the same pair checks, focus handoff and generation guard as a tap.
+                // Verify both paths in one inspection, as for a paired tap.
                 handleTap(start.point, start.point, DispatchBudget(SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS))
                 return
             }
@@ -1403,7 +1404,11 @@ class TouchMirrorService : AccessibilityService() {
         val snapshot = budget.snapshot(dispatchGeneration, SystemClock.uptimeMillis())
             ?: return deliveryTimeout("direct")
         val inspection = inspectWindows(
-            if (recheck) InspectionUse.DIRECT_RECHECK else InspectionUse.DIRECT, snapshot.deadline,
+            when {
+                mode == MirrorMode.THUMB -> if (recheck) InspectionUse.PAIRED_RECHECK else InspectionUse.PAIRED
+                recheck -> InspectionUse.DIRECT_RECHECK
+                else -> InspectionUse.DIRECT
+            }, snapshot.deadline,
         )
         if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
         val issue = dispatchInspectionIssue(inspection.assessment, snapshot)
@@ -1436,8 +1441,8 @@ class TouchMirrorService : AccessibilityService() {
             }
         }
         // A short movement can start on One UI's edge and end inside the app.
-        val reachable = inspection.canReach(original) &&
-            (down == touch || inspection.canReach(original.copy(point = down))) &&
+        val reachable = inspection.canReach(original, excludedAtCapture) &&
+            (down == touch || inspection.canReach(original.copy(point = down), excludedAtCapture)) &&
             (pendingDrag?.let { inspection.clearTrace(original, it.direct, excludedAtCapture) } != false)
         if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
         if (!reachable) {
@@ -1461,7 +1466,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         if (blockedReason != null) {
             indicator.clear()
-            if (pendingDrag != null) return stop(blockedReason)
+            if (mode == MirrorMode.THUMB || pendingDrag != null) return stop(blockedReason)
             replayGesture(original, null, snapshot, revalidate, blockedReason)
             return
         }
@@ -1486,7 +1491,7 @@ class TouchMirrorService : AccessibilityService() {
             return
         }
         replayGesture(original, checkedReplica, snapshot, revalidate,
-            movingFocus = mode == MirrorMode.THUMB && inspection.windowFor(original)?.isFocused == false)
+            replicaFocused = inspection.windowFor(checkedReplica)?.isFocused == true)
     }
 
     private fun dispatchPermission(token: Long): DispatchPermission {
@@ -1538,12 +1543,21 @@ class TouchMirrorService : AccessibilityService() {
         snapshot: DispatchSnapshot,
         revalidate: (() -> Unit)?,
         blockedReason: String? = null,
-        movingFocus: Boolean = false,
+        replicaFocused: Boolean = false,
     ) {
         val token = snapshot.token
-        if (replica != null && mode == MirrorMode.DUAL_STROKE) {
-            queueVerifiedGesture(listOf(direct.point, replica.point), snapshot, revalidate) {
-                completeDispatch(it, token)
+        if (replica != null && (mode == MirrorMode.THUMB || mode == MirrorMode.DUAL_STROKE)) {
+            // One Android request. No second dispatch or retry after either pointer has started.
+            val progress = if (mode == MirrorMode.THUMB) TapProgress.PAIRED_SUBMITTED else null
+            queueVerifiedGesture(listOf(direct.point, replica.point), snapshot, revalidate, progress,
+                replicaFocused = replicaFocused) { success ->
+                if (progress != null) {
+                    if (success && dispatchGeneration.valid(token) && session.active(SystemClock.uptimeMillis())) {
+                        val end = pendingDrag?.replica?.lastOrNull() ?: replica.point
+                        indicator.show(end, confirmed = true, finished = true)
+                    } else indicator.clear()
+                }
+                completeDispatch(success, token)
             }
         } else {
             queueVerifiedGesture(listOf(direct.point), snapshot, revalidate, TapProgress.DIRECT_SUBMITTED) { success ->
@@ -1557,7 +1571,7 @@ class TouchMirrorService : AccessibilityService() {
                         // The pre-tap focus is only a timing hint. Both panes are
                         // always identified and inspected anew before delivery.
                         waitForReplicaWindowSettle(replica, token, DispatchBudget(now, INSPECTION_BUDGET_MS),
-                            awaitingFocus = movingFocus && dispatchGeneration.valid(snapshot, now))
+                            awaitingFocus = replicaFocused && dispatchGeneration.valid(snapshot, now))
                     }
                 }
             }
@@ -1721,6 +1735,7 @@ class TouchMirrorService : AccessibilityService() {
         revalidate: (() -> Unit)?,
         submitted: TapProgress? = null,
         onStructuralChange: (() -> Unit)? = null,
+        replicaFocused: Boolean = false,
         result: (Boolean) -> Unit,
     ) {
         // A stop, expiry, or window callback already queued during inspection
@@ -1728,38 +1743,43 @@ class TouchMirrorService : AccessibilityService() {
         if (onStructuralChange != null) replicaHandoff.queue(snapshot, onStructuralChange)
         handler.post {
             if (onStructuralChange != null && !replicaHandoff.claim(snapshot)) return@post
-            dispatchPoints(points, snapshot, revalidate, submitted, result)
+            dispatchPoints(points, snapshot, revalidate, submitted, replicaFocused, result)
         }
     }
 
-    /** A single Android pointer per window. Never create another DOWN on continuation. */
+    /** One shared clock for all pointers. Continue and release the same stroke IDs together. */
     private inner class DragPlayback(
         private val plan: ReplayPlan,
-        private val mirrored: Boolean,
         private val token: Long,
-        private val pixels: List<TapPoint>,
+        private val tracks: List<List<TapPoint>>,
+        private val replicaFocused: Boolean,
     ) {
         private var index = 0
-        private var previous: GestureDescription.StrokeDescription? = null
+        private var previous = emptyList<GestureDescription.StrokeDescription>()
         private val part get() = plan.parts[index]
         val duration get() = part.duration
-        private var path = Path()
+        private var markerPath: Path? = null
 
         fun description(): GestureDescription {
             val p = part
-            path = Path().apply {
-                moveTo(pixels[p.first].x, pixels[p.first].y)
-                for (i in p.first + 1..p.last) lineTo(pixels[i].x, pixels[i].y)
-            }
             val more = index < plan.parts.lastIndex
-            val stroke = previous?.continueStroke(path, 0L, p.duration, more)
-                ?: GestureDescription.StrokeDescription(path, 0L, p.duration, more)
-            previous = stroke
-            return GestureDescription.Builder().addStroke(stroke).build()
+            val builder = GestureDescription.Builder()
+            previous = tracks.mapIndexed { pointer, pixels ->
+                val path = Path().apply {
+                    moveTo(pixels[p.first].x, pixels[p.first].y)
+                    for (i in p.first + 1..p.last) lineTo(pixels[i].x, pixels[i].y)
+                }
+                if (pointer == 1) markerPath = path
+                val stroke = if (index == 0) GestureDescription.StrokeDescription(path, 0L, p.duration, more)
+                    else previous[pointer].continueStroke(path, 0L, p.duration, more)
+                stroke
+            }
+            previous.focusFirst(replicaFocused).forEach { builder.addStroke(it) }
+            return builder.build()
         }
 
         fun started() {
-            if (mirrored) indicator.replay(path, duration)
+            markerPath?.let { indicator.replay(it, duration) }
         }
 
         private fun stillAllowed(): Boolean = dispatchGeneration.valid(token) && pendingDrag === plan &&
@@ -1769,14 +1789,15 @@ class TouchMirrorService : AccessibilityService() {
 
         private fun nextPartIsSafe(): Boolean {
             if (!stillAllowed()) return false
-            val inspection = inspectWindows(if (mirrored) InspectionUse.REPLICA else InspectionUse.DIRECT,
+            val inspection = inspectWindows(InspectionUse.DRAG_PART,
                 SystemClock.uptimeMillis() + INSPECTION_BUDGET_MS)
             if (activePairIssue(inspection.assessment) != null) return false
             val pair = inspection.assessment.pair ?: return false
-            val origin = pixels.first()
-            val window = if (mirrored || plan.replica == null) pair.target(sourceSide) else pair.source(sourceSide)
-            return inspection.clearTrace(WindowTap(window, origin), pixels.subList(part.first, part.last + 1)) &&
-                stillAllowed()
+            return tracks.indices.all { pointer ->
+                val pixels = tracks[pointer]
+                val window = if (pointer == 0 && plan.replica != null) pair.source(sourceSide) else pair.target(sourceSide)
+                inspection.clearTrace(WindowTap(window, pixels[part.first]), pixels.subList(part.first, part.last + 1))
+            } && stillAllowed()
         }
 
         fun completed(done: (Boolean) -> Unit): Unit {
@@ -1784,17 +1805,21 @@ class TouchMirrorService : AccessibilityService() {
                 done(true)
                 return
             }
-            val finishedStroke = requireNotNull(previous)
-            val end = pixels[part.last]
+            val finishedStrokes = previous
+            val last = part.last
             index++
-            // A stop between parts must release the existing pointer. This continuation
-            // has no distance and cannot start a new gesture if Android already cancelled it.
+            // Only lift existing contacts. A stopped gesture must not generate another DOWN.
             fun release() {
                 abortContinuation = null
                 val lifted = try {
-                    val atEnd = Path().apply { moveTo(end.x, end.y) }
-                    val up = finishedStroke.continueStroke(atEnd, 0L, 1L, false)
-                    dispatchGesture(GestureDescription.Builder().addStroke(up).build(),
+                    val builder = GestureDescription.Builder()
+                    val releases = finishedStrokes.mapIndexed { pointer, stroke ->
+                        val end = tracks[pointer][last]
+                        val atEnd = Path().apply { moveTo(end.x, end.y) }
+                        stroke.continueStroke(atEnd, 0L, 1L, false)
+                    }
+                    releases.focusFirst(replicaFocused).forEach { builder.addStroke(it) }
+                    dispatchGesture(builder.build(),
                         object : GestureResultCallback() {
                             override fun onCompleted(gestureDescription: GestureDescription?) = done(false)
                             override fun onCancelled(gestureDescription: GestureDescription?) = done(false)
@@ -1832,6 +1857,7 @@ class TouchMirrorService : AccessibilityService() {
         snapshot: DispatchSnapshot,
         revalidate: (() -> Unit)?,
         submitted: TapProgress?,
+        replicaFocused: Boolean,
         result: (Boolean) -> Unit,
     ) {
         val token = snapshot.token
@@ -1841,17 +1867,15 @@ class TouchMirrorService : AccessibilityService() {
             return
         }
         val drag = pendingDrag
-        val mirrored = submitted == TapProgress.REPLICA_SUBMITTED
-        val trace = if (mirrored) drag?.replica else drag?.direct
-        if (drag != null && (trace == null || trace.first() != points.single())) return result(false)
-        val pixels = (trace ?: points).map { it.gesturePixel() }
-        val playback = drag?.let { DragPlayback(it, mirrored, token, pixels) }
-        val duration = playback?.duration ?: STROKE_MS
+        val pixels = points.map { it.gesturePixel() }
+        val tracks = if (drag == null) emptyList() else drag.pixelTracks(points) ?: return result(false)
+        val playback = drag?.let { DragPlayback(it, token, tracks, replicaFocused) }
+        val duration = playback?.duration ?: tapDuration(paired = submitted == TapProgress.PAIRED_SUBMITTED)
         val description = try {
             playback?.description() ?: GestureDescription.Builder().apply {
-                pixels.forEach { point ->
+                pixels.focusFirst(replicaFocused).forEach { point ->
                     val path = Path().apply { moveTo(point.x, point.y) }
-                    addStroke(GestureDescription.StrokeDescription(path, 0L, STROKE_MS))
+                    addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
                 }
             }.build()
         } catch (_: RuntimeException) {
@@ -1860,7 +1884,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         val control = overlay?.controlBounds()
         val obstructed = control != null && (points.any { control.contains(it.x, it.y) } ||
-            trace != null && !pixels.clearSegments { !control.contains(it.x, it.y) } ||
+            tracks.any { trace -> !trace.clearSegments { !control.contains(it.x, it.y) } } ||
             pixels.any { control.contains(it.x, it.y) })
         if (!allowDispatch(token) { result(false) }) return
         val now = SystemClock.uptimeMillis()
@@ -1905,7 +1929,7 @@ class TouchMirrorService : AccessibilityService() {
         handler.postDelayed(watchdog, GESTURE_CALLBACK_TIMEOUT_MS + duration)
         // Gesture construction and posting the watchdog are part of this tap.
         val submitAt = SystemClock.uptimeMillis()
-        val fits = drag?.fits(submitAt, session.endsAt, mirrored, INSPECTION_BUDGET_MS) != false
+        val fits = drag?.fits(submitAt, session.endsAt) != false
         if (!fits || !session.active(submitAt) || !dispatchGeneration.valid(snapshot, submitAt)) {
             gestureFlight.complete(flightId)
             clearGestureWatchdog()
@@ -2137,7 +2161,8 @@ class TouchMirrorService : AccessibilityService() {
     private var lastInspectionTimingReportAt = -1_000L
 
     private enum class InspectionUse {
-        SEARCH, REFRESH, APPROVAL, START, DIRECT, DIRECT_RECHECK, REPLICA, REPLICA_RECHECK, EVENT_LAYOUT, IDLE, OTHER,
+        SEARCH, REFRESH, APPROVAL, START, PAIRED, PAIRED_RECHECK, DRAG_PART,
+        DIRECT, DIRECT_RECHECK, REPLICA, REPLICA_RECHECK, EVENT_LAYOUT, IDLE, OTHER,
     }
 
     private enum class InspectionPhase { WINDOWS, APP_ROOT, OVERLAY_ROOT, TREE, WORK_AREA }
@@ -2469,7 +2494,7 @@ class TouchMirrorService : AccessibilityService() {
             return WindowInspection(SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR), emptyList(), emptyList())
         }
         val environment = readWindowEnvironment(use = use, validUntil = deadline, approval = approval,
-            refreshWindows = use == InspectionUse.REPLICA_RECHECK,
+            refreshWindows = use == InspectionUse.REPLICA_RECHECK || use == InspectionUse.PAIRED_RECHECK,
             thumbMode = thumbMode, attached = attached, currentRevision = currentRevision, active = active)
             ?: return WindowInspection(SafetyAssessment(null, if (SystemClock.uptimeMillis() >= deadline) {
                 SafetyIssue.TAP_DELIVERY_TIMEOUT

@@ -29,7 +29,13 @@ private data class Widget(val bounds: Rect, val counts: Map<String, Long>, val c
     operator fun get(key: String) = counts.getValue(key)
 }
 
-private data class Pane(val owner: String, val id: Int, val bounds: Rect, val controls: Map<String, Widget>)
+private data class ReceivedTouches(
+    val downs: Long, val ups: Long, val invalid: Long, val downMs: Long, val upMs: Long,
+)
+private data class Pane(
+    val owner: String, val id: Int, val bounds: Rect, val controls: Map<String, Widget>, val touches: ReceivedTouches,
+)
+private data class Change(val firstMs: Long, val downMs: Long = 0L, val upMs: Long = 0L)
 private data class Snapshot(val panes: List<Pane>, val thumb: Rect, val running: Boolean)
 
 /** Read only the two QA panes and the controller. DT_* descriptions are computed on demand. */
@@ -48,9 +54,14 @@ private fun UiAutomation.snapshot(): Snapshot {
             check(window.displayId == Display.DEFAULT_DISPLAY && window.id >= 0)
             if (application) check(pkg in PROBES) { "Unexpected application while measuring probes" }
             val controls = mutableMapOf<String, Widget>()
+            var touches: ReceivedTouches? = null
             fun visit(node: AccessibilityNodeInfo, depth: Int) {
                 check(depth <= 32)
                 if (!node.isVisibleToUser || node.packageName?.toString() != pkg) return
+                if (application) node.extras.getLongArray("dualtouch.probe.contact")?.let {
+                    check(touches == null && it.size == 5) { "Ambiguous pane contact counters" }
+                    touches = ReceivedTouches(it[0], it[1], it[2], it[3], it[4])
+                }
                 val description = node.contentDescription?.toString().orEmpty()
                 val key = description.substringBefore(' ')
                 if (application && key in TARGETS) {
@@ -77,7 +88,8 @@ private fun UiAutomation.snapshot(): Snapshot {
             visit(root, 0)
             if (application) {
                 check(controls.keys == TARGETS) { "Incomplete drag fixture" }
-                panes.add(Pane(pkg, window.id, Rect().also(window::getBoundsInScreen), controls))
+                panes.add(Pane(pkg, window.id, Rect().also(window::getBoundsInScreen), controls,
+                    checkNotNull(touches) { "Missing pane contact counters" }))
             }
         } finally {
             root.recycle()
@@ -123,7 +135,7 @@ private fun Snapshot.request(id: Int, target: String, source: String): String {
 
 private fun negativeStep(step: Int) = step >= 6 && ((step - 6) / 2) % 2 == 0
 
-private fun Pane.verifyChange(previous: Pane, target: String, step: Int, requested: Long, coordinates: Boolean): Long {
+private fun Pane.verifyChange(previous: Pane, target: String, step: Int, requested: Long, coordinates: Boolean): Change {
     check(id == previous.id && owner == previous.owner && bounds == previous.bounds) { "Probe identity changed" }
     check(controls - target == previous.controls - target) { "A different probe control changed" }
     val before = previous.controls.getValue(target)
@@ -145,7 +157,16 @@ private fun Pane.verifyChange(previous: Pane, target: String, step: Int, request
         else -> false
     }
     check(valid) { "Missing, repeated or cancelled probe input for $target" }
-    return firstChange
+    if (!coordinates && (target == SLIDER || target == LIST)) {
+        check(touches == previous.touches) { "Extra touch during a live operation" }
+        return Change(firstChange)
+    }
+    check(touches.downs == previous.touches.downs + 1 && touches.ups == previous.touches.ups + 1 &&
+        touches.invalid == 0L && touches.downMs in requested..firstChange &&
+        touches.upMs > touches.downMs && touches.upMs <= SystemClock.uptimeMillis()) {
+        "Expected exactly one uninterrupted contact in each pane"
+    }
+    return Change(firstChange, touches.downMs, touches.upMs)
 }
 
 /** Test-only pixels on the two synthetic panes at 320 dpi. Do not store screen coordinates. */
@@ -160,6 +181,8 @@ private fun UiAutomation.checkRing(snapshot: Snapshot, output: File, observation
     var best = 0
     var centerError = Int.MAX_VALUE
     while (SystemClock.uptimeMillis() < until) {
+        // Limit screenshot work while the probes render the same tap frame.
+        SystemClock.sleep(32)
         val screen = takeScreenshot() ?: continue
         val sample = android.graphics.Bitmap.createBitmap(screen, cx - 72, cy - 72, 144, 144)
         val bitmap = sample.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
@@ -209,11 +232,16 @@ private fun UiAutomation.checkRing(snapshot: Snapshot, output: File, observation
             }
             if (hit == 48 && centerError <= 2) break
         } finally { bitmap.recycle() }
-        SystemClock.sleep(35)
     }
     observations.put(JSONObject().put("solid_ring_verified", best == 48 && centerError <= 2)
         .put("ring_samples", best).put("marker_error_half_px", centerError))
-    check(best == 48 && centerError <= 2) { "No completed marker over the replica test button" }
+    if (best != 48 || centerError > 2) {
+        val buttons = snapshot().panes.map { pane ->
+            val button = pane.controls.getValue(TAP)
+            "downs=" + button["downs"] + " clicks=" + button["taps"]
+        }
+        error("Incomplete marker over the replica test button ($best/48). Receivers $buttons")
+    }
 }
 
 internal fun verifyDragTrial(
@@ -229,7 +257,8 @@ internal fun verifyDragTrial(
     val initial = automation.snapshot()
     val start = SystemClock.uptimeMillis()
     check(initial.running && initial.panes.all { pane ->
-        pane.controls.values.all { widget -> widget.counts.all { (key, value) -> key == "value" || value == 0L } }
+        pane.touches == ReceivedTouches(0, 0, 0, 0, 0) &&
+            pane.controls.values.all { widget -> widget.counts.all { (key, value) -> key == "value" || value == 0L } }
     }) { "Unlimited mode requires untouched probes" }
     SystemClock.sleep(21_100)
     var previous = automation.snapshot()
@@ -245,8 +274,7 @@ internal fun verifyDragTrial(
         val requested = SystemClock.uptimeMillis()
         sendDragRequest(request)
         if (target == TAP) automation.checkRing(previous, output, observations)
-        // Keep the observer off both trees during live updates, replay and focus handoff.
-        // A delayed path plays once per pane and needs time for both confirmations.
+        // Avoid competing reads during live updates and paired gesture delivery.
         SystemClock.sleep(if (target == PAD || (coordinates && target != TAP)) 5_000 else 3_000)
         var current = automation.snapshot()
         while ((!current.running || current.panes.any { it.controls.getValue(target)["first"] < requested }) &&
@@ -255,14 +283,19 @@ internal fun verifyDragTrial(
             current = automation.snapshot()
         }
         check(current.running) { "Session did not resume after step $id" }
-        val first = current.panes.zip(previous.panes).map { (now, before) ->
+        val (direct, replica) = current.panes.zip(previous.panes).map { (now, before) ->
             now.verifyChange(before, target, id, requested, coordinates)
         }
         SystemClock.sleep(1_500)
         check(automation.snapshot() == current) { "Extra input or changed split after step $id" }
-        // The host compares these first changes with measured getevent down/up times.
+        // UI callbacks can run in either order. Compare the two actual event clocks separately.
         observations.put(JSONObject().put("drag_id", id).put("both_verified", true)
-            .put("duplicate_free", true).put("direct_first_ms", first[0]).put("replica_first_ms", first[1]))
+            .put("duplicate_free", true).put("direct_first_ms", direct.firstMs).put("replica_first_ms", replica.firstMs)
+            .put("direct_down_ms", direct.downMs).put("replica_down_ms", replica.downMs)
+            .put("direct_up_ms", direct.upMs).put("replica_up_ms", replica.upMs))
+        check(direct.downMs == replica.downMs && direct.upMs == replica.upMs) {
+            "The two panes received different gesture times at step $id"
+        }
         previous = current
     }
 }

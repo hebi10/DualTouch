@@ -153,8 +153,14 @@ def match_probe_times(observations, contacts):
                 min(first) < release <= max(first)):
             raise RuntimeError(f"Stale or one-sided timing evidence at step {number}")
         live = max(first) < release
-        if not live and first[0] >= first[1]:
-            raise RuntimeError(f"Replica did not follow the direct gesture at step {number}")
+        # Rendering can finish in either order. The two receivers must see the
+        # same DOWN and UP event times, or no pointer at all for live controls.
+        down, up = item.get("direct_down_ms"), item.get("direct_up_ms")
+        other = item.get("replica_down_ms"), item.get("replica_up_ms")
+        if (any(type(t) is not int for t in (down, up, *other)) or (down, up) != other or
+                (live and (down, up) != (0, 0)) or
+                (not live and not (release <= down <= min(first) and down < up))):
+            raise RuntimeError(f"Missing or mismatched paired touch times at step {number}")
         item["before_release"] = live
         item["mode"] = "live" if live else ("tap" if number == 5 else "delayed")
 
@@ -228,6 +234,7 @@ def safe_report(raw):
                 "physical_foldable_verified", "touch_mirroring_verified")
     fields = {"solid_ring_verified", "ring_samples", "marker_error_half_px", "selected_run_duration_seconds", "approval_outcome", "automatic_menu_return_verified",
               "direct_first_ms", "replica_first_ms", "unlimited_elapsed_ms",
+              "direct_down_ms", "replica_down_ms", "direct_up_ms", "replica_up_ms",
               "approved_direction", "unlimited_verified", "drag_id", "mode", "both_verified",
               "duplicate_free", "before_release", "controller_button_action_accepted",
               "actual_consent_dialog_tapped", "system_service_enabled_after_confirmation",
