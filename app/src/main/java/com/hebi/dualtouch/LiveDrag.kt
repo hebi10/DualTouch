@@ -8,6 +8,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction as Action
 import com.hebi.dualtouch.core.TapPoint
 import com.hebi.dualtouch.core.WindowTap
+import com.hebi.dualtouch.core.resolveDragControl
 import com.hebi.dualtouch.core.scrollFraction
 import com.hebi.dualtouch.core.sliderValue
 import kotlin.math.abs
@@ -87,12 +88,9 @@ internal class LiveDrag private constructor(
             val dx = next.x - p.x
             val dy = next.y - p.y
             val horizontal = abs(dx) > abs(dy)
-            fun visit(node: AccessibilityNodeInfo, depth: Int): LiveDrag? {
-                if (!budget.active() || !eligible(node, win.windowId, win.packageName)) return null
-                val r = Rect().apply { node.getBoundsInScreen(this) }
-                if (!r.contains(p.x.toInt(), p.y.toInt())) return null
-                // A supported container already owns the requested operation.
-                // Do not spend the lookup budget walking its list items.
+            fun bounds(node: AccessibilityNodeInfo) = Rect().apply { node.getBoundsInScreen(this) }
+            fun control(node: AccessibilityNodeInfo): LiveDrag? {
+                val r = bounds(node)
                 val kind = when {
                     horizontal && node.className?.toString() == "android.widget.SeekBar" &&
                         r.width() > r.height() && node.rangeInfo != null &&
@@ -100,18 +98,17 @@ internal class LiveDrag private constructor(
                     Build.VERSION.SDK_INT >= 35 && node.isGranularScrollingSupported &&
                         node.isScrollable && scrollAction(node, horizontal, (if (horizontal) dx else dy) < 0f) != null ->
                         if (horizontal) Kind.HORIZONTAL else Kind.VERTICAL
-                    else -> null
+                    else -> return null
                 }
-                if (kind != null) return LiveDrag(node, r, win.windowId, win.packageName, kind, rtl)
-                if (depth >= 24) return null
-                for (i in node.childCount - 1 downTo 0) {
-                    if (!budget.take()) return null
-                    val child = node.getChild(i, 0) ?: continue
-                    visit(child, depth + 1)?.let { return it }
-                }
-                return null
+                return LiveDrag(node, r, win.windowId, win.packageName, kind, rtl)
             }
-            return try { root?.let { visit(it, 0) } } catch (_: RuntimeException) { null }
+            return try {
+                resolveDragControl(root ?: return null, active = budget::active,
+                    hit = { it.isVisibleToUser && bounds(it).contains(p.x.toInt(), p.y.toInt()) },
+                    allowed = { eligible(it, win.windowId, win.packageName) },
+                    control = ::control, count = { it.childCount },
+                    child = { node, index -> if (budget.take()) node.getChild(index, 0) else null })
+            } catch (_: RuntimeException) { null }
         }
     }
 }

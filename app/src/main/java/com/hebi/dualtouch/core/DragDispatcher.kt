@@ -28,6 +28,40 @@ internal class DragDispatcher {
     fun reject() { mode = Mode.REJECTED }
 }
 
+/**
+ * Follow just the hit branch, retaining its deepest compatible control. Missing
+ * children, protected controls and exhausted lookup budgets cannot prove a hit.
+ * In these cases no live action has run, so the gesture may use coordinates.
+ */
+internal fun <Node : Any, Control : Any> resolveDragControl(
+    root: Node,
+    active: () -> Boolean,
+    hit: (Node) -> Boolean,
+    allowed: (Node) -> Boolean,
+    control: (Node) -> Control?,
+    count: (Node) -> Int,
+    child: (Node, Int) -> Node?,
+): Control? {
+    if (!active() || !hit(root)) return null
+    var current = root
+    var candidate: Control? = null
+    for (depth in 0..24) {
+        if (!active() || !allowed(current)) return null
+        control(current)?.let { candidate = it }
+        var nested: Node? = null
+        for (index in count(current) - 1 downTo 0) {
+            if (depth == 24 || !active()) return null
+            val next = child(current, index) ?: return null
+            if (hit(next)) {
+                nested = next
+                break
+            }
+        }
+        current = nested ?: return candidate.takeIf { active() }
+    }
+    return null
+}
+
 internal fun scrollFraction(delta: Float, size: Int) =
     if (size <= 0) 0f else (abs(delta) / size).coerceIn(0f, 1f)
 
