@@ -34,7 +34,6 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.TextView
 import com.hebi.dualtouch.core.AppPairApproval
 import com.hebi.dualtouch.core.AppPairPolicy
-import com.hebi.dualtouch.core.MAX_INPUT_NODES_PER_WINDOW
 import com.hebi.dualtouch.core.CalibrationOffset
 import com.hebi.dualtouch.core.AttachedOverlay
 import com.hebi.dualtouch.core.ConnectionStage
@@ -2360,7 +2359,7 @@ class TouchMirrorService : AccessibilityService() {
             if (read.metadata.inputInspection != InputInspection.UNAVAILABLE) continue
             val input = timing.measure(InspectionPhase.TREE) {
                 inspectInputTree(
-                    root, MAX_INPUT_NODES_PER_WINDOW,
+                    root,
                     isSensitive = { node ->
                         if (timing != null) timing.visitedNodes++
                         isSensitiveInput(node)

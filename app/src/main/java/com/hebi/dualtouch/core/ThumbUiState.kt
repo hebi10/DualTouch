@@ -74,8 +74,6 @@ internal data class ThumbUiState(
                     "분할 앱의 입력 영역을 확인하지 못했습니다. 화면이 안정되면 $START_GUIDANCE"
                 SafetyIssue.INPUT_INSPECTION_INCOMPLETE ->
                     "앱 화면 일부를 확인할 수 없습니다. 화면이 안정되면 $START_GUIDANCE"
-                SafetyIssue.INPUT_INSPECTION_LIMIT ->
-                    "이 화면에는 확인할 항목이 너무 많습니다. 간단한 화면으로 바꾸고 $START_GUIDANCE"
                 SafetyIssue.INPUT_INSPECTION_TIMEOUT ->
                     "화면 구조 검사 시간이 초과되었습니다. 화면이 안정되면 $START_GUIDANCE"
                 SafetyIssue.TAP_DELIVERY_TIMEOUT ->
