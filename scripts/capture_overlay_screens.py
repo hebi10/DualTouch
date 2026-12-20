@@ -25,7 +25,7 @@ VERTICAL_TOUCH = "vertical-touch"
 INSPECTION_TIMING = re.compile(
     r"inspection total_ms=(?P<total_ms>\d+) windows_ms=\d+ app_root_ms=\d+ overlay_root_ms=\d+ "
     r"tree_ms=\d+ work_area_ms=\d+ other_ms=\d+ outcome=(?P<outcome>complete|timeout|exception)"
-    r"(?: stage=(?P<stage>direct(?:_recheck)?|replica(?:_recheck)?|event_layout|other|search|refresh|approval|start|idle))?"
+    r"(?: stage=(?P<stage>paired(?:_recheck)?|direct(?:_recheck)?|replica(?:_recheck)?|event_layout|other|search|refresh|approval|start|idle))?"
 )
 REPLICA_BUDGET = re.compile(r"replica remaining_ms=\d+ recheck=(?:true|false)")
 DISPATCH_BLOCK = re.compile(r"dispatch_block stage=(?:direct|replica|replica_recheck|event) reason=[A-Z_]+")
@@ -301,12 +301,12 @@ def verify_vertical_touch(report, command, requested, callbacks):
     proofs = [item for item in observations if item.get("vertical_touch_verified") is True]
     timings = [INSPECTION_TIMING.fullmatch(line).groupdict() for line in inspection_timing_lines()]
     touch_timings = [{"stage": item["stage"], "outcome": item["outcome"], "total_ms": int(item["total_ms"])}
-                     for item in timings if item["stage"] in ("direct", "direct_recheck", "replica", "replica_recheck")]
+                     for item in timings if item["stage"] in ("paired", "paired_recheck", "direct", "direct_recheck", "replica", "replica_recheck")]
     verify_touch_cycles(command, proofs, touch_timings)
     report["touch_inspection_timings"] = touch_timings
     # Counts from the two disposable CI probes only. No input or window data.
     print(f"Verified {len(proofs)} taps across two sessions with one increment per probe per tap, "
-          "no duplicates and both expirations", flush=True)
+          "matched DOWN/UP in both windows, no duplicates and both expirations", flush=True)
 
 
 failure = None

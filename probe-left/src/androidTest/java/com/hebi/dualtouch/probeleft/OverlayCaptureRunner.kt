@@ -200,6 +200,7 @@ class OverlayCaptureRunner : Instrumentation() {
         val enabled: Boolean,
         val clickable: Boolean,
         val checked: Boolean,
+        val tapEvidence: List<Long>?,
     )
 
     private fun VisibleNode.isReadyThumb() = pkg == APP && text == "대기" &&
@@ -223,7 +224,9 @@ class OverlayCaptureRunner : Instrumentation() {
             if (node.isVisibleToUser && !rect.isEmpty) {
                 result.add(VisibleNode(node.packageName?.toString().orEmpty(),
                     node.text?.toString().orEmpty(), node.contentDescription?.toString().orEmpty(), rect,
-                    node.className?.toString().orEmpty(), node.isEnabled, node.isClickable, node.isChecked))
+                    node.className?.toString().orEmpty(), node.isEnabled, node.isClickable, node.isChecked,
+                    if (node.packageName?.toString() in setOf(LEFT, RIGHT))
+                        node.extras.getLongArray("dualtouch.probe.tap")?.toList() else null))
             }
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
@@ -643,16 +646,14 @@ class OverlayCaptureRunner : Instrumentation() {
         }
         selectedRunDurationSeconds = if (selected.text == "20초") 20 else 0
         observations.put(JSONObject().put("selected_run_duration_seconds", selectedRunDurationSeconds))
-        if (dragTrial || freshInstall) {
-            stage = "verify coordinate default or explicitly enable live dragging"
-            fun VisibleNode.liveSwitch() = pkg == APP && text == "실시간 드래그 시도" && enabled && clickable
-            val live = awaitWithScroll(APP, "drag mode switch") { it.liveSwitch() }
-            if (freshInstall) check(!live.checked) { "Coordinate replay must be the default" }
-            val wanted = dragTrial && !coordinateTrial
-            if (live.checked != wanted) tap(live)
-            awaitNode("selected drag mode") { it.liveSwitch() && it.checked == wanted }
-            observations.put(JSONObject().put("live_drag_opt_in", wanted))
-        }
+        stage = "verify live-first default and select the requested drag mode"
+        fun VisibleNode.liveSwitch() = pkg == APP && text == "실시간 드래그 시도" && enabled && clickable
+        val live = awaitWithScroll(APP, "drag mode switch") { it.liveSwitch() }
+        if (freshInstall) check(live.checked) { "Live dragging must be preferred by default" }
+        val wanted = !coordinateTrial
+        if (live.checked != wanted) tap(live)
+        awaitNode("selected drag mode") { it.liveSwitch() && it.checked == wanted }
+        observations.put(JSONObject().put("live_drag_preferred", wanted))
         shell("input keyevent KEYCODE_BACK")
         awaitNode("home after duration selection") { it.pkg == APP && it.text == "현재 상태" }
     }
@@ -1498,13 +1499,14 @@ class OverlayCaptureRunner : Instrumentation() {
     }
 
     private fun VisibleNode.isRunningThumb() = pkg == APP &&
-        Regex("(?:[1-9]|1[0-9]|20)초\n지연").matches(text) &&
-        description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 남은 시간 ${text.substringBefore('\n')} · 볼륨 아래 긴급 중지") &&
-        description.contains("지연 방식")
+        Regex("(?:[1-9]|1[0-9]|20)초").matches(text) &&
+        description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 남은 시간 $text · 볼륨 아래 긴급 중지") &&
+        !description.contains("지연 방식")
 
-    private fun VisibleNode.isUnlimitedThumb() = pkg == APP && text == "실행 중\n지연" &&
+    private fun VisibleNode.isUnlimitedThumb() = pkg == APP &&
+        text == (if (coordinateTrial) "실행 중\n지연" else "실행 중") &&
         description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 시간 제한 없음 · 볼륨 아래 긴급 중지") &&
-        description.contains("지연 방식")
+        description.contains("지연 방식") == coordinateTrial
 
     private fun startSession(): VisibleNode {
         requireSplit()
@@ -1638,8 +1640,7 @@ class OverlayCaptureRunner : Instrumentation() {
             writeJson("touch-request.json", request)
             val marker = if (localTrial) "$source:$scenario" else "$source:$scenario:$cycle:$tapNumber"
             sendStatus(1, Bundle().apply { putString("dualtouch_touch_ready", marker) })
-            // Leave the guest touch and the direct, replica, completion and
-            // coalesced content inspections free of competing UiAutomation reads.
+            // Keep competing accessibility reads out of the paired dispatch.
             SystemClock.sleep(4500)
 
             val expected = next to next
@@ -1654,6 +1655,13 @@ class OverlayCaptureRunner : Instrumentation() {
                 check(readCounts() == expected) { "Probe counts did not remain at $next" }
             } while (SystemClock.uptimeMillis() < observationEnd)
 
+            val receivers = visibleNodes().filter { it.pkg == direct.key || it.pkg == replica.key }
+            fun receipt(pkg: String) = receivers.single { it.pkg == pkg && it.text.startsWith("총 ") }.tapEvidence
+            val timing = checkNotNull(receipt(direct.key)) { "Direct probe did not receive one complete pointer" }
+            check(timing.size == 3 && timing.first() == next.toLong() &&
+                timing[1] >= countdownObservedAt && timing[2] > timing[1] && timing == receipt(replica.key)) {
+                "Expected identical DOWN and UP times on both approved windows"
+            }
             val proof = if (localTrial) {
                 JSONObject().put("direct_package", direct.key).put("replica_package", replica.key)
                     .put("direct_center_before", 0).put("replica_center_before", 0)
@@ -1664,7 +1672,7 @@ class OverlayCaptureRunner : Instrumentation() {
                     .put("upper_center_before", previous).put("lower_center_before", previous)
                     .put("upper_center_after", expected.first).put("lower_center_after", expected.second)
             }
-            proof.put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
+            proof.put("synchronized_touch", true).put("duplicate_observation_ms", DUPLICATE_OBSERVATION_MS)
                 .put("approved_window_identity_preserved", true)
                 .put("selected_run_duration_seconds", checkNotNull(selectedRunDurationSeconds))
                 .put("session_expired", false)

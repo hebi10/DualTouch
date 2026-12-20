@@ -5,6 +5,8 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
@@ -13,6 +15,32 @@ import android.widget.TextView
 class ProbeActivity : Activity() {
     private val counts = mutableMapOf<String, Int>()
     private lateinit var status: TextView
+
+    // Synthetic QA counters only. The controller never reads or stores these times.
+    private var downs = 0
+    private var ups = 0
+    private var invalid = false
+    private var lastDown = 0L
+    private var lastUp = 0L
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.pointerCount != 1) invalid = true
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (downs != ups) invalid = true
+                downs++
+                lastDown = event.eventTime
+            }
+            MotionEvent.ACTION_UP -> {
+                if (downs != ups + 1) invalid = true
+                ups++
+                lastUp = event.eventTime
+            }
+            MotionEvent.ACTION_MOVE -> if (downs != ups + 1) invalid = true
+            else -> invalid = true
+        }
+        return super.dispatchTouchEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,7 +54,14 @@ class ProbeActivity : Activity() {
         val screen = FrameLayout(this).apply { setBackgroundColor(background) }
         setContentView(screen)
 
-        status = TextView(this).apply {
+        status = object : TextView(this) {
+            override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(info)
+                if (!invalid && downs == ups && ups > 0 && lastDown < lastUp) {
+                    info.extras.putLongArray("dualtouch.probe.tap", longArrayOf(ups.toLong(), lastDown, lastUp))
+                }
+            }
+        }.apply {
             text = "$label · 탭 0회\n5개 테스트 위치의 카운터를 확인하세요."
             textSize = 18f
             setTextColor(Color.BLACK)

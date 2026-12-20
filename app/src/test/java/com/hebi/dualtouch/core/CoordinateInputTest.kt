@@ -46,6 +46,17 @@ class CoordinateInputTest {
         })
     }
 
+    @Test fun lateSensitiveFocusBlocksCaptureInsteadOfSchedulingARecheck() {
+        for (unsafe in listOf(focus.copy(password = true), focus.copy(editable = true))) {
+            var active = true
+            val result = inspectCoordinateInput(pane, { active }) {
+                active = false
+                unsafe
+            }
+            assertEquals(InputInspection.SENSITIVE, result)
+        }
+    }
+
     @Test fun changedReplicaDoesNotSpendItsDeadlineQueryingThePreviousFocus() {
         val generation = DispatchGeneration()
         val budget = DispatchBudget(1_000, 500)
@@ -76,9 +87,9 @@ class CoordinateInputTest {
         assertEquals(2, queries)
     }
 
-    @Test fun coordinateReplayIsDefaultAndLiveRequiresExplicitOptIn() {
+    @Test fun preferLiveUnlessUserExplicitlySelectedCoordinates() {
         val contact = DragDispatcher()
-        assertFalse(contact.shouldResolveLiveControls())
+        assertTrue(contact.shouldResolveLiveControls())
         assertFalse(contact.shouldResolveLiveControls(false))
         assertTrue(contact.shouldResolveLiveControls(true))
         assertTrue(contact.beginReplay())

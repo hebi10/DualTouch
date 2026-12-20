@@ -28,10 +28,11 @@ internal fun inspectCoordinateInput(
     if (!currentRevision()) return InputInspection.UNAVAILABLE
     val focus = try { findFocus() } catch (_: RuntimeException) { return InputInspection.UNAVAILABLE }
     return when {
+        // A late reply can still veto capture, but must never authorize it.
+        focus != null && (focus.password || focus.editable) -> InputInspection.SENSITIVE
         !active() -> InputInspection.TIME_BUDGET_EXCEEDED
         focus == null -> InputInspection.CLEAR
         focus.windowId != window.windowId || focus.owner != window.packageName -> InputInspection.UNAVAILABLE
-        focus.password || focus.editable -> InputInspection.SENSITIVE
         !focus.focused -> InputInspection.UNAVAILABLE
         else -> InputInspection.CLEAR
     }

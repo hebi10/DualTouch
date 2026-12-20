@@ -120,7 +120,7 @@ class DragProofTest(unittest.TestCase):
 
         self.observations.append(dict(solid_ring_verified=True, ring_samples=48, marker_error_half_px=2))
 
-    def test_coordinate_only_rejects_live_or_reversed_replay(self):
+    def test_coordinate_only_rejects_live_or_unproven_replay(self):
         with self.assertRaises(RuntimeError):
             drag.verify_trial(self.observations, self.contacts, coordinates=True)
         for item in self.observations:
@@ -155,18 +155,39 @@ class DragProofTest(unittest.TestCase):
 
     def test_match_each_probe_to_guest_contact_instead_of_assuming_the_delivery_mode(self):
         changes = [
-            dict(drag_id=1, direct_first_ms=2200, replica_first_ms=2205),
-            dict(drag_id=2, direct_first_ms=4300, replica_first_ms=4310),
-            dict(drag_id=3, direct_first_ms=6800, replica_first_ms=7600),
-            dict(drag_id=4, direct_first_ms=8800, replica_first_ms=9600),
-            dict(drag_id=5, direct_first_ms=10100, replica_first_ms=10250),
+            dict(drag_id=1, direct_first_ms=2200, replica_first_ms=2205,
+                 direct_down_ms=0, replica_down_ms=0, direct_up_ms=0, replica_up_ms=0),
+            dict(drag_id=2, direct_first_ms=4300, replica_first_ms=4310,
+                 direct_down_ms=0, replica_down_ms=0, direct_up_ms=0, replica_up_ms=0),
+            dict(drag_id=3, direct_first_ms=6800, replica_first_ms=6790,
+                 direct_down_ms=6780, replica_down_ms=6780, direct_up_ms=7540, replica_up_ms=7540),
+            dict(drag_id=4, direct_first_ms=8800, replica_first_ms=8800,
+                 direct_down_ms=8760, replica_down_ms=8760, direct_up_ms=9510, replica_up_ms=9510),
+            dict(drag_id=5, direct_first_ms=10155, replica_first_ms=10158,
+                 direct_down_ms=10100, replica_down_ms=10100, direct_up_ms=10145, replica_up_ms=10145),
         ]
-        drag.match_probe_times(changes, self.contacts)
-        self.assertEqual([item["mode"] for item in changes], ["live", "live", "delayed", "delayed", "tap"])
-        self.assertEqual([item["before_release"] for item in changes], [True, True, False, False, False])
-        for stale in (dict(direct_first_ms=1999), dict(replica_first_ms=3200)):
+        saved = drag.safe_report({"observations": changes})["observations"]
+        self.assertEqual(saved, changes)
+        drag.match_probe_times(saved, self.contacts)
+        self.assertEqual([item["mode"] for item in saved], ["live", "live", "delayed", "delayed", "tap"])
+        self.assertEqual([item["before_release"] for item in saved], [True, True, False, False, False])
+        for stale in (dict(direct_first_ms=1999), dict(replica_first_ms=3200), dict(direct_down_ms=2100),
+                      dict(replica_up_ms=False), dict(direct_up_ms=2190, replica_up_ms=2190)):
             with self.assertRaises(RuntimeError):
                 drag.match_probe_times([dict(changes[0], **stale)], self.contacts)
+
+    def test_unequal_missing_stale_or_cancelled_pointer_times_fail_even_when_both_views_changed(self):
+        change = dict(drag_id=3, direct_first_ms=6800, replica_first_ms=6815,
+                      direct_down_ms=6780, replica_down_ms=6780, direct_up_ms=7540, replica_up_ms=7540)
+        for invalid in (dict(replica_down_ms=6781), dict(direct_up_ms=7539), dict(replica_up_ms=0),
+                        dict(direct_down_ms=6600, replica_down_ms=6600),
+                        dict(direct_down_ms=6820, replica_down_ms=6820),
+                        dict(direct_up_ms=6779, replica_up_ms=6779), dict(direct_up_ms=7540.0)):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                drag.match_probe_times([dict(change, **invalid)], self.contacts)
+        del change["replica_down_ms"]
+        with self.assertRaises(RuntimeError):
+            drag.match_probe_times([change], self.contacts)
 
     def test_two_live_two_delayed_one_tap_each_require_independent_proof(self):
         drag.verify_trial(self.observations, self.contacts)

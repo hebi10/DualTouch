@@ -30,14 +30,15 @@ class ReplayPlanTest {
         assertEquals(p(100), plan.direct.last())
     }
 
-    @Test fun longDragUsesBoundedContinuationsAndReservesTimeForBothPanes() {
+    @Test fun pairedPlaybackUsesOneTimelineForBothPanes() {
         val g = GestureTracker(p(100), 0, 8)
         for (i in 1..700) g.record(p(if (i % 2 == 0) 140 else 170), i * 100L, i == 700)
         val plan = requireNotNull(g.replayPlan(g.path()))
         assertTrue(plan.duration >= 69900L)
         assertTrue(plan.parts.all { it.duration in 1..320L })
-        assertFalse(plan.fits(0L, 120_000L, false, 500L))
-        assertTrue(plan.fits(0L, 120_000L, true, 500L))
-        assertTrue(plan.fits(0L, null, false, 500L))
+        assertTrue(plan.fits(0L, 120_000L))
+        assertTrue(plan.fits(0L, null))
+        assertFalse(plan.fits(0L, plan.duration))
+        assertTrue(plan.fits(0L, plan.duration + 1))
     }
 }

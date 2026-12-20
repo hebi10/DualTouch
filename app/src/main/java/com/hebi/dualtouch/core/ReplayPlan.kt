@@ -3,6 +3,14 @@ package com.hebi.dualtouch.core
 import kotlin.math.abs
 import kotlin.math.max
 
+// A window losing focus can clear the pressed view before UP. Keep a confirmed paired tap
+// within one input frame. A drag is never reduced to a tap by this shortcut.
+internal fun tapDuration(paired: Boolean) = if (paired) 1L else 75L
+
+// Only change the Android pointer order. Each logical path keeps its window and coordinates.
+internal fun <T> List<T>.focusFirst(replicaFocused: Boolean): List<T> =
+    if (replicaFocused && size == 2) listOf(this[1], this[0]) else this
+
 /** A pause keeps the existing contact down without dispatching another touch. */
 internal data class ReplayPart(val first: Int, val last: Int, val duration: Long, val pauseBefore: Long)
 
@@ -11,10 +19,13 @@ internal class ReplayPlan private constructor(
 ) {
     val duration = parts.sumOf { it.duration + it.pauseBefore }
 
-    fun fits(now: Long, deadline: Long?, second: Boolean, recheckBudget: Long): Boolean {
-        if (deadline == null) return true
-        val needed = if (second || replica == null) duration else duration * 2L + recheckBudget
-        return needed < deadline - now
+    // All pointers in a segment share one start, duration and continuation clock.
+    fun fits(now: Long, deadline: Long?) = deadline == null || duration < deadline - now
+
+    fun pixelTracks(origins: List<TapPoint>): List<List<TapPoint>>? {
+        val paths = listOfNotNull(direct, replica)
+        if (paths.size != origins.size || paths.indices.any { paths[it].first() != origins[it] }) return null
+        return paths.map { path -> path.map { it.gesturePixel() } }
     }
 
     companion object {

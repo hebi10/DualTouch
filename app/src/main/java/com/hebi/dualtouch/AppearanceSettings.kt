@@ -2,8 +2,9 @@ package com.hebi.dualtouch
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.hebi.dualtouch.core.DragDispatcher
 
-private const val DISCLOSURE_VERSION = 5
+private const val DISCLOSURE_VERSION = 6
 
 data class TouchAppearance(
     val thumbSizeDp: Int = 56,
@@ -85,7 +86,7 @@ class AppearanceSettings internal constructor(private val preferences: SharedPre
         set(value) { preferences.edit().putInt("run_duration_seconds", RunDurations.normalize(value)).apply() }
 
     var tryLiveDrag: Boolean
-        get() = preferences.getBoolean("try_live_drag", false)
+        get() = preferences.getBoolean("try_live_drag", DragDispatcher.PREFER_LIVE)
         set(value) { preferences.edit().putBoolean("try_live_drag", value).apply() }
 
     var showTouchIndicator: Boolean

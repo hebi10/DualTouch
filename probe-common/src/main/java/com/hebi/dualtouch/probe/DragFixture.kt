@@ -26,8 +26,39 @@ import kotlin.math.roundToInt
 /** Local probe only. Publish aggregate results on node reads, never a stream of pointer events. */
 internal class DragFixture(context: Context, side: String) : LinearLayout(context) {
     private val header = TrialHeader(context, side)
+    private var downs = 0L
+    private var ups = 0L
+    private var invalid = 0L
+    private var lastDown = 0L
+    private var lastUp = 0L
+
+    // Count at the receiving pane before any child can consume or intercept a touch.
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.pointerCount != 1) invalid++
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (downs != ups) invalid++
+                downs++
+                lastDown = event.eventTime
+            }
+            MotionEvent.ACTION_UP -> {
+                if (downs != ups + 1) invalid++
+                ups++
+                lastUp = event.eventTime
+            }
+            MotionEvent.ACTION_MOVE -> if (downs != ups + 1) invalid++
+            else -> invalid++ // CANCEL or a second pointer in this pane
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.extras.putLongArray("dualtouch.probe.contact", longArrayOf(downs, ups, invalid, lastDown, lastUp))
+    }
 
     init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         orientation = VERTICAL
         setBackgroundColor(Color.WHITE)
         setOnApplyWindowInsetsListener { view, insets ->

@@ -255,7 +255,7 @@ def run(args):
         if not (p.returncode == 0 and stream.read_bytes().splitlines().count(marker) == 1 and
                 report["completed"] and report["scenario"] == args.direction and report["base_commit"] == base and
                 proof.get("selected_run_duration_seconds") == 20 and
-                proof.get("session_expired") and proof["approved_window_identity_preserved"] and
+                proof.get("synchronized_touch") is True and proof.get("session_expired") and proof["approved_window_identity_preserved"] and
                 [proof[key] for key in ("direct_center_before", "replica_center_before",
                                          "direct_center_after", "replica_center_after")] == [0, 0, 1, 1] and
                 proof["duplicate_observation_ms"] >= 1500 and transport.get("tracking_presses") == 1 and

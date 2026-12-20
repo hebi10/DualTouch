@@ -559,7 +559,7 @@ internal class ThumbOverlayController(
         }
         menuControls?.let { renderMenuControls(it, menuState(state.recovery)) }
         menuDragHint?.let { hint ->
-            hint.visibility = if (delayed && state.recovery != InputRecovery.ACCESSIBILITY_SETTINGS) {
+            hint.visibility = if ((!running || delayed) && state.recovery != InputRecovery.ACCESSIBILITY_SETTINGS) {
                 View.VISIBLE
             } else View.GONE
         }
@@ -718,7 +718,7 @@ internal class ThumbOverlayController(
         }.also { column.addView(it, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT) }
         menuControls = UiKit.column(context).also { UiKit.add(column, it, topDp = 4) }
         menuDragHint = UiKit.text(context, palette,
-            "지연 방식에서는 손을 뗀 뒤 드래그 경로를 좌표로 전달합니다.",
+            "탭과 지연 방식의 드래그는 손을 떼면 두 창에 함께 보냅니다.",
             13f, secondary = true).also { UiKit.add(column, it, topDp = 8) }
         if (runFailure != null) addWindowFeedback(column, runFailure, runFailure)
         updateThumbState()

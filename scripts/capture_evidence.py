@@ -78,11 +78,11 @@ def verify_touch_cycles(commands, proofs, timings):
         assert proof.get("selected_run_duration_seconds") == 20, "Explicit 20-second option missing"
         assert proof["duplicate_observation_ms"] >= 1500 and proof["session_expired"] is True, (
             "Duplicate observation or session expiry missing")
-        for stage in ("direct", "replica"):
-            assert cursor < len(timings) and timings[cursor]["stage"] == stage, f"Missing {stage} at {step}"
+        assert proof.get("synchronized_touch") is True, f"Missing common DOWN/UP in both probes at {step}"
+        assert cursor < len(timings) and timings[cursor]["stage"] == "paired", f"Missing pair check at {step}"
+        cursor += 1
+        if cursor < len(timings) and timings[cursor]["stage"] == "paired_recheck":
             cursor += 1
-            if cursor < len(timings) and timings[cursor]["stage"] == stage + "_recheck":
-                cursor += 1
     assert cursor == len(timings), "Unexpected touch inspection"
     assert all(item["outcome"] == "complete" and 0 <= item["total_ms"] <= 500 for item in timings), (
         "Touch inspection did not complete within 500ms")
