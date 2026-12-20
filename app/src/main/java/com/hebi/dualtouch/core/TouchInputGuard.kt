@@ -27,10 +27,10 @@ internal class DispatchBudget(
 
     // Timers cannot send input. Query live Android permission and window state
     // when the actual inspection starts, and again at submission.
-    fun replicaStep(generation: DispatchGeneration, token: Long, sessionEnd: Long, now: Long,
+    fun replicaStep(generation: DispatchGeneration, token: Long, sessionEnd: Long?, now: Long,
                     checkAt: Long, draining: Boolean): ReplicaStep = when {
         !generation.valid(token) -> ReplicaStep.CANCELED
-        now >= sessionEnd -> ReplicaStep.EXPIRE_SESSION
+        sessionEnd != null && now >= sessionEnd -> ReplicaStep.EXPIRE_SESSION
         now >= deadline -> ReplicaStep.TIMEOUT
         now < checkAt -> ReplicaStep.WAIT
         draining -> ReplicaStep.DRAIN

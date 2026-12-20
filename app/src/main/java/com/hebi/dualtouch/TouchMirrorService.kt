@@ -56,12 +56,18 @@ import com.hebi.dualtouch.core.DispatchGeneration
 import com.hebi.dualtouch.core.DispatchBudget
 import com.hebi.dualtouch.core.ReplicaHandoff
 import com.hebi.dualtouch.core.ReplicaResult
+import com.hebi.dualtouch.core.RunSession
+import com.hebi.dualtouch.core.ReplayPlan
 import com.hebi.dualtouch.core.ReplicaStep
 import com.hebi.dualtouch.core.DispatchPermission
 import com.hebi.dualtouch.core.DispatchSnapshot
 import com.hebi.dualtouch.core.GestureFlight
 import com.hebi.dualtouch.core.TapStart
-import com.hebi.dualtouch.core.TapRejection
+import com.hebi.dualtouch.core.Contact
+import com.hebi.dualtouch.core.GestureTracker
+import com.hebi.dualtouch.core.onExcludedEdge
+import com.hebi.dualtouch.core.clearSegments
+import com.hebi.dualtouch.core.mappedPath
 import com.hebi.dualtouch.core.TapProgress
 import com.hebi.dualtouch.core.ThumbUiState
 import com.hebi.dualtouch.core.PairCalibration
@@ -152,7 +158,7 @@ class TouchMirrorService : AccessibilityService() {
         var current: TouchMirrorService? = null
             private set
 
-        private const val ACTIVE_MS = 20_000L
+        private const val EXPERIMENT_SECONDS = 20
         private const val READY_WAIT_MS = 60_000L
         private const val TAP_MAX_MS = 500L
         private const val STROKE_MS = 75L
@@ -170,7 +176,9 @@ class TouchMirrorService : AccessibilityService() {
     private var pendingApproval: ApprovalRead? = null
     private val contentRefresh = Runnable { checkActiveWindows() }
     private val readyTimeout = Runnable { stop("테스트 창 준비 시간이 초과되었습니다.") }
-    private val activeTimeout = Runnable(::expireInputSession)
+    private val activeTimeout = Runnable {
+        if (session !== RunSession.Off && !session.active(SystemClock.uptimeMillis())) expireInputSession()
+    }
 
     private var armed = false
     private var capturing = false
@@ -188,11 +196,19 @@ class TouchMirrorService : AccessibilityService() {
     private var tapProgress: TapProgress? = null
     internal var interruptedTapNotice: String? = null
         private set
-    private var inputDeadline = 0L
+    private var session: RunSession = RunSession.Off
+    private var selectedSeconds = 0
+    private val preferences by lazy { AppearanceSettings(this) }
     private var interceptedVolumeDown: Long? = null
     private var activeStarted = false
     private var mode = MirrorMode.DUAL_STROKE
     private var tapStart: TapStart? = null
+    private val indicator by lazy { TouchIndicatorOverlay(this, handler) }
+    private var contact: ThumbContact? = null
+    private var pendingDrag: ReplayPlan? = null
+    private var abortContinuation: (() -> Unit)? = null
+    private var delayedDrag = true
+    private var liveFailed = false
     private var activeWindowPair: WindowPair? = null
     private var overlay: ThumbOverlayController? = null
     private var sourceSide = TouchSide.LEFT
@@ -235,13 +251,18 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun invalidateDispatch() {
+        contact = null
+        pendingDrag = null
+        indicator.release()
         dispatchGeneration.invalidate()
+        abortContinuation?.invoke()
         replicaHandoff.cancel()
     }
 
     private fun startInputTimeout() {
-        inputDeadline = SystemClock.uptimeMillis() + ACTIVE_MS
-        handler.postAtTime(activeTimeout, inputDeadline)
+        selectedSeconds = if (mode == MirrorMode.THUMB) preferences.runDurationSeconds else EXPERIMENT_SECONDS
+        session = RunSession.start(SystemClock.uptimeMillis(), selectedSeconds)
+        session.endsAt?.let { handler.postAtTime(activeTimeout, it) }
     }
 
     private fun expireInputSession() {
@@ -255,7 +276,7 @@ class TouchMirrorService : AccessibilityService() {
         thumbRunning = false
         thumbRunExpired = true
         dispatching = false
-        inputDeadline = 0L
+        session = RunSession.Off
         tapStart = null
         if (!setCapture(false)) return
         if (!environmentAllowsInput()) {
@@ -263,8 +284,9 @@ class TouchMirrorService : AccessibilityService() {
             return
         }
         // Keep only the previous approval. A manual start still checks the current windows.
-        statusText = "20초 실행 시간이 끝나 입력을 중지했습니다."
-        showStopNotice("20초가 끝났습니다. 계속하려면 플로팅 버튼에서 실행하세요.")
+        val duration = if (selectedSeconds < 60) "${selectedSeconds}초가" else "${selectedSeconds / 60}분이"
+        statusText = "$duration 끝나 입력을 중지했습니다."
+        showStopNotice("$duration 끝났습니다. 계속하려면 플로팅 버튼에서 연결 후 실행을 누르세요.")
     }
 
     private fun setThumbRunning(enabled: Boolean): SafetyIssue {
@@ -295,16 +317,18 @@ class TouchMirrorService : AccessibilityService() {
             // The start request runs after the menu has been removed. The
             // fresh inspection above authorizes this transition on this thread.
             menuPaused = false
+            liveFailed = false
+            delayedDrag = true
             startInputTimeout()
             if (!setCapture(true, startEdges)) {
                 if (armed) stop("접근성 입력을 준비할 수 없어 중지했습니다.")
                 return SafetyIssue.CAPTURE_UNAVAILABLE
             }
             interruptedTapNotice = null
-            statusText = "실행 중 · 20초 자동 중지 · 긴급 중지는 볼륨 아래"
+            statusText = "실행 중 · ${RunDurations.menuLabel(selectedSeconds)} · 긴급 중지는 볼륨 아래"
         } else {
             recordInterruptedTap()
-            inputDeadline = 0L
+            session = RunSession.Off
             if (!setCapture(false)) return SafetyIssue.CAPTURE_UNAVAILABLE
             tapStart = null
             statusText = "입력 중지 · 플로팅 버튼은 계속 표시"
@@ -518,7 +542,7 @@ class TouchMirrorService : AccessibilityService() {
         thumbRunExpired = false
         tapStart = null
         if (!setCapture(false)) return SafetyIssue.CAPTURE_UNAVAILABLE
-        inputDeadline = 0L
+        session = RunSession.Off
         handler.removeCallbacks(activeTimeout)
         approvedAppPair = displayedPair
         lastThumbIssue = null
@@ -572,7 +596,7 @@ class TouchMirrorService : AccessibilityService() {
             if (dispatching || gestureFlight.pending) {
                 recordInterruptedTap()
                 thumbRunning = false
-                inputDeadline = 0L
+                session = RunSession.Off
                 handler.removeCallbacks(activeTimeout)
                 statusText = "터치 처리 중 메뉴를 열어 실행을 중지했습니다. 다시 실행해 주세요."
             }
@@ -615,7 +639,7 @@ class TouchMirrorService : AccessibilityService() {
             lastThumbIssue == SafetyIssue.TOUCH_EXPLORATION_ENABLED && touchExplorationEnabled() == false -> null
             else -> lastThumbIssue
         },
-        deadline = inputDeadline,
+        deadline = session.displayDeadline,
         now = SystemClock.uptimeMillis(),
         runExpired = thumbRunExpired,
     ).let { state ->
@@ -628,6 +652,7 @@ class TouchMirrorService : AccessibilityService() {
         armed && mode == MirrorMode.THUMB && overlay != null
 
     fun refreshFloatingAppearance() {
+        if (thumbRunning && !menuPaused) indicator.start(preferences.showTouchIndicator)
         overlay?.updateAppearance()
     }
 
@@ -688,6 +713,7 @@ class TouchMirrorService : AccessibilityService() {
             runningProvider = { thumbRunning },
             connectedPairProvider = { connectedPair },
             stateProvider = ::thumbUiState,
+            delayedDragProvider = { delayedDrag },
             calibrationProvider = calibration::offsetFor,
             calibrationSavedProvider = calibration::hasSaved,
             onRunRequest = ::requestThumbRunning,
@@ -805,7 +831,7 @@ class TouchMirrorService : AccessibilityService() {
         handler.removeCallbacks(contentRefresh)
         handler.removeCallbacks(readyTimeout)
         handler.removeCallbacks(activeTimeout)
-        inputDeadline = 0L
+        session = RunSession.Off
         lastThumbIssue = null
         lastFailedRequest = null
         if (setCapture(false)) statusText = "OFF: $message"
@@ -1004,7 +1030,7 @@ class TouchMirrorService : AccessibilityService() {
         invalidateDispatch()
         dispatching = false
         handler.removeCallbacks(activeTimeout)
-        inputDeadline = 0L
+        session = RunSession.Off
         tapStart = null
         if (issue != SafetyIssue.UNAPPROVED_PAIR) lastThumbIssue = issue
         if (!issue.canRetrySamePair() || approvedAppPair == null) {
@@ -1073,7 +1099,7 @@ class TouchMirrorService : AccessibilityService() {
 
     override fun onMotionEvent(event: MotionEvent) {
         if (!armed || !capturing || dispatching || gestureFlight.pending) return
-        if (SystemClock.uptimeMillis() >= inputDeadline) {
+        if (!session.active(SystemClock.uptimeMillis())) {
             expireInputSession()
             return
         }
@@ -1087,7 +1113,7 @@ class TouchMirrorService : AccessibilityService() {
             return
         }
         val down = event.actionMasked == MotionEvent.ACTION_DOWN
-        if (down && (tapStart != null || event.downTime < captureStartedAt || event.eventTime < event.downTime)) {
+        if (down && (tapStart != null || contact != null || event.downTime < captureStartedAt || event.eventTime < event.downTime)) {
             stop("이전 입력과 겹치는 터치로 중지했습니다. 다시 실행해 주세요.")
             return
         }
@@ -1102,6 +1128,10 @@ class TouchMirrorService : AccessibilityService() {
                 return
             }
             CaptureTarget.APP -> Unit
+        }
+        if (mode == MirrorMode.THUMB) {
+            trackThumb(event, point)
+            return
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -1123,9 +1153,7 @@ class TouchMirrorService : AccessibilityService() {
                 val reason = start.rejection(point, event.downTime, event.eventTime, touchSlop, TAP_MAX_MS)
                 if (reason != null) {
                     logDispatchBlock("contact", reason.name)
-                    if (reason == TapRejection.LONG_PRESS && mode == MirrorMode.THUMB) {
-                        stopForInspection(SafetyIssue.TAP_HELD)
-                    } else stop(reason.notice)
+                    stop(reason.notice)
                     return
                 }
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
@@ -1136,6 +1164,210 @@ class TouchMirrorService : AccessibilityService() {
             }
             MotionEvent.ACTION_CANCEL -> stop("원본 터치 취소 감지")
             else -> stop("지원하지 않는 터치 입력으로 중지했습니다.")
+        }
+    }
+
+    private inner class ThumbContact(val pair: WindowPair, val start: WindowTap, downTime: Long) {
+        val token = dispatchGeneration.current()
+        val tracker = GestureTracker(start.point, downTime, touchSlop)
+        val mirrored = start.window == pair.source(sourceSide)
+        val target = pair.target(sourceSide)
+        val offset = calibration.offsetFor(pair, sourceSide)
+        var resolved = false
+        var directControl: LiveDrag? = null
+        var replicaControl: LiveDrag? = null
+        var lastApplied = start.point
+        var lastAppliedAt = 0L
+        private var controlBounds = overlay?.controlBounds()
+
+        fun map(p: TapPoint) = if (!mirrored) null else CoordinateMapper.map(
+            start.window.bounds, target.bounds, p.x, p.y, safeTapInset, offset,
+        )
+
+        fun inside(p: TapPoint, bounds: ScreenRect): Boolean {
+            val pixel = p.gesturePixel()
+            return bounds.contains(p.x, p.y, safeTapInset) && bounds.contains(pixel.x, pixel.y, safeTapInset) &&
+                !p.onExcludedEdge(captureEdges) && controlBounds?.contains(p.x, p.y) != true &&
+                controlBounds?.contains(pixel.x, pixel.y) != true
+        }
+
+        fun preview(p: TapPoint) {
+            val mapped = map(p)
+            if (mapped != null && inside(mapped, target.bounds)) indicator.show(mapped)
+            else indicator.clear()
+        }
+
+        fun discard() {
+            tracker.route.reject()
+            directControl = null
+            replicaControl = null
+            indicator.clear()
+        }
+
+        fun update(event: MotionEvent, point: TapPoint) {
+            val up = event.actionMasked == MotionEvent.ACTION_UP
+            if (up) contact = null
+            if (tracker.route.rejected) return
+            if (event.downTime != tracker.downAt || pair != activeWindowPair || !dispatchGeneration.valid(token)) {
+                discard()
+                return
+            }
+            controlBounds = overlay?.controlBounds()
+            var kind = Contact.POSSIBLE
+            val segment = arrayListOf(tracker.latest)
+            for (i in 0..event.historySize) {
+                val current = i == event.historySize
+                val p = if (current) point else TapPoint(
+                    event.getHistoricalX(i) + (event.rawX - event.x),
+                    event.getHistoricalY(i) + (event.rawY - event.y),
+                )
+                val at = if (current) event.eventTime else event.getHistoricalEventTime(i)
+                kind = tracker.record(p, at, current && up)
+                if (kind == Contact.INVALID || !inside(p, start.window.bounds)) {
+                    discard()
+                    return
+                }
+                segment.add(p)
+            }
+            when (kind) {
+                Contact.POSSIBLE -> preview(point)
+                Contact.TAP -> {
+                    preview(point)
+                    handleTap(start.point, point, DispatchBudget(event.eventTime, INSPECTION_BUDGET_MS))
+                }
+                Contact.DRAG -> drag(segment, up)
+                Contact.INVALID, Contact.HELD -> discard()
+            }
+        }
+
+        private fun drag(segment: List<TapPoint>, up: Boolean) {
+            val current = tracker.latest
+            val mapped = map(current)
+            if (!segment.clearSegments { inside(it, start.window.bounds) } ||
+                (mirrored && (mapped == null || !inside(mapped, target.bounds)))) {
+                discard()
+                return
+            }
+            var initial: WindowInspection? = null
+            if (!resolved && !up && !liveFailed) {
+                resolved = true
+                initial = freshInspection() ?: return
+                resolveControls(current, mapped, initial)
+                if (tracker.route.rejected || !dispatchGeneration.valid(token)) return
+            }
+            val control = directControl
+            if (control == null) {
+                showDelayedMode(true)
+                preview(current)
+                if (!up || !tracker.route.beginReplay()) return
+                val path = tracker.path()
+                val other = if (mirrored) path.mappedPath(
+                    start.window.bounds, target.bounds, safeTapInset, offset,
+                ) ?: return discard() else null
+                pendingDrag = tracker.replayPlan(other) ?: run {
+                    discard()
+                    android.widget.Toast.makeText(this@TouchMirrorService,
+                        "탭으로 처리될 수 있어요. 조금 더 길게 끌어 주세요.", android.widget.Toast.LENGTH_SHORT).show()
+                    return
+                }
+                // Use the same pair checks, focus handoff and generation guard as a tap.
+                handleTap(start.point, start.point, DispatchBudget(SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS))
+                return
+            }
+
+            if (!up && SystemClock.uptimeMillis() - lastAppliedAt < 16L) return
+            if (current != lastApplied) {
+                val inspection = initial ?: freshInspection() ?: return
+                val other = replicaControl
+                val previous = map(lastApplied)
+                if (!inspection.clearTrace(start, listOf(lastApplied, current), captureEdges) ||
+                    (mirrored && (previous == null || mapped == null || other == null ||
+                        !inspection.clearTrace(WindowTap(target, previous), listOf(previous, mapped), captureEdges)))) {
+                    discard()
+                    return
+                }
+                val ready = control.valid() && other?.valid() != false
+                if (!ready && tracker.route.canReplay) {
+                    // No action was attempted. Fall back for this contact only.
+                    directControl = null
+                    replicaControl = null
+                    drag(segment, up)
+                    return
+                }
+                if (!ready || !checkCaptureConditions(token) || !tracker.route.beginLive() ||
+                    !control.move(lastApplied, current) ||
+                    (other != null && (previous == null || mapped == null || !other.valid() ||
+                        !checkCaptureConditions(token) || !other.move(previous, mapped)))) {
+                    discard()
+                    if (dispatchGeneration.valid(token)) {
+                        liveFailed = true
+                        showDelayedMode(true)
+                        android.widget.Toast.makeText(this@TouchMirrorService,
+                            "일부만 움직였을 수 있어요. 다음 드래그부터 손을 뗀 뒤 전달합니다.",
+                            android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    return
+                }
+                lastApplied = current
+                lastAppliedAt = SystemClock.uptimeMillis()
+                showDelayedMode(false)
+            }
+            if (mapped != null && tracker.route.live) indicator.show(mapped, confirmed = true, finished = up)
+            else if (up) indicator.clear()
+        }
+
+        private fun freshInspection(): WindowInspection? {
+            if (!checkCaptureConditions(token)) return null
+            val deadline = SystemClock.uptimeMillis() + INSPECTION_BUDGET_MS
+            val inspection = inspectWindows(InspectionUse.DIRECT, deadline)
+            if (!checkCaptureConditions(token)) return null
+            activePairIssue(inspection.assessment)?.let {
+                discard()
+                stopForInspection(it)
+                return null
+            }
+            return inspection
+        }
+
+        private fun resolveControls(current: TapPoint, mapped: TapPoint?, inspection: WindowInspection) {
+            val rtl = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            fun find(tap: WindowTap, next: TapPoint): LiveDrag? {
+                if (!inspection.canReach(tap, captureEdges)) return null
+                val root = try { inspection.windowFor(tap)?.getRoot(0) } catch (_: RuntimeException) { null }
+                return LiveDrag.find(root, tap, next, rtl)
+            }
+            val first = find(start, current) ?: return
+            if (mirrored) {
+                val origin = map(start.point) ?: return
+                val second = find(WindowTap(target, origin), mapped ?: return) ?: return
+                if (first.kind != second.kind) return
+                replicaControl = second
+            }
+            directControl = first
+        }
+    }
+
+    private fun showDelayedMode(delayed: Boolean) {
+        if (delayedDrag == delayed) return
+        delayedDrag = delayed
+        overlay?.updateThumbState()
+    }
+
+    private fun trackThumb(event: MotionEvent, point: TapPoint) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val pair = activeWindowPair ?: return
+                val window = listOf(pair.left, pair.right).singleOrNull {
+                    it.bounds.contains(point.x, point.y, safeTapInset)
+                } ?: return stop("분할 앱의 안전 입력 영역 밖에서 터치해 중지했습니다.")
+                indicator.begin()
+                contact = ThumbContact(pair, WindowTap(window, point), event.downTime).also { it.preview(point) }
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> contact?.update(event, point)
+            else -> {
+                contact?.discard()
+                contact = null
+            }
         }
     }
 
@@ -1202,7 +1434,8 @@ class TouchMirrorService : AccessibilityService() {
         }
         // A short movement can start on One UI's edge and end inside the app.
         val reachable = inspection.canReach(original) &&
-            (down == touch || inspection.canReach(original.copy(point = down)))
+            (down == touch || inspection.canReach(original.copy(point = down))) &&
+            (pendingDrag?.let { inspection.clearTrace(original, it.direct, excludedAtCapture) } != false)
         if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
         if (!reachable) {
             stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
@@ -1218,10 +1451,14 @@ class TouchMirrorService : AccessibilityService() {
         val replica = mapped?.let { WindowTap(target, it) }
         val blockedReason = when {
             replica == null -> "영점 보정 뒤 자동 터치가 앱의 안전 입력 영역을 벗어났습니다."
-            !inspection.canReach(replica, excludedAtCapture) -> WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED)
+            !inspection.canReach(replica, excludedAtCapture) ||
+                pendingDrag?.replica?.let { !inspection.clearTrace(replica, it, excludedAtCapture) } == true ->
+                WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED)
             else -> null
         }
         if (blockedReason != null) {
+            indicator.clear()
+            if (pendingDrag != null) return stop(blockedReason)
             replayGesture(original, null, snapshot, revalidate, blockedReason)
             return
         }
@@ -1253,7 +1490,7 @@ class TouchMirrorService : AccessibilityService() {
         val eligible = dispatchGeneration.valid(token) && armed && !gestureFlight.pending && !captureFaulted &&
             (mode != MirrorMode.THUMB || (thumbRunning && !menuPaused && overlay?.isCalibrating != true)) &&
             environmentAllowsInput()
-        return DispatchPermission.resolve(eligible, inputDeadline, SystemClock.uptimeMillis())
+        return session.permission(eligible, SystemClock.uptimeMillis())
     }
 
     private fun dispatchInspectionIssue(assessment: SafetyAssessment, snapshot: DispatchSnapshot): SafetyIssue? {
@@ -1337,7 +1574,7 @@ class TouchMirrorService : AccessibilityService() {
             override fun run() {
                 val checkAt = nextCheckAt()
                 val now = SystemClock.uptimeMillis()
-                when (budget.replicaStep(dispatchGeneration, token, inputDeadline, now, checkAt, drainPending)) {
+                when (budget.replicaStep(dispatchGeneration, token, session.endsAt, now, checkAt, drainPending)) {
                     ReplicaStep.CANCELED -> return
                     ReplicaStep.EXPIRE_SESSION -> expireInputSession()
                     ReplicaStep.TIMEOUT -> deliveryTimeout("replica_wait")
@@ -1422,7 +1659,8 @@ class TouchMirrorService : AccessibilityService() {
     ) {
         val token = snapshot.token
         val issue = dispatchInspectionIssue(inspection.assessment, snapshot)
-        val reachable = issue == null && inspection.canReach(replica)
+        val reachable = issue == null && inspection.canReach(replica) &&
+            (pendingDrag?.replica?.let { inspection.clearTrace(replica, it) } != false)
         if (!allowDispatch(token) { stop("원래 탭 이후 입력 상태가 바뀌어 자동 탭을 생략했습니다.") }) return
         when {
             issue != null -> {
@@ -1448,6 +1686,10 @@ class TouchMirrorService : AccessibilityService() {
                         budget.settleAfterChange(SystemClock.uptimeMillis()), recheck = true) }
                 }
                 queueVerifiedGesture(listOf(replica.point), snapshot, afterBurst, TapProgress.REPLICA_SUBMITTED, structural) {
+                    if (it && dispatchGeneration.valid(token) && session.active(SystemClock.uptimeMillis())) {
+                        val end = pendingDrag?.replica?.lastOrNull() ?: replica.point
+                        indicator.show(end, confirmed = true, finished = true)
+                    } else indicator.clear()
                     completeDispatch(it, token)
                 }
             }
@@ -1471,6 +1713,101 @@ class TouchMirrorService : AccessibilityService() {
         }
     }
 
+    /** A single Android pointer per window. Never create another DOWN on continuation. */
+    private inner class DragPlayback(
+        private val plan: ReplayPlan,
+        private val mirrored: Boolean,
+        private val token: Long,
+        private val pixels: List<TapPoint>,
+    ) {
+        private var index = 0
+        private var previous: GestureDescription.StrokeDescription? = null
+        private val part get() = plan.parts[index]
+        val duration get() = part.duration
+        private var path = Path()
+
+        fun description(): GestureDescription {
+            val p = part
+            path = Path().apply {
+                moveTo(pixels[p.first].x, pixels[p.first].y)
+                for (i in p.first + 1..p.last) lineTo(pixels[i].x, pixels[i].y)
+            }
+            val more = index < plan.parts.lastIndex
+            val stroke = previous?.continueStroke(path, 0L, p.duration, more)
+                ?: GestureDescription.StrokeDescription(path, 0L, p.duration, more)
+            previous = stroke
+            return GestureDescription.Builder().addStroke(stroke).build()
+        }
+
+        fun started() {
+            if (mirrored) indicator.replay(path, duration)
+        }
+
+        private fun stillAllowed(): Boolean = dispatchGeneration.valid(token) && pendingDrag === plan &&
+            armed && dispatching && thumbRunning && !menuPaused && !capturing && !captureFaulted &&
+            !gestureFlight.expired && environmentAllowsInput() &&
+            session.active(SystemClock.uptimeMillis() + duration)
+
+        private fun nextPartIsSafe(): Boolean {
+            if (!stillAllowed()) return false
+            val inspection = inspectWindows(if (mirrored) InspectionUse.REPLICA else InspectionUse.DIRECT,
+                SystemClock.uptimeMillis() + INSPECTION_BUDGET_MS)
+            if (activePairIssue(inspection.assessment) != null) return false
+            val pair = inspection.assessment.pair ?: return false
+            val origin = pixels.first()
+            val window = if (mirrored || plan.replica == null) pair.target(sourceSide) else pair.source(sourceSide)
+            return inspection.clearTrace(WindowTap(window, origin), pixels.subList(part.first, part.last + 1)) &&
+                stillAllowed()
+        }
+
+        fun completed(done: (Boolean) -> Unit): Unit {
+            if (index == plan.parts.lastIndex) {
+                done(true)
+                return
+            }
+            val finishedStroke = requireNotNull(previous)
+            val end = pixels[part.last]
+            index++
+            // A stop between parts must release the existing pointer. This continuation
+            // has no distance and cannot start a new gesture if Android already cancelled it.
+            fun release() {
+                abortContinuation = null
+                val lifted = try {
+                    val atEnd = Path().apply { moveTo(end.x, end.y) }
+                    val up = finishedStroke.continueStroke(atEnd, 0L, 1L, false)
+                    dispatchGesture(GestureDescription.Builder().addStroke(up).build(),
+                        object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) = done(false)
+                            override fun onCancelled(gestureDescription: GestureDescription?) = done(false)
+                        }, handler)
+                } catch (_: RuntimeException) { false }
+                if (!lifted) done(false)
+            }
+            if (!stillAllowed()) return release()
+            val next = Runnable {
+                abortContinuation = null
+                if (!nextPartIsSafe()) return@Runnable release()
+                val accepted = try {
+                    val nextDescription = description()
+                    stillAllowed() && dispatchGesture(nextDescription, object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) = completed(done)
+                        override fun onCancelled(gestureDescription: GestureDescription?) = done(false)
+                    }, handler)
+                } catch (_: RuntimeException) { false }
+                if (accepted) started() else release()
+            }
+            abortContinuation = {
+                handler.removeCallbacks(next)
+                release()
+            }
+            gestureWatchdog?.let {
+                handler.removeCallbacks(it)
+                handler.postDelayed(it, part.pauseBefore + duration + GESTURE_CALLBACK_TIMEOUT_MS)
+            }
+            handler.postDelayed(next, part.pauseBefore)
+        }
+    }
+
     private fun dispatchPoints(
         points: List<TapPoint>,
         snapshot: DispatchSnapshot,
@@ -1484,20 +1821,28 @@ class TouchMirrorService : AccessibilityService() {
             result(false)
             return
         }
-        val pixels = points.map { it.gesturePixel() }
+        val drag = pendingDrag
+        val mirrored = submitted == TapProgress.REPLICA_SUBMITTED
+        val trace = if (mirrored) drag?.replica else drag?.direct
+        if (drag != null && (trace == null || trace.first() != points.single())) return result(false)
+        val pixels = (trace ?: points).map { it.gesturePixel() }
+        val playback = drag?.let { DragPlayback(it, mirrored, token, pixels) }
+        val duration = playback?.duration ?: STROKE_MS
         val description = try {
-            val builder = GestureDescription.Builder()
-            pixels.forEach { point ->
-                val path = Path().apply { moveTo(point.x, point.y) }
-                builder.addStroke(GestureDescription.StrokeDescription(path, 0L, STROKE_MS))
-            }
-            builder.build()
+            playback?.description() ?: GestureDescription.Builder().apply {
+                pixels.forEach { point ->
+                    val path = Path().apply { moveTo(point.x, point.y) }
+                    addStroke(GestureDescription.StrokeDescription(path, 0L, STROKE_MS))
+                }
+            }.build()
         } catch (_: RuntimeException) {
             result(false)
             return
         }
-        val obstructed = points.any { overlay?.isControlAt(it.x, it.y) == true } ||
-            pixels.any { overlay?.isControlAt(it.x, it.y) == true }
+        val control = overlay?.controlBounds()
+        val obstructed = control != null && (points.any { control.contains(it.x, it.y) } ||
+            trace != null && !pixels.clearSegments { !control.contains(it.x, it.y) } ||
+            pixels.any { control.contains(it.x, it.y) })
         if (!allowDispatch(token) { result(false) }) return
         val now = SystemClock.uptimeMillis()
         if (!dispatchGeneration.valid(snapshot, now)) {
@@ -1538,15 +1883,17 @@ class TouchMirrorService : AccessibilityService() {
             }
         }
         gestureWatchdog = watchdog
-        handler.postDelayed(watchdog, GESTURE_CALLBACK_TIMEOUT_MS)
+        handler.postDelayed(watchdog, GESTURE_CALLBACK_TIMEOUT_MS + duration)
         // Gesture construction and posting the watchdog are part of this tap.
         val submitAt = SystemClock.uptimeMillis()
-        if (submitAt >= inputDeadline || !dispatchGeneration.valid(snapshot, submitAt)) {
+        val fits = drag?.fits(submitAt, session.endsAt, mirrored, INSPECTION_BUDGET_MS) != false
+        if (!fits || !session.active(submitAt) || !dispatchGeneration.valid(snapshot, submitAt)) {
             gestureFlight.complete(flightId)
             clearGestureWatchdog()
             when {
                 !dispatchGeneration.valid(token) -> return
-                submitAt >= inputDeadline -> expireInputSession()
+                !session.active(submitAt) -> expireInputSession()
+                !fits -> stop("남은 실행 시간보다 드래그가 길어 전달을 중지했습니다.")
                 submitAt >= snapshot.deadline -> deliveryTimeout("submit")
                 else -> stopForInspection(SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
             }
@@ -1556,7 +1903,9 @@ class TouchMirrorService : AccessibilityService() {
             dispatchGesture(
                 description,
                 object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (playback != null) playback.completed(::finish) else finish(true)
+                    }
                     override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
                 },
                 handler,
@@ -1565,6 +1914,7 @@ class TouchMirrorService : AccessibilityService() {
             false
         }
         if (accepted) {
+            playback?.started()
             if (tapProgress != null) tapProgress = submitted
         } else {
             finish(false)
@@ -1578,6 +1928,7 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun completeDispatch(success: Boolean, token: Long) {
         if (!dispatchGeneration.valid(token)) return
+        pendingDrag = null
         dispatching = false
         if (!success) {
             stop("Android에서 터치 전송을 취소했거나 전송할 수 없어 중지했습니다.")
@@ -1658,7 +2009,7 @@ class TouchMirrorService : AccessibilityService() {
                     } else {
                         if (sourceSide == TouchSide.LEFT) "상 → 하" else "하 → 상"
                     }
-                    "실행 중: $direction · 20초 제한"
+                    "실행 중: $direction · ${RunDurations.menuLabel(selectedSeconds)}"
                 }
                 thumbRunExpired -> thumbUiState().description
                 else -> "플로팅 버튼 대기 · 메뉴에서 실행·중지 / 앱 연결 / 영점"
@@ -1708,16 +2059,30 @@ class TouchMirrorService : AccessibilityService() {
                 it.metadata.bounds == tap.window.bounds
         }?.native
 
-        fun canReach(tap: WindowTap, excludedAtCapture: List<ScreenRect> = emptyList()): Boolean {
+        private val regions = mutableMapOf<Int, Region>()
+
+        fun clearTrace(
+            tap: WindowTap, path: List<TapPoint>, excluded: List<ScreenRect> = emptyList(),
+        ): Boolean {
+            val control = overlay?.controlBounds()
+            return path.all { canReach(tap.copy(point = it), excluded, control) } &&
+                path.clearSegments { canReach(tap.copy(point = it), excluded, control) }
+        }
+
+        fun canReach(
+            tap: WindowTap, excludedAtCapture: List<ScreenRect> = emptyList(),
+            control: ScreenRect? = overlay?.controlBounds(),
+        ): Boolean {
             val (x, y) = tap.point
             val pixel = tap.point.gesturePixel()
-            if (overlay?.isControlAt(x, y) == true || overlay?.isControlAt(pixel.x, pixel.y) == true ||
+            if (control?.contains(x, y) == true || control?.contains(pixel.x, pixel.y) == true ||
                 !WindowSafetyPolicy.isTapUnobstructed(tap, metadata, safeTapInset, excludedAtCapture)
             ) return false
-            val target = windowFor(tap) ?: return false
-            val region = Region()
             return try {
-                target.getRegionInScreen(region)
+                val region = regions.getOrPut(tap.window.windowId) {
+                    val target = windowFor(tap) ?: return false
+                    Region().also { target.getRegionInScreen(it) }
+                }
                 region.contains(x.toInt(), y.toInt()) && region.contains(pixel.x.toInt(), pixel.y.toInt())
             } catch (_: RuntimeException) {
                 false
@@ -2144,7 +2509,7 @@ class TouchMirrorService : AccessibilityService() {
             recordEnvironmentStop()
             return false
         }
-        if ((thumbRunning || (mode != MirrorMode.THUMB && activeStarted)) && SystemClock.uptimeMillis() >= inputDeadline) {
+        if ((thumbRunning || (mode != MirrorMode.THUMB && activeStarted)) && !session.active(SystemClock.uptimeMillis())) {
             expireInputSession()
             return false
         }
@@ -2156,7 +2521,7 @@ class TouchMirrorService : AccessibilityService() {
         if (enabled && stopNotice != null) clearStopNotice()
         if (enabled && (gestureFlight.pending || !checkCaptureConditions(dispatchGeneration.current()))) return false
         if (enabled && capturing && captureEdges != edges) {
-            if (tapStart != null) {
+            if (tapStart != null || contact != null) {
                 stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
                 return false
             }
@@ -2167,7 +2532,7 @@ class TouchMirrorService : AccessibilityService() {
         if (capturing == enabled) return true
         return try {
             val info = checkNotNull(serviceInfo)
-            if (enabled && SystemClock.uptimeMillis() >= inputDeadline) {
+            if (enabled && !session.active(SystemClock.uptimeMillis())) {
                 expireInputSession()
                 return false
             }
@@ -2176,6 +2541,8 @@ class TouchMirrorService : AccessibilityService() {
             val startTime = if (enabled) SystemClock.uptimeMillis() else 0L
             serviceInfo = info
             capturing = enabled
+            if (enabled && mode == MirrorMode.THUMB) indicator.prepare(preferences.showTouchIndicator)
+            if (!enabled) contact = null
             tapStart = null
             captureStartedAt = startTime
             true

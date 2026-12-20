@@ -1,0 +1,267 @@
+package com.hebi.dualtouch.probeleft
+
+import android.app.UiAutomation
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.view.Display
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+private const val APP = "com.hebi.dualtouch"
+private val PROBES = setOf("$APP.probeleft", "$APP.proberight")
+private const val SLIDER = "DT_SLIDER"
+private const val LIST = "DT_SCROLL"
+private const val PAD = "DT_PAD"
+private const val TAP = "DT_TAP"
+private val TARGETS = setOf(SLIDER, LIST, PAD, TAP)
+
+private data class Widget(val bounds: Rect, val counts: Map<String, Long>, val changes: List<Long>) {
+    fun firstAfter(before: Widget, target: String): Long {
+        if (target != SLIDER && target != LIST) return this["first"]
+        val delta = (this["moves"] - before["moves"]).toInt()
+        check(delta in 1..changes.size) { "Incomplete change history" }
+        return changes[changes.size - delta]
+    }
+    operator fun get(key: String) = counts.getValue(key)
+}
+
+private data class Pane(val owner: String, val id: Int, val bounds: Rect, val controls: Map<String, Widget>)
+private data class Snapshot(val panes: List<Pane>, val thumb: Rect, val running: Boolean)
+
+/** Read only the two QA panes and the controller. DT_* descriptions are computed on demand. */
+private fun UiAutomation.snapshot(): Snapshot {
+    clearCache()
+    val panes = mutableListOf<Pane>()
+    var thumb: Rect? = null
+    var running = false
+    for (window in windows) {
+        val application = window.type == AccessibilityWindowInfo.TYPE_APPLICATION
+        if (!application && window.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
+        val root = window.root ?: if (application) error("Probe root unavailable") else continue
+        try {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (!application && pkg != APP) continue
+            check(window.displayId == Display.DEFAULT_DISPLAY && window.id >= 0)
+            if (application) check(pkg in PROBES) { "Unexpected application while measuring probes" }
+            val controls = mutableMapOf<String, Widget>()
+            fun visit(node: AccessibilityNodeInfo, depth: Int) {
+                check(depth <= 32)
+                if (!node.isVisibleToUser || node.packageName?.toString() != pkg) return
+                val description = node.contentDescription?.toString().orEmpty()
+                val key = description.substringBefore(' ')
+                if (application && key in TARGETS) {
+                    val counts = description.split(' ').drop(1).associate {
+                        it.substringBefore('=') to it.substringAfter('=').toLong()
+                    }
+                    check(key !in controls)
+                    val times = node.extras.getLongArray("dualtouch.probe.change_millis")?.toList().orEmpty()
+                    controls[key] = Widget(Rect().also(node::getBoundsInScreen), counts, times)
+                    return
+                }
+                if (!application && description.startsWith("DualTouch 플로팅 버튼.")) {
+                    check(thumb == null)
+                    thumb = Rect().also(node::getBoundsInScreen)
+                    running = description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 시간 제한 없음") &&
+                        node.text?.toString() in setOf("실행 중", "실행 중\n지연")
+                    return
+                }
+                for (index in 0 until node.childCount) {
+                    val child = node.getChild(index) ?: continue
+                    try { visit(child, depth + 1) } finally { child.recycle() }
+                }
+            }
+            visit(root, 0)
+            if (application) {
+                check(controls.keys == TARGETS) { "Incomplete drag fixture" }
+                panes.add(Pane(pkg, window.id, Rect().also(window::getBoundsInScreen), controls))
+            }
+        } finally {
+            root.recycle()
+        }
+    }
+    panes.sortBy { it.bounds.left }
+    check(panes.size == 2 && panes.map { it.owner }.toSet() == PROBES && panes[0].id != panes[1].id)
+    val (left, right) = panes.map { it.bounds }
+    check(!left.isEmpty && !right.isEmpty && left.right <= right.left &&
+        maxOf(left.top, right.top) < minOf(left.bottom, right.bottom)) { "Expected a horizontal split" }
+    return Snapshot(panes, checkNotNull(thumb) { "Controller disappeared" }, running)
+}
+
+/** Derive both endpoints from live controls. The coordinates only travel in the host's private pipe. */
+private fun Snapshot.request(id: Int, target: String, source: String): String {
+    check(running)
+    val (direct, replica) = panes
+    val area = direct.controls.getValue(target).bounds
+    val x = if (target == PAD) area.left + area.width() / 4 else area.centerX()
+    val backwards = negativeStep(id)
+    val y = if (target == LIST) area.top + (if (backwards) 1 else 3) * area.height() / 4 else area.centerY()
+    val dx = when (target) {
+        SLIDER -> if (backwards) -area.width() / 4 else area.width() / 4
+        PAD -> area.width() / 2
+        else -> 0
+    }
+    val dy = if (target == LIST) area.height() / (if (backwards) 2 else -2) else 0
+    val a = direct.bounds
+    val b = replica.bounds
+    fun projectX(value: Int) = b.left + (value - a.left) * b.width() / a.width()
+    fun projectY(value: Int) = b.top + (value - a.top) * b.height() / a.height()
+    val path = Rect(minOf(x, x + dx), minOf(y, y + dy), maxOf(x, x + dx) + 1, maxOf(y, y + dy) + 1)
+    val projected = Rect(projectX(path.left), projectY(path.top),
+        projectX(path.right - 1) + 1, projectY(path.bottom - 1) + 1)
+    check(a.contains(path) && area.contains(path) && b.contains(projected) &&
+        replica.controls.getValue(target).bounds.contains(projected) &&
+        !Rect.intersects(thumb, path) && !Rect.intersects(thumb, projected)) {
+        "Probe path is outside its control or intersects the floating button"
+    }
+    return JSONObject().put("source_sha", source).put("scenario", "left-to-right")
+        .put("id", id).put("x", x).put("y", y).put("dx", dx).put("dy", dy).toString()
+}
+
+private fun negativeStep(step: Int) = step >= 6 && ((step - 6) / 2) % 2 == 0
+
+private fun Pane.verifyChange(previous: Pane, target: String, step: Int, requested: Long): Long {
+    check(id == previous.id && owner == previous.owner && bounds == previous.bounds) { "Probe identity changed" }
+    check(controls - target == previous.controls - target) { "A different probe control changed" }
+    val before = previous.controls.getValue(target)
+    val after = controls.getValue(target)
+    val firstChange = after.firstAfter(before, target)
+    check(after.bounds == before.bounds && firstChange in requested..SystemClock.uptimeMillis()) {
+        "No fresh change from the requested control"
+    }
+    val valid = when (target) {
+        // The live control actions must not be followed by a synthetic touch replay.
+        SLIDER, LIST -> after["moves"] >= before["moves"] + 2 &&
+            (if (negativeStep(step)) after["value"] < before["value"] else after["value"] > before["value"]) &&
+            after["downs"] == before["downs"]
+        PAD -> after["moves"] > before["moves"] &&
+            after["started"] == before["started"] + 1 && after["ended"] == before["ended"] + 1 &&
+            after["cancelled"] == before["cancelled"] && after["taps"] == before["taps"] &&
+            after["reversed"] - before["reversed"] == (if (step == 4) 1L else 0L)
+        TAP -> after["downs"] == before["downs"] + 1 && after["taps"] == before["taps"] + 1
+        else -> false
+    }
+    check(valid) { "Missing, repeated or cancelled probe input for $target" }
+    return firstChange
+}
+
+/** Test-only pixels on the two synthetic panes at 320 dpi. Do not store screen coordinates. */
+private fun UiAutomation.checkRing(snapshot: Snapshot, output: File, observations: JSONArray) {
+    val (direct, replica) = snapshot.panes
+    val area = direct.controls.getValue(TAP).bounds
+    val a = direct.bounds
+    val b = replica.bounds
+    val cx = b.left + (area.centerX() - a.left) * b.width() / a.width()
+    val cy = b.top + (area.centerY() - a.top) * b.height() / a.height()
+    val until = SystemClock.uptimeMillis() + 6_000
+    var best = 0
+    var centerError = Int.MAX_VALUE
+    while (SystemClock.uptimeMillis() < until) {
+        val screen = takeScreenshot() ?: continue
+        val sample = android.graphics.Bitmap.createBitmap(screen, cx - 72, cy - 72, 144, 144)
+        val bitmap = sample.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+        sample.recycle()
+        screen.recycle()
+        try {
+            fun white(x: Int, y: Int): Boolean {
+                val pixel = bitmap.getPixel(x, y)
+                return android.graphics.Color.red(pixel) >= 248 && android.graphics.Color.green(pixel) >= 248 &&
+                    android.graphics.Color.blue(pixel) >= 248
+            }
+            // Locate the receiver's witness only after its click. Compare actual
+            // received pixels with the display layer, not with the button centre.
+            var witnesses = 0
+            var sumX = 0
+            var sumY = 0
+            for (x in 48..96) for (y in 48..96) {
+                if (bitmap.getPixel(x, y) == android.graphics.Color.rgb(243, 19, 136)) {
+                    witnesses++
+                    sumX += x
+                    sumY += y
+                }
+            }
+            if (witnesses < 4) continue
+            val rx = Math.round(sumX.toFloat() / witnesses)
+            val ry = Math.round(sumY.toFloat() / witnesses)
+            var hit = 0
+            for (i in 0 until 48) {
+                val a = Math.PI * i / 24
+                if ((21..31).any { r ->
+                        white(rx + Math.round(r * kotlin.math.cos(a)).toInt(),
+                            ry + Math.round(r * kotlin.math.sin(a)).toInt())
+                    }) hit++
+            }
+            val xs = (rx - 33..rx + 33).filter { white(it, ry) }
+            val ys = (ry - 33..ry + 33).filter { white(rx, it) }
+            val error = if (xs.isEmpty() || ys.isEmpty()) Int.MAX_VALUE else maxOf(
+                kotlin.math.abs((xs.first() + xs.last()) - rx * 2),
+                kotlin.math.abs((ys.first() + ys.last()) - ry * 2),
+            )
+            if (hit > best || (hit == best && error < centerError)) {
+                best = hit
+                centerError = error
+                File(output, "tap-position.png").outputStream().use {
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            if (hit == 48 && centerError <= 2) break
+        } finally { bitmap.recycle() }
+        SystemClock.sleep(35)
+    }
+    observations.put(JSONObject().put("solid_ring_verified", best == 48 && centerError <= 2)
+        .put("ring_samples", best).put("marker_error_half_px", centerError))
+    check(best == 48 && centerError <= 2) { "No completed marker over the replica test button" }
+}
+
+internal fun verifyDragTrial(
+    automation: UiAutomation,
+    output: File,
+    observations: JSONArray,
+    source: String,
+    liveSeries: Boolean,
+    sendDragRequest: (String) -> Unit,
+) {
+    check(output.isDirectory && Build.VERSION.SDK_INT == 36)
+    val initial = automation.snapshot()
+    val start = SystemClock.uptimeMillis()
+    check(initial.running && initial.panes.all { pane ->
+        pane.controls.values.all { widget -> widget.counts.all { (key, value) -> key == "value" || value == 0L } }
+    }) { "Unlimited mode requires untouched probes" }
+    SystemClock.sleep(21_100)
+    var previous = automation.snapshot()
+    check(previous == initial) { "Unlimited session or probe changed after 21 seconds" }
+    observations.put(JSONObject().put("unlimited_verified", true)
+        .put("unlimited_elapsed_ms", SystemClock.uptimeMillis() - start))
+
+    val steps = mutableListOf(SLIDER, LIST, PAD, PAD, TAP)
+    if (liveSeries) repeat(15) { steps.addAll(listOf(SLIDER, LIST)) }
+    for ((index, target) in steps.withIndex()) {
+        val id = index + 1
+        val request = previous.request(id, target, source)
+        val requested = SystemClock.uptimeMillis()
+        sendDragRequest(request)
+        if (target == TAP) automation.checkRing(previous, output, observations)
+        // Keep the observer off both trees during live updates, replay and focus handoff.
+        // A delayed path plays once per pane and needs time for both confirmations.
+        SystemClock.sleep(if (target == PAD) 4_500 else 3_000)
+        var current = automation.snapshot()
+        while ((!current.running || current.panes.any { it.controls.getValue(target)["first"] < requested }) &&
+            SystemClock.uptimeMillis() - requested < 15_000) {
+            SystemClock.sleep(400)
+            current = automation.snapshot()
+        }
+        check(current.running) { "Session did not resume after step $id" }
+        val first = current.panes.zip(previous.panes).map { (now, before) ->
+            now.verifyChange(before, target, id, requested)
+        }
+        SystemClock.sleep(1_500)
+        check(automation.snapshot() == current) { "Extra input or changed split after step $id" }
+        // The host compares these first changes with measured getevent down/up times.
+        observations.put(JSONObject().put("drag_id", id).put("both_verified", true)
+            .put("duplicate_free", true).put("direct_first_ms", first[0]).put("replica_first_ms", first[1]))
+        previous = current
+    }
+}

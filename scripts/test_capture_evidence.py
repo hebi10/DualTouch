@@ -3,7 +3,9 @@ import hashlib
 import struct
 import subprocess
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import Mock
+import capture_evidence
 from capture_evidence import PNG, pending_touch_cycle, read_verified_png, verify_reapproval_cycles, verify_touch_cycles
 
 # Only the header matters here; the expected digest binds the full byte sequence.
@@ -32,6 +34,34 @@ class CaptureEvidenceTest(unittest.TestCase):
             read_verified_png(lambda _: DATA, "screen.png", DIGEST, 1, 1, lambda _: None)
 
 
+class RunSettingsTest(unittest.TestCase):
+    def setUp(self):
+        self.screen = ET.Element("hierarchy")
+        for i, label in enumerate(("무제한", "20초", "1분", "5분", "10분", "반대편 터치 위치 표시")):
+            ET.SubElement(self.screen, "node", {
+                "class": "android.widget.Switch" if i == 5 else "android.widget.RadioButton",
+                "package": "com.hebi.dualtouch", "text": label, "enabled": "true",
+                "clickable": "true", "checkable": "true", "checked": "true" if i in (0, 5) else "false",
+                "bounds": f"[10,{i * 96}][480,{(i + 1) * 96}]",
+            })
+
+    def test_visible_default_controls_require_unlimited_and_marker_on(self):
+        self.assertEqual(capture_evidence.visible_run_defaults(self.screen, 320),
+                         {"무제한", "20초", "1분", "5분", "10분", "반대편 터치 위치 표시"})
+        for index in (0, 1, 5):
+            old = self.screen[index].get("checked")
+            self.screen[index].set("checked", "true" if old == "false" else "false")
+            with self.assertRaises(AssertionError):
+                capture_evidence.visible_run_defaults(self.screen, 320)
+            self.screen[index].set("checked", old)
+
+    def test_clipped_or_foreign_options_do_not_count_as_visible_targets(self):
+        self.screen[0].set("bounds", "[10,1][480,96]")
+        self.screen[1].set("package", "other")
+        self.assertEqual(capture_evidence.visible_run_defaults(self.screen, 320),
+                         {"1분", "5분", "10분", "반대편 터치 위치 표시"})
+
+
 class RepeatedProbeTest(unittest.TestCase):
     def setUp(self):
         self.approvals = []
@@ -51,7 +81,7 @@ class RepeatedProbeTest(unittest.TestCase):
                 lower_package="com.hebi.dualtouch.proberight", upper_center_before=before,
                 lower_center_before=before, upper_center_after=after, lower_center_after=after,
                 approved_window_identity_preserved=True, duplicate_observation_ms=1500,
-                session_expired=True,
+                session_expired=True, selected_run_duration_seconds=20,
             ))
             self.timings.extend(dict(stage=stage, outcome="complete", total_ms=25)
                                 for stage in ("direct", "replica"))
@@ -60,6 +90,14 @@ class RepeatedProbeTest(unittest.TestCase):
         verify_reapproval_cycles(self.approvals)
         self.timings.insert(2, dict(stage="replica_recheck", outcome="complete", total_ms=74))
         verify_touch_cycles(self.commands, self.proofs, self.timings)
+
+    def test_expiration_requires_explicit_twenty_second_selection_in_both_sessions(self):
+        for index in range(4):
+            for seconds in (None, 0, 60):
+                proofs = self.proofs.copy()
+                proofs[index] = dict(proofs[index], selected_run_duration_seconds=seconds)
+                with self.assertRaises(AssertionError):
+                    verify_touch_cycles(self.commands, proofs, self.timings)
 
     def test_stale_or_out_of_order_approval_evidence_fails(self):
         a, b, c, d = self.approvals
