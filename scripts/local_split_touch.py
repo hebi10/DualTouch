@@ -20,7 +20,7 @@ LEFT = "com.hebi.dualtouch.probeleft"
 APP = "com.hebi.dualtouch"
 RUNNER = f"{LEFT}.test/{LEFT}.OverlayCaptureRunner"
 DIRECTIONS = ("top-to-bottom", "bottom-to-top", "left-to-right", "right-to-left")
-EXPIRY_NOTICE = "20초가 끝났습니다. 계속하려면 플로팅 버튼에서 실행하세요."
+EXPIRY_NOTICE = "20초가 끝났습니다. 계속하려면 플로팅 버튼에서 연결 후 실행을 누르세요."
 REPO = Path(__file__).resolve().parents[1]
 ADB = ["adb", "-s", "emulator-5580"]
 
@@ -254,6 +254,7 @@ def run(args):
         proof = next((item for item in report["observations"] if "direct_center_before" in item), {})
         if not (p.returncode == 0 and stream.read_bytes().splitlines().count(marker) == 1 and
                 report["completed"] and report["scenario"] == args.direction and report["base_commit"] == base and
+                proof.get("selected_run_duration_seconds") == 20 and
                 proof.get("session_expired") and proof["approved_window_identity_preserved"] and
                 [proof[key] for key in ("direct_center_before", "replica_center_before",
                                          "direct_center_after", "replica_center_after")] == [0, 0, 1, 1] and

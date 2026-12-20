@@ -33,6 +33,47 @@ class ThumbUiStateTest {
         assertEquals(0, ThumbUiState.remainingSeconds(21000L, 22000L))
     }
 
+    @Test fun unlimitedRunHasNoCountdownAndRequiresAnActiveSession() {
+        for (now in listOf(1_000L, 22_000L, 1_801_000L)) {
+            val active = state(now = now, deadline = -1L)
+            assertEquals("실행 중", active.label)
+            assertTrue(active.description.contains("시간 제한 없음"))
+            assertTrue(active.description.contains("볼륨 아래"))
+            assertFalse(active.canRetry)
+        }
+        assertEquals("대기", state(running = false, deadline = -1L).label)
+        assertEquals("대기", state(deadline = 0L).label)
+        assertEquals("대기", state(deadline = -2L).label)
+    }
+
+    @Test fun unlimitedRunStillShowsProcessingAndPauseWithoutAnElapsedTimer() {
+        val processing = state(processing = true, deadline = -1L)
+        val paused = state(paused = true, deadline = -1L)
+        assertEquals("처리 중", processing.label)
+        assertEquals("일시 정지", paused.label)
+        for (busy in listOf(processing, paused)) {
+            assertFalse(busy.description.contains("0초"))
+            assertFalse(busy.description.contains("숫자"))
+            assertFalse(busy.canRetry)
+        }
+    }
+
+    @Test fun longCountdownShowsCompactMinutesAndAccurateRemainingSeconds() {
+        assertEquals(600, ThumbUiState.remainingSeconds(601_000L, 1_000L))
+        assertEquals("10분", state(deadline = 601_000L).label)
+        assertEquals("5분", state(deadline = 301_000L).label)
+        assertEquals("1분", state(deadline = 61_000L).label)
+        val partialMinute = state(deadline = 61_001L)
+        assertEquals("2분", partialMinute.label)
+        assertTrue(partialMinute.description.contains("61초"))
+        assertEquals("59초", state(deadline = 60_000L).label)
+        assertEquals("1초", state(deadline = 601_000L, now = 600_999L).label)
+        val expired = state(deadline = 601_000L, now = 601_000L)
+        assertEquals("대기", expired.label)
+        assertFalse(expired.description.contains("20초"))
+        assertTrue(expired.canRetry)
+    }
+
     @Test fun distinguishesConnectionAndRunningWithoutMisleadingAtExpiry() {
         assertEquals("연결", state(connected = false, running = false).label)
         assertEquals("대기", state(running = false).label)
@@ -42,10 +83,10 @@ class ThumbUiStateTest {
 
     @Test fun countdownExpiryOffersManualRestartInsteadOfGenericReadyState() {
         val expired = state(now = 21000L)
-        assertTrue(expired.description.contains("20초 실행 시간이 끝났습니다"))
-        assertTrue(expired.description.contains("플로팅 버튼에서 실행"))
+        assertTrue(expired.description.contains("실행 시간이 끝났습니다"))
+        assertTrue(expired.description.contains("연결 후 실행"))
         assertTrue(expired.canRetry)
-        assertTrue(homeNextStep(true, true, true, InteractionPhase.READY, expired).contains("플로팅 버튼에서 실행"))
+        assertTrue(homeNextStep(true, true, true, InteractionPhase.READY, expired).contains("연결 후 실행"))
         val processingAtDeadline = state(processing = true, now = 21000L)
         assertTrue(processingAtDeadline.description.contains("종료 대기"))
         assertFalse(processingAtDeadline.canRetry)
@@ -76,7 +117,8 @@ class ThumbUiStateTest {
 
         for (guidance in listOf(visible, hidden)) {
             assertTrue(guidance.contains("두 앱을 Android 분할 화면으로"))
-            assertTrue(guidance.contains("'좌/우 선택 · 앱 연결' 또는 '분할 앱 연결'"))
+            assertTrue(guidance.contains("좌우 선택과 앱 연결"))
+            assertTrue(guidance.contains("상하 선택과 앱 연결"))
         }
         assertTrue(hidden.startsWith("플로팅 표시를 눌러"))
     }
@@ -84,7 +126,8 @@ class ThumbUiStateTest {
     @Test fun expiredSessionStaysStoppedAfterTheDeadlineIsCleared() {
         val expired = state(running = false, deadline = 0L, runExpired = true)
         assertEquals("대기", expired.label)
-        assertTrue(expired.description.contains("20초 실행 시간이 끝났습니다"))
+        assertTrue(expired.description.contains("실행 시간이 끝났습니다"))
+        assertFalse(expired.description.contains("20초"))
         val processing = state(running = false, processing = true, deadline = 0L, runExpired = true)
         assertTrue(processing.description.contains("종료 대기"))
         assertFalse(processing.canRetry)
@@ -118,10 +161,10 @@ class ThumbUiStateTest {
         for (retry in listOf(keyboard, incomplete, limit, timeout)) {
             assertEquals("대기", retry.label)
             assertTrue(retry.canRetry)
-            assertTrue(retry.description.contains("플로팅 버튼에서 실행"))
+            assertTrue(retry.description.contains("연결 후 실행"))
             assertFalse(retry.description.contains("다시 연결"))
             assertTrue(homeNextStep(true, true, true, InteractionPhase.PAUSED, retry)
-                .contains("플로팅 버튼에서 실행"))
+                .contains("연결 후 실행"))
         }
         assertTrue(keyboard.description.contains("키보드를 닫고"))
         assertTrue(incomplete.description.contains("앱 화면 일부"))
@@ -175,7 +218,8 @@ class ThumbUiStateTest {
             homeNextStep(true, false, false, InteractionPhase.OFF, null))
         assertEquals("두 앱을 분할한 뒤 플로팅 버튼에서 연결하세요.",
             homeNextStep(true, true, false, InteractionPhase.WAITING, state(connected = false, running = false)))
-        assertEquals("플로팅 버튼에서 실행하세요. 자동 탭 위치를 조정하려면 영점 조절을 선택하세요.",
-            homeNextStep(true, true, true, InteractionPhase.READY, state(running = false)))
+        val ready = homeNextStep(true, true, true, InteractionPhase.READY, state(running = false))
+        assertTrue(ready.contains("연결 후 실행"))
+        assertTrue(ready.contains("영점 조절"))
     }
 }

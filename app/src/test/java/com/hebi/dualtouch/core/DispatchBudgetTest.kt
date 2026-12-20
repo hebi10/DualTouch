@@ -7,6 +7,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DispatchBudgetTest {
+    @Test fun unreadReplicaTreeCanUseOnlyTheOriginalWindowForOneNewInspection() {
+        val generation = DispatchGeneration()
+        val first = DispatchBudget(1000, 500)
+        val incomplete = SafetyIssue.INPUT_INSPECTION_INCOMPLETE
+        val retry = checkNotNull(first.retryIncompleteReplica(incomplete, layoutVerified = true,
+            recheck = false, now = 1390))
+        assertEquals(1500L, retry.deadline)
+        assertNull(retry.retryIncompleteReplica(incomplete, true, true, 1420))
+        assertNull(first.retryIncompleteReplica(incomplete, true, false, 1500))
+        assertNull(retry.snapshot(generation, 1500))
+        val token = generation.current()
+        generation.invalidate()
+        assertEquals(ReplicaStep.CANCELED, retry.replicaStep(generation, token, null, 1421, 1420, false))
+    }
+
+    @Test fun aMissingLayoutOrAnyDefiniteBlockCannotScheduleAnIncompleteTreeRead() {
+        val budget = DispatchBudget(1000, 500)
+        assertNull(budget.retryIncompleteReplica(SafetyIssue.INPUT_INSPECTION_INCOMPLETE, false, false, 1100))
+        for (issue in SafetyIssue.entries - SafetyIssue.INPUT_INSPECTION_INCOMPLETE) {
+            assertNull(issue.name, budget.retryIncompleteReplica(issue, true, false, 1100))
+        }
+    }
+
     @Test fun aPendingFocusTransferCanSettleOnlyBeforeTheFirstRead() {
         val generation = DispatchGeneration()
         val first = DispatchBudget(1000, 500)

@@ -8,6 +8,28 @@ import time
 PNG = b"\x89PNG\r\n\x1a\n"
 PROBE_CYCLES = (1, 2)
 PROBE_TAPS = tuple((cycle, tap) for cycle in PROBE_CYCLES for tap in (1, 2))
+RUN_OPTIONS = {"무제한", "20초", "1분", "5분", "10분"}
+INDICATOR = "반대편 터치 위치 표시"
+
+
+def visible_run_defaults(tree, density_dpi):
+    """Count only visible native controls with their actual checked state."""
+    visible = set()
+    minimum = 48 * density_dpi / 160
+    for node in tree.iter("node"):
+        label = node.get("text")
+        if node.get("package") != "com.hebi.dualtouch" or label not in RUN_OPTIONS | {INDICATOR}:
+            continue
+        bounds = list(map(int, re.findall(r"-?\d+", node.get("bounds", ""))))
+        if len(bounds) != 4 or bounds[2] - bounds[0] < minimum or bounds[3] - bounds[1] < minimum:
+            continue
+        expected = "android.widget.Switch" if label == INDICATOR else "android.widget.RadioButton"
+        assert node.get("class") == expected and label not in visible, f"Unexpected run control: {label}"
+        assert all(node.get(key) == "true" for key in ("enabled", "clickable", "checkable")), label
+        checked = "true" if label in ("무제한", INDICATOR) else "false"
+        assert node.get("checked") == checked, f"Incorrect default: {label}"
+        visible.add(label)
+    return visible
 
 
 def pending_touch_cycle(stream, marker, commands):
@@ -52,6 +74,7 @@ def verify_touch_cycles(commands, proofs, timings):
             assert proof[f"{side}_center_before"] == count - 1 and proof[f"{side}_center_after"] == count, (
                 f"Expected exactly one new {side} center click at {step}")
         assert proof["approved_window_identity_preserved"] is True, "Approved windows changed"
+        assert proof.get("selected_run_duration_seconds") == 20, "Explicit 20-second option missing"
         assert proof["duplicate_observation_ms"] >= 1500 and proof["session_expired"] is True, (
             "Duplicate observation or session expiry missing")
         for stage in ("direct", "replica"):

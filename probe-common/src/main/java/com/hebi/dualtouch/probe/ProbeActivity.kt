@@ -17,6 +17,10 @@ class ProbeActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val label = if (packageName.endsWith("probeleft")) "LEFT" else "RIGHT"
+        if (intent.getBooleanExtra("dragTrial", false)) {
+            setContentView(DragFixture(this, label))
+            return
+        }
         val background = if (label == "LEFT") Color.rgb(245, 245, 245) else Color.WHITE
 
         val screen = FrameLayout(this).apply { setBackgroundColor(background) }

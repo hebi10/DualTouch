@@ -8,6 +8,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from capture_evidence import controller_focus_verified, controller_resumed, messages_anr_focused, focused_windows
+from capture_evidence import INDICATOR, RUN_OPTIONS, visible_run_defaults
 from pathlib import Path
 
 PACKAGE = "com.hebi.dualtouch"
@@ -21,7 +22,7 @@ CONSENT_CHECK = "내용을 확인했으며 동의합니다"
 CONSENT_PROCEED = "동의하고 설정 열기"
 CONSENT_DECLINE = "나중에"
 CONSENT_OVERVIEW = (
-    "두 앱에 짧은 탭 전달",
+    "두 앱에 탭과 드래그 전달",
     "화면 저장·전송 없음",
     "원래 터치 취소 가능",
     "설정에서 직접 켜기",
@@ -216,6 +217,18 @@ def scroll_to_visible_text(text, max_steps=9):
     raise AssertionError("Missing visible section: " + text)
 
 
+def verify_run_settings():
+    density = int(re.findall(r"(\d+)", shell("wm", "density"))[-1])
+    remaining = RUN_OPTIONS | {INDICATOR}
+    for _ in range(8):
+        tree = nodes()
+        remaining -= visible_run_defaults(tree, density)
+        if not remaining:
+            return
+        swipe_content(tree)
+    raise AssertionError(f"Run settings missing visible 48dp controls: {sorted(remaining)}")
+
+
 def launch():
     shell("am", "force-stop", PACKAGE)
     started = shell("am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
@@ -366,6 +379,7 @@ try:
     capture("phone-02-home-light")
     tap("표시 설정")
     capture("phone-03-settings-light")
+    verify_run_settings()
     shell("input", "swipe", "540", "1550", "540", "450", "450")
     time.sleep(1)
     capture("phone-03b-settings-scroll-light")
@@ -431,6 +445,9 @@ try:
         capture(label + "-home")
         launch()
         tap("표시 설정")
+        scroll_to_visible_text("실행 시간")
+        capture(label + "-run-settings")
+        verify_run_settings()
         scroll_to_visible_text("미리보기", max_steps=15)
         capture(label + "-settings")
         if scale == "2.0":

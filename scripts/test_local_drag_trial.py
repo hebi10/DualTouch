@@ -1,0 +1,205 @@
+"""Local probe transport and result checks. No device, network or external commands."""
+import io
+import json
+import unittest
+
+import local_drag_trial as drag
+
+
+SOURCE = "a" * 40
+
+
+def request(number=1, **changes):
+    data = dict(source_sha=SOURCE, scenario="left-to-right", id=number,
+                x=201, y=401, dx=100, dy=0)
+    if number == 2:
+        data.update(dx=0, dy=-120)
+    if number == 5:
+        data.update(dx=0, dy=0)
+    return {**data, **changes}
+
+
+def status(data):
+    return b"INSTRUMENTATION_STATUS: stream=DRAG_REQUEST:" + json.dumps(data).encode() + b"\r\n"
+
+
+class DragRequestTest(unittest.TestCase):
+    def test_rotated_command_timing_counts_round_trip_and_still_releases_on_error(self):
+        now = 0
+        events = []
+
+        def advance(duration):
+            nonlocal now
+            self.assertGreaterEqual(duration, 0)
+            now += duration
+
+        def send(x, y, pressed):
+            events.append((x, y, pressed, now))
+            advance(0.040)
+
+        drag.drive_finger(request(4), (1080, 2400), send, lambda: now, advance)
+        self.assertEqual(events[0], (678, 201, True, 0))
+        self.assertEqual(events[-1], (678, 201, False, 0.75))
+        self.assertEqual(sum(not row[2] for row in events), 1)
+        for number in (1, 2):
+            events.clear()
+            now = 0
+            drag.drive_finger(request(number), (1080, 2400), send, lambda: now, advance)
+            self.assertEqual(events[-1][3], 1.2)
+        events.clear()
+        now = 0
+        drag.drive_finger(request(5), (1080, 2400), send, lambda: now, advance)
+        self.assertEqual(events, [(678, 201, True, 0), (678, 201, False, 0.075)])
+        events.clear()
+        with self.assertRaises(RuntimeError):
+            drag.drive_finger(request(dx=2800), (1080, 2400), send, lambda: now, advance)
+        self.assertFalse(events)
+
+        def fail_move(x, y, pressed):
+            send(x, y, pressed)
+            if len(events) == 2:
+                raise RuntimeError("Interrupted")
+
+        with self.assertRaises(RuntimeError):
+            drag.drive_finger(request(), (1080, 2400), fail_move, lambda: now, advance)
+        self.assertEqual([row[2] for row in events], [True, True, False])
+
+    def test_fresh_complete_marker_only(self):
+        for number in range(1, 6):
+            data = request(number)
+            self.assertEqual(drag.decode_request(status(data), SOURCE, number), data)
+        self.assertIsNone(drag.decode_request(b"INSTRUMENTATION_STATUS_CODE: 1\n", SOURCE, 1))
+        for line in (status(request())[:-2], b"DRAG_REQUEST:{}\n", status(request(2)),
+                     status(request(source_sha="b" * 40)), status(request(scenario="top-to-bottom")),
+                     status(request(dx=0)), status(request(x=True)), status(request(x="201"))):
+            with self.assertRaises(RuntimeError):
+                drag.decode_request(line, SOURCE, 1)
+        with self.assertRaises(RuntimeError):
+            drag.decode_request(status(request(5, dy=1)), SOURCE, 5)
+        with self.assertRaises(RuntimeError):
+            drag.decode_request(status(request(1)), SOURCE, 2)
+
+    def test_steps_reach_turn_and_return_before_release_without_a_second_down(self):
+        steps = drag.motion_steps(request(4))
+        self.assertEqual(steps[-1][1:], (201, 401))
+        self.assertEqual(max(x for _, x, _ in steps), 301)
+        self.assertEqual(sum(x == 301 for _, x, _ in steps), 1)
+        self.assertTrue(all(0 < t < 0.75 for t, _, _ in steps))
+        self.assertEqual([t for t, _, _ in steps], sorted(set(t for t, _, _ in steps)))
+        self.assertEqual(drag.motion_steps(request(1))[-1][1:], (301, 401))
+        self.assertEqual(drag.motion_steps(request(2))[-1][1:], (201, 281))
+        self.assertEqual(drag.motion_steps(request(5)), [])
+
+    def test_guest_clock_crosses_second_boundary_without_persisting_positions(self):
+        down = "[  121.500100] EV_ABS ABS_MT_TRACKING_ID 00000002\n"
+        move = "[  121.505000] EV_ABS ABS_MT_POSITION_X 00000175\n"
+        up = "[  122.250340] EV_ABS ABS_MT_TRACKING_ID ffffffff\n"
+        stats = drag.contact_stats(down + move + up)
+        self.assertEqual(stats, {"press_us": 121500100, "release_us": 122250340})
+        markers = []
+        drag.collect_contact_markers(io.BytesIO((down + move * 500 + up).encode()), markers)
+        self.assertEqual(markers, [down, up])
+        for events in (down, up + down, down + up + down + up, down + "SYN_DROPPED\n" + up):
+            with self.assertRaises(RuntimeError):
+                drag.contact_stats(events)
+
+
+class DragProofTest(unittest.TestCase):
+    def setUp(self):
+        self.observations = [
+            {"selected_run_duration_seconds": 0}, {"approval_outcome": "ready", "automatic_menu_return_verified": True},
+            {"approved_direction": "left-to-right"}, {"unlimited_verified": True, "unlimited_elapsed_ms": 21100},
+        ]
+        self.contacts = []
+        for number, mode in enumerate(["live", "live", "delayed", "delayed", "tap"], 1):
+            self.observations.append(dict(drag_id=number, mode=mode, both_verified=True,
+                                          duplicate_free=True, before_release=number <= 2))
+            start = number * 2_000_000
+            hold = {"live": 1200000, "delayed": 750000, "tap": 75000}[mode]
+            self.contacts.append(dict(id=number, press_us=start, release_us=start + hold))
+
+        self.observations.append(dict(solid_ring_verified=True, ring_samples=48, marker_error_half_px=2))
+
+    def test_thirty_live_contacts_are_opt_in_and_need_individual_proofs(self):
+        with self.assertRaises(RuntimeError):
+            drag.verify_trial(self.observations, self.contacts, live_series=True)
+        for number in range(6, 36):
+            self.observations.append(dict(drag_id=number, mode="live", both_verified=True,
+                                          duplicate_free=True, before_release=True))
+            start = number * 2_000_000
+            self.contacts.append(dict(id=number, press_us=start, release_us=start + 1_200_000))
+        drag.verify_trial(self.observations, self.contacts, live_series=True)
+        with self.assertRaises(RuntimeError):
+            drag.verify_trial(self.observations, self.contacts)
+        self.observations[-1]["before_release"] = False
+        with self.assertRaises(RuntimeError):
+            drag.verify_trial(self.observations, self.contacts, live_series=True)
+
+    def test_requires_full_ring_at_the_received_touch(self):
+        for fault in (dict(solid_ring_verified=False), dict(ring_samples=47), dict(marker_error_half_px=3),
+                      dict(marker_error_half_px=False), dict(marker_error_half_px=-1)):
+            bad = self.observations.copy()
+            bad[-1] = dict(bad[-1], **fault)
+            with self.assertRaises(RuntimeError):
+                drag.verify_trial(bad, self.contacts)
+
+    def test_match_each_probe_to_guest_contact_instead_of_assuming_the_delivery_mode(self):
+        changes = [
+            dict(drag_id=1, direct_first_ms=2200, replica_first_ms=2205),
+            dict(drag_id=2, direct_first_ms=4300, replica_first_ms=4310),
+            dict(drag_id=3, direct_first_ms=6800, replica_first_ms=7600),
+            dict(drag_id=4, direct_first_ms=8800, replica_first_ms=9600),
+            dict(drag_id=5, direct_first_ms=10100, replica_first_ms=10250),
+        ]
+        drag.match_probe_times(changes, self.contacts)
+        self.assertEqual([item["mode"] for item in changes], ["live", "live", "delayed", "delayed", "tap"])
+        self.assertEqual([item["before_release"] for item in changes], [True, True, False, False, False])
+        for stale in (dict(direct_first_ms=1999), dict(replica_first_ms=3200)):
+            with self.assertRaises(RuntimeError):
+                drag.match_probe_times([dict(changes[0], **stale)], self.contacts)
+
+    def test_two_live_two_delayed_one_tap_each_require_independent_proof(self):
+        drag.verify_trial(self.observations, self.contacts)
+        for index, change in ((0, {"selected_run_duration_seconds": False}), (3, {"unlimited_elapsed_ms": 20999})):
+            bad = self.observations.copy()
+            bad[index] = dict(bad[index], **change)
+            with self.assertRaises(RuntimeError):
+                drag.verify_trial(bad, self.contacts)
+        for change in (dict(mode="delayed"), dict(before_release=False), dict(both_verified=False),
+                       dict(duplicate_free=False), dict(drag_id=2)):
+            bad = self.observations.copy()
+            bad[4] = dict(bad[4], **change)
+            with self.assertRaises(RuntimeError):
+                drag.verify_trial(bad, self.contacts)
+        for index in range(len(self.observations)):
+            with self.assertRaises(RuntimeError):
+                drag.verify_trial(self.observations[:index] + self.observations[index + 1:], self.contacts)
+        for contacts in (self.contacts[:-1], self.contacts + self.contacts[-1:],
+                         [dict(self.contacts[0], release_us=2999999)] + self.contacts[1:],
+                         self.contacts[:-1] + [dict(self.contacts[-1], release_us=10_501_000)]):
+            with self.assertRaises(RuntimeError):
+                drag.verify_trial(self.observations, contacts)
+
+    def test_stream_sends_each_contact_once_stops_on_stale_marker_and_never_copies_input(self):
+        lines = [status(request(i)) for i in range(1, 6)] + [b"INSTRUMENTATION_CODE: -1\n"]
+
+        def input_device(data, panel):
+            return {"press_us": 1000 * data["id"], "release_us": 1000 * data["id"] + 900}
+
+        contacts = []
+        self.assertIsNone(drag.serve_requests(lines, SOURCE, (1080, 2400), contacts, input_device))
+        self.assertEqual([item["id"] for item in contacts], [1, 2, 3, 4, 5])
+        self.assertTrue(all(set(item) == {"id", "press_us", "release_us"} for item in contacts))
+        contacts.clear()
+        failure = drag.serve_requests(lines[:1] + lines, SOURCE, (1080, 2400), contacts, input_device)
+        self.assertTrue(failure)
+        self.assertEqual([item["id"] for item in contacts], [1])
+
+    def test_raw_bounds_and_failure_payload_cannot_escape_into_the_saved_report(self):
+        raw = dict(base_commit=SOURCE, scenario="left-to-right", completed=False,
+                   error="probe input (201,401)", android_api=36,
+                   observations=[*self.observations, {"x": 201, "split_window_bounds": "secret"},
+                                 {"drag_id": 2, "mode": "live", "bounds": "private"}])
+        safe = drag.safe_report(raw)
+        self.assertEqual(safe["observations"], [*self.observations, {"drag_id": 2, "mode": "live"}])
+        self.assertNotIn("201", json.dumps(safe))

@@ -1,8 +1,9 @@
 package com.hebi.dualtouch
 
 import android.content.Context
+import android.content.SharedPreferences
 
-private const val DISCLOSURE_VERSION = 3
+private const val DISCLOSURE_VERSION = 4
 
 data class TouchAppearance(
     val thumbSizeDp: Int = 56,
@@ -65,9 +66,27 @@ object TouchColors {
         choices.firstOrNull { it.argb == color }?.title ?: "선택 색상"
 }
 
-class AppearanceSettings(context: Context) {
-    private val preferences =
+internal object RunDurations {
+    val choices = mapOf(0 to "무제한", 20 to "20초", 60 to "1분", 300 to "5분", 600 to "10분")
+
+    fun normalize(seconds: Int?): Int = seconds?.takeIf { it in choices } ?: 0
+
+    fun menuLabel(seconds: Int): String =
+        choices[seconds]?.takeIf { seconds > 0 } ?: "시간 제한 없음"
+}
+
+class AppearanceSettings internal constructor(private val preferences: SharedPreferences) {
+    constructor(context: Context) : this(
         context.getSharedPreferences("dualtouch_appearance_v1", Context.MODE_PRIVATE)
+    )
+
+    var runDurationSeconds: Int
+        get() = RunDurations.normalize(preferences.all["run_duration_seconds"] as? Int)
+        set(value) { preferences.edit().putInt("run_duration_seconds", RunDurations.normalize(value)).apply() }
+
+    var showTouchIndicator: Boolean
+        get() = preferences.getBoolean("show_touch_indicator", true)
+        set(value) { preferences.edit().putBoolean("show_touch_indicator", value).apply() }
 
     fun get(): TouchAppearance {
         val initial = TouchAppearance()

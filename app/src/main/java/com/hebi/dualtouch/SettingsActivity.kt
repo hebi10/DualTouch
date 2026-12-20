@@ -14,8 +14,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 
 class SettingsActivity : Activity() {
@@ -70,6 +73,7 @@ class SettingsActivity : Activity() {
             controlsRoot = panes.secondary
         }
 
+        addRunSettings(root)
         val preview = UiKit.card(this, palette)
         UiKit.add(preview, UiKit.text(this, palette, "미리보기", 16f, true).apply {
             isAccessibilityHeading = true
@@ -137,7 +141,7 @@ class SettingsActivity : Activity() {
         root = settingsGroup(controls)
         UiKit.add(root, UiKit.sectionHeader(this, palette, "초기화"))
         UiKit.add(root, UiKit.text(this, palette,
-            "표시 크기·색상·불투명도만 초기화합니다. 터치 방향과 영점 보정값은 유지됩니다.",
+            "버튼과 영점 기준점의 크기·색상·불투명도만 복원합니다. 실행 시간, 터치 위치 표시, 방향과 영점 보정값은 유지됩니다.",
             13f, secondary = true), topDp = 8)
         val reset = UiKit.action(this, palette, "표시 설정 기본값 복원", false)
         reset.setOnClickListener {
@@ -169,8 +173,59 @@ class SettingsActivity : Activity() {
     private fun settingsGroup(parent: LinearLayout) =
         UiKit.card(this, palette).also { UiKit.add(parent, it, bottomDp = 16) }
 
-    private fun addDivider() {
-        root.addView(View(this).apply { setBackgroundColor(palette.line) },
+    private fun addRunSettings(parent: LinearLayout) {
+        val card = settingsGroup(parent)
+        UiKit.add(card, UiKit.sectionHeader(this, palette, "실행 시간"))
+        UiKit.add(card, UiKit.text(this, palette,
+            "다음 실행부터 적용됩니다. 무제한으로 실행하면 플로팅 메뉴의 ‘중지’나 볼륨 아래 키로 멈출 수 있습니다.",
+            14f, secondary = true), topDp = 6)
+        val selected = store.runDurationSeconds
+        val choices = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        RunDurations.choices.forEach { (seconds, label) ->
+            val option = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = label
+                textSize = 15f
+                minHeight = dp(48)
+                setTextColor(palette.text)
+                buttonTintList = ColorStateList.valueOf(palette.button)
+                isChecked = selected == seconds
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) store.runDurationSeconds = seconds
+                }
+            }
+            choices.addView(option, RadioGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        UiKit.add(card, choices, topDp = 6)
+        addDivider(card)
+        val indicator = Switch(this).apply {
+            text = "반대편 터치 위치 표시"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            minHeight = dp(48)
+            switchPadding = dp(12)
+            setTextColor(palette.text)
+            thumbTintList = ColorStateList.valueOf(palette.buttonText)
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(palette.success, palette.actionLine),
+            )
+            isChecked = store.showTouchIndicator
+            setOnCheckedChangeListener { _, checked ->
+                store.showTouchIndicator = checked
+                TouchMirrorService.current?.refreshFloatingAppearance()
+            }
+        }
+        UiKit.add(card, indicator)
+        UiKit.add(card, UiKit.text(this, palette,
+            "점선 원은 보낼 위치, 실선 원은 전송을 마친 위치입니다. 표시를 꺼도 터치는 전달됩니다.",
+            14f, secondary = true), topDp = 4)
+    }
+
+    private fun addDivider(parent: LinearLayout = root) {
+        parent.addView(View(this).apply { setBackgroundColor(palette.line) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)).apply {
                 topMargin = dp(14)
                 bottomMargin = dp(14)
