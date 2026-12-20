@@ -5,6 +5,14 @@ import kotlin.math.abs
 /** One clock for an unsent gesture, including callbacks, quiet time and the single recheck. */
 internal class DispatchBudget(private val startedAt: Long, durationMs: Long) {
     val deadline = startedAt + durationMs
+    private companion object {
+        const val MAX_SETTLE_MS = 64L
+    }
+
+    // A late focus burst starts a new quiet interval, never a new delivery deadline.
+    // When time is short, drain queued callbacks without adding another wait.
+    fun settleAfterChange(now: Long) =
+        if (deadline - now <= MAX_SETTLE_MS) this else DispatchBudget(now, deadline - now)
 
     fun snapshot(generation: DispatchGeneration, now: Long): DispatchSnapshot? =
         if (startedAt >= 0L && now >= startedAt && now < deadline) generation.snapshot(deadline) else null
@@ -24,7 +32,7 @@ internal class DispatchBudget(private val startedAt: Long, durationMs: Long) {
     // Reserve the rest of the same 500 ms for a full tree read, any required
     // reinspection and the final dispatch. A busy looper never extends it.
     fun replicaReadAt(generation: DispatchGeneration): Long =
-        nextWindowCheckAt(generation, quietMs = 32L, maxWaitMs = 64L)
+        nextWindowCheckAt(generation, quietMs = 32L, maxWaitMs = MAX_SETTLE_MS)
 
     fun nextWindowCheckAt(generation: DispatchGeneration, quietMs: Long, maxWaitMs: Long): Long =
         minOf(deadline, generation.nextWindowCheckAt(startedAt, quietMs, maxWaitMs))

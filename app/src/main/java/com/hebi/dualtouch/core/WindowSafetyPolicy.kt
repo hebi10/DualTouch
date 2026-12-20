@@ -12,6 +12,10 @@ internal fun ScreenRect.intersection(other: ScreenRect): ScreenRect? {
 private fun ScreenRect.insetBy(pixels: Int) =
     ScreenRect(left + pixels, top + pixels, right - pixels, bottom - pixels)
 
+private fun List<ScreenRect>.envelope() = ScreenRect(
+    minOf { it.left }, minOf { it.top }, maxOf { it.right }, maxOf { it.bottom },
+)
+
 internal fun SplitWorkArea.launcherInterior() = usable.insetBy(2 * tolerancePx)
 
 internal fun ScreenRect.isCoveredBy(region: List<ScreenRect>): Boolean {
@@ -91,13 +95,7 @@ data class ObservedWindow(
     // Android reports the bounding rectangle of the touchable region. Only a complete
     // region from the same window snapshot can prove that pixels inside it are clear.
     internal val verifiedTouchableRegion: List<ScreenRect>? = touchableRegion?.takeIf { rects ->
-        bounds.isValid && rects.isNotEmpty() && rects.all { it.isValid } &&
-            ScreenRect(
-                rects.minOf { it.left },
-                rects.minOf { it.top },
-                rects.maxOf { it.right },
-                rects.maxOf { it.bottom },
-            ) == bounds
+        bounds.isValid && rects.isNotEmpty() && rects.all { it.isValid } && rects.envelope() == bounds
     }
 
     internal fun isOutsideOrBehind(targets: List<ObservedWindow>): Boolean {
@@ -280,50 +278,84 @@ data class ObservedWindow(
         }
         val edges = listOf(display.copy(bottom = interior.top), display.copy(top = interior.bottom),
             display.copy(right = interior.left), display.copy(left = interior.right))
-        return edges.filter { edge ->
-            apps.all { (safe, app) ->
-                // A corner pixel outside the usable span of the other pane
-                // cannot establish a shared edge. The depth can vary by pane.
+        return edges.flatMap { edge ->
+            val bands = apps.map { (safe, app) ->
                 val span = if (edge.width == display.width) edge.copy(left = safe.left, right = safe.right)
                     else edge.copy(top = safe.top, bottom = safe.bottom)
-                app.any { rect ->
-                    val band = rect.intersection(span)
-                    band != null && region.any { it.overlaps(band) }
+                app.mapNotNull { it.intersection(span) }
+            }
+            if (bands.all { band -> band.any { hit -> region.any { it.overlaps(hit) } } }) {
+                listOf(edge)
+            } else {
+                // A single continuous strip may end inside the second pane's
+                // side margin. Only that strip qualifies, never an isolated dot.
+                region.mapNotNull { it.intersection(edge) }.filter { strip ->
+                    apps.all { (_, app) -> app.any { it.overlaps(strip) } } &&
+                        bands.any { band -> band.any { it.overlaps(strip) } }
                 }
             }
         }
     }
 
-    internal fun windowControlIssue(targets: List<ObservedWindow>, workArea: SplitWorkArea): SafetyIssue? {
-        val region = verifiedTouchableRegion ?: return SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE
-        if (isOutsideOrBehind(targets)) return null
-        if (focused) return SafetyIssue.BLOCKING_WINDOW_CONTROL
-        // A system handle can sit in a notch at the edge of an app's touchable region.
-        // A popup can also clip the app region, so this exception is confined to small
-        // OS-typed window controls at the edge, above the affected pane.
-        val affected = targets.filter { target -> region.any { it.overlaps(target.bounds) } }
-        for (target in affected) {
-            if (zOrder <= target.zOrder || !isCompactEdgeHandle(target.bounds, workArea.tolerancePx)) {
-                return SafetyIssue.BLOCKING_WINDOW_CONTROL
+    internal fun windowControlBlockReason(
+        targets: List<ObservedWindow>, workArea: SplitWorkArea, windows: List<ObservedWindow>,
+    ): WindowControlBlockReason? {
+        val region = verifiedTouchableRegion ?: return WindowControlBlockReason.CONTROL_REGION
+        if (focused) return WindowControlBlockReason.FOCUSED
+        if (pictureInPicture) return WindowControlBlockReason.PICTURE_IN_PICTURE
+        for (target in targets) {
+            val overlap = region.mapNotNull { it.intersection(target.bounds) }
+            if (overlap.isEmpty()) continue
+            if (zOrder == target.zOrder) return WindowControlBlockReason.EQUAL_LAYER
+            val app = target.verifiedTouchableRegion ?: return WindowControlBlockReason.APP_REGION
+            if (zOrder < target.zOrder) {
+                if (overlap.any { !it.isCoveredBy(app) }) return WindowControlBlockReason.EXPOSED_BEHIND
+                continue
             }
-            val targetRegion = target.verifiedTouchableRegion ?: return SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE
-            if (region.any { part -> targetRegion.any { it.overlaps(part) } }) {
-                return SafetyIssue.BLOCKING_WINDOW_CONTROL
+            if (windowId < 0 || windows.count { it.windowId == windowId } != 1) {
+                return WindowControlBlockReason.IDENTITY
             }
+            // Android may report the full app region underneath a system handle.
+            // Bound all pieces together so a menu cannot qualify as several small handles.
+            val visible = target.bounds.intersection(workArea.usable) ?: return WindowControlBlockReason.NO_INTERIOR
+            val inset = workArea.tolerancePx
+            val inner = visible.insetBy(2 * inset)
+            if (inset <= 0 || !inner.isValid || app.none { it.overlaps(inner) }) {
+                return WindowControlBlockReason.NO_INTERIOR
+            }
+            // System-bar pixels and disjoint strips outside the 24dp tap area
+            // stay excluded at capture but cannot turn a handle into a menu.
+            val tappable = target.bounds.insetBy(inset)
+            val covered = overlap.mapNotNull { it.intersection(visible) }.filter { it.overlaps(tappable) }
+            if (covered.isEmpty()) continue
+            val box = covered.envelope()
+            if (box.isCompactEdgeHandle(visible, inset)) continue
+            // The system can also expose a single continuous caption across
+            // the top. A gap, a floating menu or a deeper strip is not a caption.
+            if (box.top == visible.top && box.width == visible.width && box.height <= 2 * inset &&
+                box.isCoveredBy(covered)) continue
+            return if (covered.any { it.overlaps(inner) }) WindowControlBlockReason.INTERIOR
+                else WindowControlBlockReason.NOT_EDGE_HANDLE
         }
         return null
     }
 
-    private fun isCompactEdgeHandle(pane: ScreenRect, tolerancePx: Int): Boolean {
+    private fun ScreenRect.isCompactEdgeHandle(pane: ScreenRect, tolerancePx: Int): Boolean {
         // The display's split-layout tolerance represents 24 dp.
         val thickness = 2 * tolerancePx
         val length = 6 * tolerancePx
-        val horizontal = bounds.width <= min(length, pane.width / 3) && bounds.height <= thickness &&
-            (bounds.bottom <= pane.top + thickness || bounds.top >= pane.bottom - thickness)
-        val vertical = bounds.height <= min(length, pane.height / 3) && bounds.width <= thickness &&
-            (bounds.right <= pane.left + thickness || bounds.left >= pane.right - thickness)
+        val horizontal = width <= min(length, pane.width / 3) && height <= thickness &&
+            (bottom <= pane.top + thickness || top >= pane.bottom - thickness)
+        val vertical = height <= min(length, pane.height / 3) && width <= thickness &&
+            (right <= pane.left + thickness || left >= pane.right - thickness)
         return horizontal || vertical
     }
+}
+
+enum class WindowControlBlockReason(val issue: SafetyIssue = SafetyIssue.BLOCKING_WINDOW_CONTROL) {
+    CONTROL_REGION(SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE),
+    APP_REGION(SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE),
+    FOCUSED, PICTURE_IN_PICTURE, EQUAL_LAYER, EXPOSED_BEHIND, IDENTITY, NO_INTERIOR, INTERIOR, NOT_EDGE_HANDLE,
 }
 
 enum class SafetyIssue {
@@ -406,6 +438,7 @@ data class BlockedWindowDetail(
     val atOrAboveSplitPane: Boolean = false,
     val samsungPaneLayers: List<SamsungPaneLayer> = emptyList(),
     val samsungOwnerVerified: Boolean = false,
+    val controlReason: WindowControlBlockReason? = null,
 )
 
 data class BlockedWindowsDetails(val totalCount: Int, val windows: List<BlockedWindowDetail>) {
@@ -442,17 +475,19 @@ internal fun TapPoint.onExcludedEdge(edges: List<ScreenRect>): Boolean {
 }
 
 object WindowSafetyPolicy {
-    // Pin the verified Home overlap for capture. A disappearing edge cannot
+    // Pin the verified Home and window-control overlaps. A disappearing edge cannot
     // turn a covered DOWN into a new app tap when the finger is released.
     internal fun acceptedPair(
         pair: WindowPair, apps: List<ObservedWindow>, windows: List<ObservedWindow>,
     ): SafetyAssessment {
-        val edges = windows.filter { it.samsungChromeOwner && it.packageName == SAMSUNG_LAUNCHER_PACKAGE }
-            .flatMap { home ->
-                apps.filter { it.zOrder <= home.zOrder }.flatMap { pane ->
-                    home.verifiedTouchableRegion.orEmpty().mapNotNull { it.intersection(pane.bounds) }
-                }
+        val edges = windows.filter {
+            it.layer == WindowLayer.WINDOW_CONTROL ||
+                (it.samsungChromeOwner && it.packageName == SAMSUNG_LAUNCHER_PACKAGE)
+        }.flatMap { cover ->
+            apps.filter { it.displayId == cover.displayId && it.zOrder <= cover.zOrder }.flatMap { pane ->
+                cover.verifiedTouchableRegion.orEmpty().mapNotNull { it.intersection(pane.bounds) }
             }
+        }.distinct().sortedWith(compareBy({ it.top }, { it.left }, { it.bottom }, { it.right }))
         return SafetyAssessment(pair, SafetyIssue.NONE, excludedEdges = edges)
     }
 
@@ -529,7 +564,7 @@ object WindowSafetyPolicy {
         }
         for (window in windows) {
             if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != pair.left.displayId) continue
-            window.windowControlIssue(applications, workArea)?.let { return SafetyAssessment(null, it) }
+            window.windowControlBlockReason(applications, workArea, windows)?.let { return SafetyAssessment(null, it.issue) }
         }
         return acceptedPair(pair, applications, windows)
     }
@@ -542,9 +577,12 @@ object WindowSafetyPolicy {
         else -> null
     }
 
-    fun isTapUnobstructed(tap: WindowTap, windows: List<ObservedWindow>, inset: Float = 0f): Boolean {
+    fun isTapUnobstructed(
+        tap: WindowTap, windows: List<ObservedWindow>, inset: Float = 0f,
+        excludedAtCapture: List<ScreenRect> = emptyList(),
+    ): Boolean {
         val point = tap.point
-        if (!point.x.isFinite() || !point.y.isFinite()) return false
+        if (!point.x.isFinite() || !point.y.isFinite() || point.onExcludedEdge(excludedAtCapture)) return false
         val pixel = point.gesturePixel()
         return clearAt(tap, windows, inset) && (pixel == point || clearAt(tap.copy(point = pixel), windows, inset))
     }

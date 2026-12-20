@@ -7,6 +7,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DispatchBudgetTest {
+    @Test fun lateFocusBurstCanSettleBeforeTheOnlyRecheckWithoutRenewingTheDeadline() {
+        val generation = DispatchGeneration()
+        val budget = DispatchBudget(1000, 500)
+        val first = requireNotNull(budget.snapshot(generation, 1037))
+        generation.windowsChanged(1179)
+        assertFalse(generation.valid(first, 1198))
+        val recheck = budget.settleAfterChange(1198)
+        generation.windowsChanged(1220)
+        assertEquals(1252L, recheck.replicaReadAt(generation))
+        generation.windowsChanged(1248)
+        assertEquals(1262L, recheck.replicaReadAt(generation))
+        val fresh = requireNotNull(recheck.snapshot(generation, 1262))
+        assertEquals(first.deadline, fresh.deadline)
+        assertFalse(generation.valid(fresh, 1500))
+        assertNull(recheck.snapshot(generation, 1500))
+        val almostExpired = budget.settleAfterChange(1470)
+        assertEquals(ReplicaStep.DRAIN, almostExpired.replicaStep(generation, generation.current(),
+            1600, 1470, almostExpired.replicaReadAt(generation), draining = true))
+        assertNull(budget.settleAfterChange(1501).snapshot(generation, 1501))
+        generation.invalidate()
+        assertFalse(generation.valid(fresh, 1300))
+    }
+
     @Test fun aLateWindowEventConsumesTheQueuedReplicaAndUsesItsOnlyFreshRead() {
         val generation = DispatchGeneration()
         val budget = DispatchBudget(1000, 500)

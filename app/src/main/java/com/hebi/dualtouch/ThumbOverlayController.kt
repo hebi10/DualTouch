@@ -42,6 +42,7 @@ import com.hebi.dualtouch.core.ExtraAppWindowBlockReason
 import com.hebi.dualtouch.core.SafetyIssue
 import com.hebi.dualtouch.core.SamsungPaneLayer
 import com.hebi.dualtouch.core.SamsungWindowBlockReason
+import com.hebi.dualtouch.core.WindowControlBlockReason
 import com.hebi.dualtouch.core.WindowSafetyPolicy
 import com.hebi.dualtouch.core.CalibrationGuide
 import com.hebi.dualtouch.core.GuideAxis
@@ -292,7 +293,21 @@ private fun SamsungWindowBlockReason.message(): String = when (this) {
     SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP -> "이 창이 화면 가장자리의 좁은 측면 제스처 영역에 들어오지 않습니다."
 }
 
+private fun WindowControlBlockReason.message(): String = when (this) {
+    WindowControlBlockReason.CONTROL_REGION -> "조절창의 터치 영역을 확인하지 못했습니다."
+    WindowControlBlockReason.APP_REGION -> "앱의 터치 영역을 확인하지 못했습니다."
+    WindowControlBlockReason.FOCUSED -> "조절창이 입력을 받고 있습니다."
+    WindowControlBlockReason.PICTURE_IN_PICTURE -> "작은 동영상 창의 조절 메뉴가 열려 있습니다."
+    WindowControlBlockReason.EQUAL_LAYER -> "조절창과 앱 중 어느 쪽이 앞에 있는지 확인하지 못했습니다."
+    WindowControlBlockReason.EXPOSED_BEHIND -> "앱 뒤에 있는 조절창의 일부가 노출돼 있습니다."
+    WindowControlBlockReason.IDENTITY -> "조절창을 다른 창과 구분하지 못했습니다."
+    WindowControlBlockReason.NO_INTERIOR -> "앱 안쪽에 안전하게 누를 수 있는 영역이 없습니다."
+    WindowControlBlockReason.INTERIOR -> "조절창이 앱 안쪽까지 덮고 있습니다."
+    WindowControlBlockReason.NOT_EDGE_HANDLE -> "가장자리 조절 영역의 크기나 모양을 확인해 주세요."
+}
+
 internal fun blockedWindowDiagnostic(window: BlockedWindowDetail, issue: SafetyIssue): String? = when {
+    window.controlReason != null -> window.controlReason.message()
     issue == SafetyIssue.NO_FOCUSED_TARGET -> "분할 대상 외 창에 입력 포커스"
     window.unrelatedAppWindow && window.atOrAboveSplitPane -> "차단 창 · 분할 후보와 창 순서가 같거나 앞에 있음"
     window.unrelatedAppWindow -> "차단 창 · 다른 앱의 창"
@@ -326,11 +341,12 @@ internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (Strin
         }.trimEnd()
     }
     val type = windowTypeLabel(first.platformType) ?: first.platformType?.let { "미분류 창 ($it)" } ?: "창 유형 확인 불가"
+    val more = if (details.totalCount > 1) " 외 ${details.totalCount - 1}개" else ""
+    first.controlReason?.let { return "$type$more · ${windowPositionLabel(first.area)}\n${it.message()}" }
     val owner = first.packageName?.takeIf(String::isNotBlank)?.let { pkg ->
         if (first.samsungReason != null && !first.samsungOwnerVerified) "${appLabel(pkg)} · 표시용 이름만 확인"
         else appLabel(pkg)
     } ?: "소속 앱 확인 불가"
-    val more = if (details.totalCount > 1) " 외 ${details.totalCount - 1}개" else ""
     val explanation = first.samsungReason?.message()
         ?: blockedWindowDiagnostic(first, assessment.issue)
         ?: windowPositionLabel(first.area)
@@ -936,7 +952,7 @@ internal class ThumbOverlayController(
         val guidance = extraAppWindowGuidance(displayed) ?: failureGuidance(displayed)
         UiKit.add(column, UiKit.text(context, palette, guidance, 13f, secondary = true), bottomDp = 4)
         addInspectionSummary(column, displayed)
-        val source = "${notice.label} 시점에 확인한 창입니다."
+        val source = "DualTouch ${BuildConfig.VERSION_NAME} · ${notice.label}"
         UiKit.add(column, UiKit.text(context, palette, source, 13f, secondary = true), bottomDp = 4)
         val count = if (details.totalCount == details.windows.size) {
             "검사에 포함된 창 ${details.totalCount}개"
@@ -948,7 +964,7 @@ internal class ThumbOverlayController(
             val info = UiKit.column(context, padding = 10).apply {
                 background = UiKit.shape(palette.surface, palette.line)
             }
-            val application = window.packageName?.takeIf(String::isNotBlank)?.let {
+            val application = if (window.controlReason != null) "Android 시스템" else window.packageName?.takeIf(String::isNotBlank)?.let {
                 appDisplayLabel(context, it)
             } ?: "소속 앱 확인 불가"
             UiKit.add(info, UiKit.text(context, palette, application, 15f, bold = true))
