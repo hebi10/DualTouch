@@ -90,6 +90,20 @@ internal fun SafetyAssessment.mayRefreshUnresolvedSearch(): Boolean {
     return when (issue) {
         SafetyIssue.ACCESSIBILITY_OVERLAY -> info.unknownOverlayOwner
         SafetyIssue.INPUT_INSPECTION_INCOMPLETE, SafetyIssue.INPUT_INSPECTION_TIMEOUT -> true
+        // Only refresh discovery, after the picker has gone away. The new read
+        // must establish every identity and region again before offering a pair.
+        SafetyIssue.BLOCKING_WINDOW_CONTROL, SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE ->
+            info.stage == ConnectionStage.SEARCH
+        SafetyIssue.UNKNOWN_WINDOW -> info.stage == ConnectionStage.SEARCH && blockedWindows != null &&
+            blockedWindows.totalCount > 0 && blockedWindows.windows.size == blockedWindows.totalCount &&
+            blockedWindows.windows.all { window ->
+                window.platformType == -1 && when (window.samsungReason) {
+                    SamsungWindowBlockReason.OWNER_UNAVAILABLE, SamsungWindowBlockReason.OWNER_LOOKUP_TIMEOUT,
+                    SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED,
+                    SamsungWindowBlockReason.WINDOW_TOUCH_REGION_UNVERIFIED -> true
+                    else -> false
+                }
+            }
         SafetyIssue.EXTRA_APPLICATION_WINDOWS ->
             extraAppWindows?.reason == ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED
         else -> false
@@ -137,7 +151,7 @@ internal fun mayAwaitMenuRemoval(
             WindowLayer.SPLIT_DIVIDER -> Unit
             WindowLayer.OTHER -> if (!window.isOutsideOrBehind(apps) &&
                 !window.isBenignSamsungChrome(apps, workArea)) return false
-            WindowLayer.WINDOW_CONTROL -> if (window.windowControlIssue(apps, workArea) != null) return false
+            WindowLayer.WINDOW_CONTROL -> if (window.windowControlBlockReason(apps, workArea, windows) != null) return false
             else -> return false
         }
     }

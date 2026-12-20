@@ -2,8 +2,13 @@ package com.hebi.dualtouch
 
 import android.app.Activity
 import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -54,7 +59,7 @@ class SettingsActivity : Activity() {
         if (viewport.widthCategory == WidthCategory.COMPACT) root.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 6), UiKit.dp(this, 4), UiKit.dp(this, 20))
         UiKit.add(root, UiKit.toolbar(this, palette, "터치 표시 설정", back = { finish() }))
         UiKit.add(root, UiKit.text(this, palette,
-            "변경 내용은 즉시 저장됩니다.", 13f, secondary = true), topDp = 4, bottomDp = 10)
+            "변경 내용은 즉시 저장됩니다.", 14f, secondary = true), topDp = 8, bottomDp = 16)
 
         val pageRoot = root
         var controlsRoot: LinearLayout? = null
@@ -65,52 +70,72 @@ class SettingsActivity : Activity() {
             controlsRoot = panes.secondary
         }
 
-        val preview = UiKit.card(this, palette, 12)
-        UiKit.add(preview, UiKit.sectionHeader(this, palette, "미리보기"), bottomDp = 8)
+        val preview = UiKit.card(this, palette)
+        UiKit.add(preview, UiKit.text(this, palette, "미리보기", 16f, true).apply {
+            isAccessibilityHeading = true
+        }, bottomDp = 12)
         previewRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            setPadding(dp(8), dp(22), dp(8), dp(22))
+            minimumHeight = dp(112)
         }
         redrawPreview()
         val previewScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             contentDescription = "플로팅 버튼과 기준점 미리보기. 크기가 크면 가로로 움직여 확인합니다."
             isFillViewport = true
+            val light = 0xFFF3F4F6.toInt()
+            val dark = 0xFF292C33.toInt()
+            background = GradientDrawable().apply {
+                orientation = GradientDrawable.Orientation.LEFT_RIGHT
+                setColors(intArrayOf(light, light, dark, dark), floatArrayOf(0f, 0.5f, 0.5f, 1f))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), palette.line)
+            }
+            clipToOutline = true
             addView(previewRow)
         }
         UiKit.add(preview, previewScroll)
         UiKit.add(root, preview, bottomDp = 16)
-        if (controlsRoot != null) root = controlsRoot
+        val controls = controlsRoot ?: pageRoot
 
-        UiKit.add(root, UiKit.sectionHeader(this, palette, "플로팅 Thumb"), bottomDp = 8)
-        addSlider("Thumb 크기", "터치 영역은 최소 48dp입니다.",
+        root = settingsGroup(controls)
+        addSlider("버튼 크기", null,
             AppearanceRules.MIN_SIZE_DP, AppearanceRules.MAX_SIZE_DP,
             appearance.thumbSizeDp, "dp") { appearance.copy(thumbSizeDp = it) }
-        addSlider("Thumb 불투명도", "값이 높을수록 뒤 화면이 덜 비칩니다.",
+        addDivider()
+        addSlider("불투명도", "값이 높을수록 뒤 화면이 덜 비칩니다.",
             AppearanceRules.MIN_OPACITY, AppearanceRules.MAX_OPACITY,
             appearance.thumbOpacityPercent, "%") { appearance.copy(thumbOpacityPercent = it) }
-        addColors("Thumb 색상", appearance.thumbColor, isThumb = true) {
+        addDivider()
+        addColors("버튼 색상", appearance.thumbColor, isThumb = true) {
             appearance.copy(thumbColor = it)
         }
 
-        UiKit.add(root, UiKit.sectionHeader(this, palette, "영점 기준점"), topDp = 18, bottomDp = 6)
+        root = settingsGroup(controls)
+        UiKit.add(root, UiKit.sectionHeader(this, palette, "영점 기준점"), bottomDp = 6)
         UiKit.add(root, UiKit.text(this, palette,
-            "기본 직접점은 빨강, 자동점은 흰색입니다. 색상 변경 시에도 역할은 유지됩니다.",
-            13f, secondary = true), bottomDp = 6)
-        addSlider("터치 점 크기", "빨강과 흰색 기준점에 공통 적용됩니다.",
+            "크기와 불투명도는 직접·자동 기준점에 함께 적용됩니다.",
+            14f, secondary = true), bottomDp = 16)
+        addSlider("기준점 크기", null,
             AppearanceRules.MIN_SIZE_DP, AppearanceRules.MAX_SIZE_DP,
             appearance.markerSizeDp, "dp") { appearance.copy(markerSizeDp = it) }
-        addSlider("터치 점 불투명도", "직접점과 자동점에 공통 적용됩니다.",
+        addDivider()
+        addSlider("기준점 불투명도", null,
             AppearanceRules.MIN_OPACITY, AppearanceRules.MAX_OPACITY,
             appearance.markerOpacityPercent, "%") { appearance.copy(markerOpacityPercent = it) }
-        addColors("직접 터치점 색상", appearance.directColor) {
+        addDivider()
+        addColors("직접 기준점 색상", appearance.directColor) {
             appearance.copy(directColor = it)
         }
-        addColors("자동 터치점 색상", appearance.automaticColor) {
+        addDivider()
+        addColors("자동 기준점 색상", appearance.automaticColor) {
             appearance.copy(automaticColor = it)
         }
 
-        UiKit.add(root, UiKit.sectionHeader(this, palette, "초기화"), topDp = 24)
+        root = settingsGroup(controls)
+        UiKit.add(root, UiKit.sectionHeader(this, palette, "초기화"))
         UiKit.add(root, UiKit.text(this, palette,
             "표시 크기·색상·불투명도만 초기화합니다. 터치 방향과 영점 보정값은 유지됩니다.",
             13f, secondary = true), topDp = 8)
@@ -121,9 +146,9 @@ class SettingsActivity : Activity() {
             TouchMirrorService.current?.refreshFloatingAppearance()
             render()
         }
-        UiKit.add(root, reset, topDp = 12, bottomDp = 28)
-        root = pageRoot
-        UiKit.add(root, UiKit.sectionHeader(this, palette, "권한 및 개인정보"), topDp = 24)
+        UiKit.add(root, reset, topDp = 12)
+        root = settingsGroup(pageRoot)
+        UiKit.add(root, UiKit.sectionHeader(this, palette, "권한 및 개인정보"))
         UiKit.add(root, UiKit.text(this, palette,
             "동의를 철회해도 Android 시스템에 허용한 접근성 권한은 자동으로 해제되지 않습니다. " +
                 "여기에서 즉시 입력과 플로팅을 중단하고, 필요하면 시스템 접근성 설정에서도 서비스를 끄세요.",
@@ -134,39 +159,65 @@ class SettingsActivity : Activity() {
             TouchMirrorService.current?.hideFloatingControl()
             finish()
         }
-        UiKit.add(root, revoke, topDp = 12, bottomDp = 24)
+        UiKit.add(root, revoke, topDp = 12)
         root = pageRoot
         scroll.post { scroll.scrollTo(0, scrollTo) }
     }
 
+    private fun dp(value: Int) = UiKit.dp(this, value)
+
+    private fun settingsGroup(parent: LinearLayout) =
+        UiKit.card(this, palette).also { UiKit.add(parent, it, bottomDp = 16) }
+
+    private fun addDivider() {
+        root.addView(View(this).apply { setBackgroundColor(palette.line) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)).apply {
+                topMargin = dp(14)
+                bottomMargin = dp(14)
+            })
+    }
+
     private fun addSlider(
         title: String,
-        description: String,
+        description: String?,
         min: Int,
         max: Int,
         current: Int,
         suffix: String,
         modify: (Int) -> TouchAppearance,
     ) {
-        val stacked = viewport.stackSettingValues
-        val headingRow = LinearLayout(this).apply {
-            orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        UiKit.add(root, UiKit.text(this, palette, title, 16f, true))
+        UiKit.add(root, UiKit.text(this, palette, "$min–$max$suffix", 14f, secondary = true), topDp = 2)
+        val number = UiKit.text(this, palette, "$current$suffix", 16f, true).apply {
+            gravity = Gravity.END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val heading = UiKit.text(this, palette, "$title ($min–$max$suffix)", 14f, true)
-        if (stacked) UiKit.add(headingRow, heading)
-        else headingRow.addView(heading,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val number = UiKit.text(this, palette, "$current$suffix", 14f, true)
-        if (stacked) UiKit.add(headingRow, number, topDp = 4)
-        else headingRow.addView(number)
-        UiKit.add(root, headingRow, topDp = 8)
+        val track = LayerDrawable(arrayOf(
+            UiKit.rounded(this, palette.line, 3),
+            ClipDrawable(UiKit.rounded(this, palette.button, 3), Gravity.START, ClipDrawable.HORIZONTAL),
+        )).apply {
+            setId(0, android.R.id.background)
+            setId(1, android.R.id.progress)
+            repeat(2) {
+                setLayerHeight(it, dp(5))
+                setLayerGravity(it, Gravity.CENTER_VERTICAL or Gravity.FILL_HORIZONTAL)
+            }
+        }
         val seek = SeekBar(this).apply {
+            progressDrawable = track
             this.max = max - min
             progress = current - min
             contentDescription = title
-            minHeight = UiKit.dp(this@SettingsActivity, 48)
-            progressTintList = ColorStateList.valueOf(palette.text)
-            thumbTintList = ColorStateList.valueOf(palette.text)
+            stateDescription = number.text
+            minimumHeight = dp(48)
+            splitTrack = false
+            thumb = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setSize(dp(18), dp(18))
+                setColor(palette.button)
+            }
+            progressTintList = ColorStateList.valueOf(palette.button)
+            thumbTintList = ColorStateList.valueOf(palette.button)
             progressBackgroundTintList = ColorStateList.valueOf(palette.line)
         }
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -176,14 +227,28 @@ class SettingsActivity : Activity() {
                 if (fromUser) {
                     val value = min + progress
                     number.text = "$value$suffix"
+                    seek.stateDescription = number.text
                     appearance = modify(value)
                     persist()
                     redrawPreview()
                 }
             }
         })
-        UiKit.add(root, seek)
-        UiKit.add(root, UiKit.text(this, palette, description, 12f, secondary = true))
+        val row = LinearLayout(this).apply {
+            orientation = if (viewport.stackSettingValues) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        if (viewport.stackSettingValues) {
+            UiKit.add(row, number)
+            row.addView(seek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        } else {
+            row.addView(seek, LinearLayout.LayoutParams(0, dp(48), 1f))
+            row.addView(number, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(8) })
+        }
+        UiKit.add(root, row)
+        if (description != null) UiKit.add(root, UiKit.text(this, palette, description, 13f, secondary = true))
     }
 
     private fun addColors(
@@ -192,7 +257,7 @@ class SettingsActivity : Activity() {
         isThumb: Boolean = false,
         modify: (Int) -> TouchAppearance,
     ) {
-        UiKit.add(root, UiKit.text(this, palette, title, 15f, true), topDp = 16)
+        UiKit.add(root, UiKit.text(this, palette, title, 16f, true))
         val choices = UiKit.column(this)
         var selectedColor = active
         val chips = mutableListOf<Triple<ColorChoice, TextView, TextView>>()
@@ -202,12 +267,18 @@ class SettingsActivity : Activity() {
                 row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
                 UiKit.add(choices, requireNotNull(row), topDp = if (index == 0) 0 else 6)
             }
-            val group = UiKit.column(this, 2).apply { gravity = Gravity.CENTER_HORIZONTAL; minimumWidth = UiKit.dp(this@SettingsActivity, 52) }
+            val group = UiKit.column(this).apply { gravity = Gravity.CENTER_HORIZONTAL }
             val shown = TouchColors.displayChoice(choice, selectedColor, isThumb)
-            val marker = previewDot("", shown.argb, 48, 100)
-            marker.isClickable = true
-            marker.isFocusable = true
-            val name = UiKit.centeredLabel(this, shown.title, palette.secondary, 11f)
+            val marker = UiKit.centeredLabel(this, "", palette.text, 22f).apply {
+                minimumWidth = dp(48)
+                minimumHeight = dp(48)
+                typeface = Typeface.DEFAULT_BOLD
+                isFocusable = true
+                includeFontPadding = false
+            }
+            val name = UiKit.centeredLabel(this, shown.title, palette.text, 12f).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
             setChipState(marker, title, shown, shown.argb == selectedColor)
             marker.setOnClickListener {
                 selectedColor = TouchColors.displayChoice(choice, selectedColor, isThumb).argb
@@ -220,21 +291,21 @@ class SettingsActivity : Activity() {
                     setChipState(chip, title, displayed, displayed.argb == selectedColor)
                 }
             }
-            group.addView(marker, LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48)))
-            group.addView(name)
-            val compactPalette = viewport.paletteColumns == 2
+            UiKit.add(group, marker)
+            UiKit.add(group, name, topDp = 4)
             requireNotNull(row).addView(group, LinearLayout.LayoutParams(
-                if (compactPalette) 0 else UiKit.dp(this, 56), ViewGroup.LayoutParams.WRAP_CONTENT,
-                if (compactPalette) 1f else 0f))
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
+            ).apply { if (index % viewport.paletteColumns != 0) marginStart = dp(10) })
             chips.add(Triple(choice, marker, name))
         }
-        if (viewport.paletteColumns == 2) {
-            UiKit.add(root, choices, topDp = 8)
+        if (viewport.availableWidthDp >= 180) {
+            UiKit.add(root, choices, topDp = 12)
         } else {
+            choices.minimumWidth = dp(106)
             val horizontal = HorizontalScrollView(this).apply {
                 isFillViewport = true
                 isHorizontalScrollBarEnabled = true
-                contentDescription = "$title 색상 선택 목록"
+                contentDescription = "$title 선택 목록"
                 addView(choices)
             }
             UiKit.add(root, horizontal, topDp = 8)
@@ -252,12 +323,8 @@ class SettingsActivity : Activity() {
         marker.isSelected = selected
         marker.contentDescription = "$title: ${choice.title}" +
             if (selected) ", 선택됨" else ", 선택 가능"
-        marker.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = UiKit.dp(this@SettingsActivity, 2).toFloat()
-            setColor(choice.argb)
-            setStroke(UiKit.dp(this@SettingsActivity, if (selected) 3 else 1),
-                if (selected) palette.text else palette.line)
+        marker.background = UiKit.rounded(this, choice.argb, 10, palette.line).apply {
+            if (selected) setStroke(dp(2), palette.text)
         }
     }
 
@@ -270,15 +337,22 @@ class SettingsActivity : Activity() {
             if (viewport.stackSettingValues) {
                 val group = UiKit.column(this, 4).apply { gravity = Gravity.CENTER_HORIZONTAL }
                 group.addView(dot, params)
-                UiKit.add(group, UiKit.centeredLabel(this, label, palette.text, 12f), topDp = 4)
+                val caption = UiKit.centeredLabel(this, label, palette.text, 13f).apply {
+                    background = UiKit.rounded(context, palette.surface, 8, palette.line)
+                    setPadding(dp(6), dp(2), dp(6), dp(2))
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                group.addView(caption, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(8) })
                 previewRow.addView(group, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             } else previewRow.addView(dot, params)
         }
         addPreview("대기", appearance.thumbColor, appearance.thumbSizeDp, appearance.thumbOpacityPercent)
-        previewRow.addView(space(18))
+        previewRow.addView(space(14))
         addPreview("직접", appearance.directColor, appearance.markerSizeDp, appearance.markerOpacityPercent)
-        previewRow.addView(space(12))
+        previewRow.addView(space(14))
         addPreview("자동", appearance.automaticColor, appearance.markerSizeDp, appearance.markerOpacityPercent)
     }
 
@@ -292,17 +366,17 @@ class SettingsActivity : Activity() {
         color: Int,
         sizeDp: Int,
         percent: Int,
-        selected: Boolean = false,
     ): TextView {
-        return UiKit.centeredLabel(this, label,
-            AppearanceRules.readableTextColor(color),
-            if (sizeDp <= 44) 16f else 11f).apply {
+        return UiKit.centeredLabel(this, label, AppearanceRules.readableTextColor(color), 15f).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, TypedValue.COMPLEX_UNIT_SP)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(color)
-                setStroke(UiKit.dp(this@SettingsActivity, if (selected) 3 else 1),
-                    if (color == 0xFFFFFFFF.toInt()) 0xFF292929.toInt() else if (selected) palette.text else palette.line)
+                setStroke(dp(1).coerceAtLeast(1), Color.argb(36, 0, 0, 0))
             }
+            elevation = dp(4).toFloat()
             alpha = percent / 100f
             minimumWidth = UiKit.dp(this@SettingsActivity, sizeDp)
             minimumHeight = UiKit.dp(this@SettingsActivity, sizeDp)

@@ -678,7 +678,7 @@ class TouchMirrorService : AccessibilityService() {
             pairProvider = { inspectApprovedLayout() },
             sideProvider = { sourceSide },
             runningProvider = { thumbRunning },
-            connectedProvider = { connectedPair != null },
+            connectedPairProvider = { connectedPair },
             stateProvider = ::thumbUiState,
             calibrationProvider = calibration::offsetFor,
             calibrationSavedProvider = calibration::hasSaved,
@@ -819,7 +819,7 @@ class TouchMirrorService : AccessibilityService() {
             setPadding(padding, padding, padding, padding)
             maxWidth = UiKit.dp(context, 360)
             gravity = Gravity.CENTER
-            background = UiKit.shape(palette.surface, palette.line, UiKit.dp(context, 8).toFloat())
+            background = UiKit.rounded(context, palette.surface, 14, palette.actionLine)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         // A text toast from this background service can be suppressed by Android.
@@ -864,6 +864,14 @@ class TouchMirrorService : AccessibilityService() {
             // Even presentation updates invalidate an inspection already in handoff.
             val extendsReplicaQuiet = contentChange == null || !isApprovedPanePresentationUpdate(contentChange)
             dispatchGeneration.windowsChanged(SystemClock.uptimeMillis(), extendsReplicaQuiet)
+            if (contentChange != null && extendsReplicaQuiet && mode == MirrorMode.THUMB &&
+                !capturing && tapProgress == TapProgress.DIRECT_COMPLETED && !gestureFlight.pending) {
+                // Do not defer a password, subtree or unknown-owner change as a
+                // harmless focus burst. Pending submissions still have one recheck.
+                if (contentChange.isPassword) stopForInspection(SafetyIssue.SENSITIVE_INPUT)
+                else queueReplicaRecheck()
+                return
+            }
             // A focus handoff within the approved pair is checked by the mandatory full
             // replica read or capture restoration. It still invalidates a read already in flight.
             val pair = activeWindowPair
@@ -914,17 +922,22 @@ class TouchMirrorService : AccessibilityService() {
         return event.packageName?.toString() == window.packageName
     }
 
+    private fun queueReplicaRecheck() =
+        replicaHandoff.recheckChanged(dispatchGeneration, SystemClock.uptimeMillis()) { read ->
+            handler.post { read() }
+        }
+
     private fun checkActiveWindows() {
         if (!armed) return
         if (dispatching) {
             val token = dispatchGeneration.current()
             if (!checkCaptureConditions(token)) return
-            // A structural event invalidated the pending result. Inspect the full
-            // current layout AND input trees now, consuming the single recheck.
+            // Invalidate the pending result now and enqueue one complete layout
+            // and input tree read behind the current burst, with no added timer.
             // Any new change after that read still cancels the queued submission.
             if (mode == MirrorMode.THUMB && !capturing && !gestureFlight.pending &&
                 tapProgress == TapProgress.DIRECT_COMPLETED &&
-                replicaHandoff.recheckChanged(dispatchGeneration, SystemClock.uptimeMillis())) return
+                queueReplicaRecheck()) return
             // During a Thumb gesture, capture is off. Only verify layout here;
             // each unsent gesture and capture restoration perform their own full read.
             val layoutOnly = mode == MirrorMode.THUMB
@@ -1113,6 +1126,7 @@ class TouchMirrorService : AccessibilityService() {
         // Inspect after releasing native touch capture so the injected gesture
         // does not come back through the same capture path.
         val token = dispatchGeneration.current()
+        val excludedAtCapture = captureEdges
         if (mode == MirrorMode.THUMB) tapProgress = TapProgress.CHECKING_DIRECT
         if (!setCapture(false)) return
         dispatching = true
@@ -1123,22 +1137,21 @@ class TouchMirrorService : AccessibilityService() {
             // extend the original deadline or revive an interrupted tap.
             Choreographer.getInstance().postFrameCallback {
                 handler.post {
-                    if (dispatchGeneration.valid(token) && dispatching) verifyDirectTap(down, touch, token, budget)
+                    if (dispatchGeneration.valid(token) && dispatching) {
+                        verifyDirectTap(down, touch, token, budget, excludedAtCapture)
+                    }
                 }
             }
-        } else verifyDirectTap(down, touch, token, budget)
+        } else verifyDirectTap(down, touch, token, budget, excludedAtCapture)
     }
 
     private fun verifyDirectTap(
-        down: TapPoint, touch: TapPoint, token: Long, budget: DispatchBudget, recheck: Boolean = false,
+        down: TapPoint, touch: TapPoint, token: Long, budget: DispatchBudget,
+        excludedAtCapture: List<ScreenRect>, recheck: Boolean = false,
     ) {
         if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
         val snapshot = budget.snapshot(dispatchGeneration, SystemClock.uptimeMillis())
             ?: return stopForInspection(SafetyIssue.TAP_DELIVERY_TIMEOUT)
-        // A queued window change can invalidate the read, never extend the life of a tap.
-        val revalidate: (() -> Unit)? = if (recheck) null else {
-            { verifyDirectTap(down, touch, token, budget, recheck = true) }
-        }
         val inspection = inspectWindows(
             if (recheck) InspectionUse.DIRECT_RECHECK else InspectionUse.DIRECT, snapshot.deadline,
         )
@@ -1150,6 +1163,13 @@ class TouchMirrorService : AccessibilityService() {
             return
         }
         val pair = requireNotNull(inspection.assessment.pair)
+        // Releasing capture clears its exclusions. Never turn a previously
+        // covered replica into an app tap just because a handle disappeared.
+        val latestEdges = inspection.assessment.excludedEdges
+        val revalidate: (() -> Unit)? = if (recheck) null else {
+            { verifyDirectTap(down, touch, token, budget,
+                excludedAtCapture + latestEdges, recheck = true) }
+        }
 
         val side = if (mode == MirrorMode.THUMB) sourceSide else TouchSide.LEFT
         val source = pair.source(side)
@@ -1183,7 +1203,7 @@ class TouchMirrorService : AccessibilityService() {
         val replica = mapped?.let { WindowTap(target, it) }
         val blockedReason = when {
             replica == null -> "영점 보정 뒤 자동 터치가 앱의 안전 입력 영역을 벗어났습니다."
-            !inspection.canReach(replica) -> WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED)
+            !inspection.canReach(replica, excludedAtCapture) -> WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED)
             else -> null
         }
         if (blockedReason != null) {
@@ -1210,7 +1230,8 @@ class TouchMirrorService : AccessibilityService() {
             }
             return
         }
-        replayGesture(original, checkedReplica, snapshot, revalidate)
+        replayGesture(original, checkedReplica, snapshot, revalidate,
+            movingFocus = mode == MirrorMode.THUMB && inspection.windowFor(original)?.isFocused == false)
     }
 
     private fun dispatchPermission(token: Long): DispatchPermission {
@@ -1262,6 +1283,7 @@ class TouchMirrorService : AccessibilityService() {
         snapshot: DispatchSnapshot,
         revalidate: (() -> Unit)?,
         blockedReason: String? = null,
+        movingFocus: Boolean = false,
     ) {
         val token = snapshot.token
         if (replica != null && mode == MirrorMode.DUAL_STROKE) {
@@ -1275,21 +1297,26 @@ class TouchMirrorService : AccessibilityService() {
                     !success -> completeDispatch(false, token)
                     blockedReason != null -> stop(blockedReason)
                     replica == null -> completeDispatch(true, token)
-                    else -> waitForReplicaWindowSettle(
-                        replica, token, DispatchBudget(SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS),
-                    )
+                    else -> {
+                        val now = SystemClock.uptimeMillis()
+                        // The pre-tap focus is only a timing hint. Both panes are
+                        // always identified and inspected anew before delivery.
+                        waitForReplicaWindowSettle(replica, token, DispatchBudget(now, INSPECTION_BUDGET_MS),
+                            awaitingFocus = movingFocus && dispatchGeneration.valid(snapshot, now))
+                    }
                 }
             }
         }
     }
 
     private fun waitForReplicaWindowSettle(
-        replica: WindowTap, token: Long, budget: DispatchBudget,
+        replica: WindowTap, token: Long, budget: DispatchBudget, recheck: Boolean = false,
+        awaitingFocus: Boolean = false,
     ) {
         // Android's gesture callback can arrive before the app has posted its
         // content/focus events. Briefly coalesce the burst before a fresh full
         // inspection. A busy queue can delay the read but cannot replace it.
-        fun nextCheckAt() = budget.replicaReadAt(dispatchGeneration)
+        fun nextCheckAt() = budget.replicaReadAt(dispatchGeneration, awaitingFocus)
         val verify = object : Runnable {
             private var drainPending = true
             override fun run() {
@@ -1306,7 +1333,7 @@ class TouchMirrorService : AccessibilityService() {
                         drainPending = false
                         handler.post(this)
                     }
-                    ReplicaStep.INSPECT -> replayReplica(replica, token, budget, recheck = false)
+                    ReplicaStep.INSPECT -> replayReplica(replica, token, budget, recheck)
                 }
             }
         }
@@ -1337,10 +1364,17 @@ class TouchMirrorService : AccessibilityService() {
             }
             !reachable -> stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
             else -> {
-                val revalidate: (() -> Unit)? = if (recheck) null else {
+                // Structural changes immediately queue a full inspection. A queued
+                // handoff invalidated by focus/content callbacks can first drain
+                // that burst. Only one path may consume this snapshot.
+                val structural: (() -> Unit)? = if (recheck) null else {
                     { replayReplica(replica, token, budget, recheck = true) }
                 }
-                queueVerifiedGesture(listOf(replica.point), snapshot, revalidate, TapProgress.REPLICA_SUBMITTED) {
+                val afterBurst: (() -> Unit)? = if (recheck) null else {
+                    { waitForReplicaWindowSettle(replica, token,
+                        budget.settleAfterChange(SystemClock.uptimeMillis()), recheck = true) }
+                }
+                queueVerifiedGesture(listOf(replica.point), snapshot, afterBurst, TapProgress.REPLICA_SUBMITTED, structural) {
                     completeDispatch(it, token)
                 }
             }
@@ -1352,14 +1386,14 @@ class TouchMirrorService : AccessibilityService() {
         snapshot: DispatchSnapshot,
         revalidate: (() -> Unit)?,
         submitted: TapProgress? = null,
+        onStructuralChange: (() -> Unit)? = null,
         result: (Boolean) -> Unit,
     ) {
         // A stop, expiry, or window callback already queued during inspection
         // must run before we submit another gesture to Android.
-        val pendingReplica = submitted == TapProgress.REPLICA_SUBMITTED && revalidate != null
-        if (pendingReplica) replicaHandoff.queue(snapshot, requireNotNull(revalidate))
+        if (onStructuralChange != null) replicaHandoff.queue(snapshot, onStructuralChange)
         handler.post {
-            if (pendingReplica && !replicaHandoff.claim(snapshot)) return@post
+            if (onStructuralChange != null && !replicaHandoff.claim(snapshot)) return@post
             dispatchPoints(points, snapshot, revalidate, submitted, result)
         }
     }
@@ -1588,11 +1622,11 @@ class TouchMirrorService : AccessibilityService() {
                 it.metadata.bounds == tap.window.bounds
         }?.native
 
-        fun canReach(tap: WindowTap): Boolean {
+        fun canReach(tap: WindowTap, excludedAtCapture: List<ScreenRect> = emptyList()): Boolean {
             val (x, y) = tap.point
             val pixel = tap.point.gesturePixel()
             if (overlay?.isControlAt(x, y) == true || overlay?.isControlAt(pixel.x, pixel.y) == true ||
-                !WindowSafetyPolicy.isTapUnobstructed(tap, metadata, safeTapInset)
+                !WindowSafetyPolicy.isTapUnobstructed(tap, metadata, safeTapInset, excludedAtCapture)
             ) return false
             val target = windowFor(tap) ?: return false
             val region = Region()

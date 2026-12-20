@@ -1,5 +1,13 @@
 package com.hebi.dualtouch.core
 
+internal fun SplitOrientation.directionLabel(side: TouchSide): String {
+    val first = side == TouchSide.LEFT
+    return when (this) {
+        SplitOrientation.HORIZONTAL -> if (first) "왼쪽 직접 → 오른쪽 자동" else "오른쪽 직접 → 왼쪽 자동"
+        SplitOrientation.VERTICAL -> if (first) "위쪽 직접 → 아래쪽 자동" else "아래쪽 직접 → 위쪽 자동"
+    }
+}
+
 internal enum class InputRecovery {
     WAIT_FOR_ANDROID,
     RETRY_SAME_PAIR,

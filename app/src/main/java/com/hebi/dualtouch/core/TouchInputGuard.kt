@@ -3,8 +3,24 @@ package com.hebi.dualtouch.core
 import kotlin.math.abs
 
 /** One clock for an unsent gesture, including callbacks, quiet time and the single recheck. */
-internal class DispatchBudget(private val startedAt: Long, durationMs: Long) {
+internal class DispatchBudget(
+    private val startedAt: Long, durationMs: Long,
+    private val settleLimitMs: Long = MAX_SETTLE_MS,
+) {
     val deadline = startedAt + durationMs
+    private companion object {
+        const val MAX_SETTLE_MS = 64L
+        const val RECHECK_RESERVE_MS = 128L
+    }
+
+    // A late focus burst starts a new quiet interval, never a new delivery deadline.
+    // When time is short, drain queued callbacks without adding another wait.
+    fun settleAfterChange(now: Long): DispatchBudget {
+        val remaining = deadline - now
+        // A slow first read must not spend the last available frames waiting.
+        val wait = (remaining - RECHECK_RESERVE_MS).coerceIn(0L, MAX_SETTLE_MS)
+        return DispatchBudget(now, remaining, wait)
+    }
 
     fun snapshot(generation: DispatchGeneration, now: Long): DispatchSnapshot? =
         if (startedAt >= 0L && now >= startedAt && now < deadline) generation.snapshot(deadline) else null
@@ -23,8 +39,14 @@ internal class DispatchBudget(private val startedAt: Long, durationMs: Long) {
 
     // Reserve the rest of the same 500 ms for a full tree read, any required
     // reinspection and the final dispatch. A busy looper never extends it.
-    fun replicaReadAt(generation: DispatchGeneration): Long =
-        nextWindowCheckAt(generation, quietMs = 32L, maxWaitMs = 64L)
+    fun replicaReadAt(generation: DispatchGeneration, awaitingFocus: Boolean = false): Long {
+        if (!awaitingFocus) return nextWindowCheckAt(generation, quietMs = 32L, maxWaitMs = settleLimitMs)
+        // Immediately querying both roots while WindowManager is switching panes
+        // can block delivery of the focus updates that would invalidate that read.
+        // Leave at least 372 ms of the 500 ms clock for both reads and submission.
+        return minOf(deadline, maxOf(startedAt + 96L,
+            nextWindowCheckAt(generation, quietMs = 32L, maxWaitMs = 128L)))
+    }
 
     fun nextWindowCheckAt(generation: DispatchGeneration, quietMs: Long, maxWaitMs: Long): Long =
         minOf(deadline, generation.nextWindowCheckAt(startedAt, quietMs, maxWaitMs))
@@ -50,12 +72,14 @@ internal class ReplicaHandoff {
         return true
     }
 
-    fun recheckChanged(generation: DispatchGeneration, now: Long): Boolean {
+    fun recheckChanged(generation: DispatchGeneration, now: Long, enqueue: (() -> Unit) -> Unit = { it() }): Boolean {
         val snapshot = pending ?: return false
         val freshRead = inspect ?: return false
         if (!generation.valid(snapshot.token) || now >= snapshot.deadline ||
             generation.valid(snapshot, now) || !claim(snapshot)) return false
-        freshRead()
+        // Claim now. Read once behind the callbacks already in the main queue.
+        // The posted read must check its token and the original deadline again.
+        enqueue(freshRead)
         return true
     }
 }

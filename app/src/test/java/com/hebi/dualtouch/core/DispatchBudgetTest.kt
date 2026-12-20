@@ -7,6 +7,104 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DispatchBudgetTest {
+    @Test fun aPendingFocusTransferCanSettleOnlyBeforeTheFirstRead() {
+        val generation = DispatchGeneration()
+        val first = DispatchBudget(1000, 500)
+        assertEquals(1032L, first.replicaReadAt(generation))
+        assertEquals(1096L, first.replicaReadAt(generation, awaitingFocus = true))
+        generation.windowsChanged(1092)
+        assertEquals(1124L, first.replicaReadAt(generation, awaitingFocus = true))
+        generation.windowsChanged(1122)
+        assertEquals(1128L, first.replicaReadAt(generation, awaitingFocus = true))
+        val retry = first.settleAfterChange(1400)
+        assertEquals(1400L, retry.replicaReadAt(generation))
+        assertNull(retry.snapshot(generation, 1500))
+    }
+
+    @Test fun slowFirstReadReservesTheRemainingTimeForInspectionAndHandoff() {
+        val generation = DispatchGeneration()
+        val budget = DispatchBudget(1000, 500)
+        for (remaining in listOf(59L, 64L, 65L, 91L, 120L, 128L, 132L, 180L, 224L)) {
+            val now = budget.deadline - remaining
+            generation.windowsChanged(now)
+            val retry = budget.settleAfterChange(now)
+            val readyAt = retry.replicaReadAt(generation)
+            assertTrue("remaining=$remaining", readyAt in now..maxOf(now, budget.deadline - 128))
+            assertEquals(budget.deadline, retry.deadline)
+            assertEquals(ReplicaStep.DRAIN, retry.replicaStep(generation, generation.current(),
+                2000, readyAt, readyAt, draining = true))
+            assertNull(retry.snapshot(generation, budget.deadline))
+        }
+    }
+
+    @Test fun structuralChangeConsumesThePendingReadBeforeDrainingLaterFocusEvents() {
+        val generation = DispatchGeneration()
+        val token = generation.current()
+        val budget = DispatchBudget(1000, 500)
+        val snapshot = requireNotNull(budget.snapshot(generation, 1060))
+        val pending = ReplicaHandoff()
+        val callbacks = ArrayDeque<() -> Unit>()
+        var checked: DispatchSnapshot? = null
+        pending.queue(snapshot) { checked = budget.snapshot(generation, 1300) }
+        generation.windowsChanged(1200)
+        callbacks.add { generation.windowsChanged(1220) }
+        assertTrue(pending.recheckChanged(generation, 1200) { callbacks.add(it) })
+        assertNull(checked)
+        assertFalse(pending.claim(snapshot))
+        assertFalse(pending.recheckChanged(generation, 1201))
+        while (callbacks.isNotEmpty()) callbacks.removeFirst().invoke()
+        val fresh = requireNotNull(checked)
+        assertTrue(generation.valid(fresh, 1387))
+        assertEquals(snapshot.deadline, fresh.deadline)
+        generation.windowsChanged(1390)
+        assertFalse(generation.valid(fresh, 1391))
+        generation.invalidate()
+        assertFalse(generation.valid(token))
+    }
+
+    @Test fun aQueuedFullReadCannotOutliveStopOrExpiry() {
+        for (stop in listOf(true, false)) {
+            val generation = DispatchGeneration()
+            val snapshot = generation.snapshot(1500)
+            val pending = ReplicaHandoff()
+            var run: (() -> Unit)? = null
+            var now = 1430L
+            val budget = DispatchBudget(1000, 500)
+            var eligible = false
+            pending.queue(snapshot) {
+                eligible = generation.valid(snapshot.token) && budget.snapshot(generation, now) != null
+            }
+            generation.windowsChanged(now)
+            assertTrue(pending.recheckChanged(generation, now) { run = it })
+            if (stop) generation.invalidate() else now = 1500
+            requireNotNull(run).invoke()
+            assertFalse(eligible)
+        }
+    }
+
+    @Test fun lateFocusBurstCanSettleBeforeTheOnlyRecheckWithoutRenewingTheDeadline() {
+        val generation = DispatchGeneration()
+        val budget = DispatchBudget(1000, 500)
+        val first = requireNotNull(budget.snapshot(generation, 1037))
+        generation.windowsChanged(1179)
+        assertFalse(generation.valid(first, 1198))
+        val recheck = budget.settleAfterChange(1198)
+        generation.windowsChanged(1220)
+        assertEquals(1252L, recheck.replicaReadAt(generation))
+        generation.windowsChanged(1248)
+        assertEquals(1262L, recheck.replicaReadAt(generation))
+        val fresh = requireNotNull(recheck.snapshot(generation, 1262))
+        assertEquals(first.deadline, fresh.deadline)
+        assertFalse(generation.valid(fresh, 1500))
+        assertNull(recheck.snapshot(generation, 1500))
+        val almostExpired = budget.settleAfterChange(1470)
+        assertEquals(ReplicaStep.DRAIN, almostExpired.replicaStep(generation, generation.current(),
+            1600, 1470, almostExpired.replicaReadAt(generation), draining = true))
+        assertNull(budget.settleAfterChange(1501).snapshot(generation, 1501))
+        generation.invalidate()
+        assertFalse(generation.valid(fresh, 1300))
+    }
+
     @Test fun aLateWindowEventConsumesTheQueuedReplicaAndUsesItsOnlyFreshRead() {
         val generation = DispatchGeneration()
         val budget = DispatchBudget(1000, 500)

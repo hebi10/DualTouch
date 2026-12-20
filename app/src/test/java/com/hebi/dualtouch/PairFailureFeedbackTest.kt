@@ -4,6 +4,8 @@ import com.hebi.dualtouch.core.BlockedWindowArea
 import com.hebi.dualtouch.core.BlockedWindowDetail
 import com.hebi.dualtouch.core.BlockedWindowLayerRelation
 import com.hebi.dualtouch.core.BlockedWindowsDetails
+import com.hebi.dualtouch.core.ConnectionDiagnostics
+import com.hebi.dualtouch.core.ConnectionStage
 import com.hebi.dualtouch.core.ExtraAppWindowBlockReason
 import com.hebi.dualtouch.core.ExtraAppWindowDetails
 import com.hebi.dualtouch.core.SafetyAssessment
@@ -75,6 +77,22 @@ class PairFailureFeedbackTest {
         val verified = edgeWindow.copy(samsungOwnerVerified = true, samsungReason = SamsungWindowBlockReason.NOT_BEHIND_TARGETS)
         assertFalse(blockedWindowSummary(blocked(verified)) { "One UI 홈" }.contains("표시용 이름만 확인"))
         assertTrue(requireNotNull(samsungSplitLayerRecovery(blocked(verified))).contains("가장자리"))
+    }
+
+    @Test fun transientSamsungLookupCanRefreshOnlyTheInitialSearchAndCannotTrustLabels() {
+        val info = ConnectionDiagnostics(ConnectionStage.SEARCH, 9, 2, 1, false, false, false)
+        val missing = edgeWindow.copy(samsungReason = SamsungWindowBlockReason.OWNER_UNAVAILABLE,
+            samsungPaneLayers = emptyList())
+        val mismatch = missing.copy(samsungReason = SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH)
+        val search = blocked(missing).copy(diagnostics = info)
+        assertTrue(shouldRefreshPairSearch(search))
+        assertTrue(shouldRefreshPairSearch(blocked(missing.copy(packageName = null)).copy(diagnostics = info)))
+        assertFalse(search.allowed)
+        assertFalse(shouldRefreshPairSearch(blocked(missing, mismatch).copy(diagnostics = info)))
+        assertFalse(shouldRefreshPairSearch(search.copy(diagnostics = info.copy(confirmedForeignOverlay = true))))
+        for (stage in ConnectionStage.entries.filterNot { it == ConnectionStage.SEARCH }) {
+            assertFalse(shouldRefreshPairSearch(search.copy(diagnostics = info.copy(stage = stage))))
+        }
     }
 
     @Test fun aFrontWindowReachingInsideTakesPriorityButABackgroundWindowDoesNot() {

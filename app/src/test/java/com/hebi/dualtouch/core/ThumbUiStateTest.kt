@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ThumbUiStateTest {
+    @Test fun directionFollowsTheCurrentApprovalAndSourceInBothLayouts() {
+        assertEquals("위쪽 직접 → 아래쪽 자동", SplitOrientation.VERTICAL.directionLabel(TouchSide.LEFT))
+        assertEquals("아래쪽 직접 → 위쪽 자동", SplitOrientation.VERTICAL.directionLabel(TouchSide.RIGHT))
+        assertEquals("왼쪽 직접 → 오른쪽 자동", SplitOrientation.HORIZONTAL.directionLabel(TouchSide.LEFT))
+        assertEquals("오른쪽 직접 → 왼쪽 자동", SplitOrientation.HORIZONTAL.directionLabel(TouchSide.RIGHT))
+    }
+
     private fun state(connected: Boolean = true, running: Boolean = true,
                       processing: Boolean = false, paused: Boolean = false,
                       calibrating: Boolean = false, issue: SafetyIssue? = null,

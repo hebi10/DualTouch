@@ -220,12 +220,15 @@ object AppPairPolicy {
                 !it.isBenignSamsungChrome(apps, workArea)
         }?.let { return it }
         blockingWindows(SafetyIssue.COVERED_BY_SYSTEM) { it.blocksSystemInput(apps) }?.let { return it }
-        for (window in windows) {
-            if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != first.displayId) continue
-            val issue = window.windowControlIssue(apps, workArea) ?: continue
-            val knownArea = pair.takeIf { issue == SafetyIssue.BLOCKING_WINDOW_CONTROL }
-            return SafetyAssessment(null, issue,
-                blockedWindows = if (describeBlockers) describeWindows(listOf(window), knownArea) else null)
+        val controls = windows.mapNotNull { window ->
+            if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != first.displayId) return@mapNotNull null
+            window.windowControlBlockReason(apps, workArea, windows)?.let { window to it }
+        }
+        if (controls.isNotEmpty()) {
+            return SafetyAssessment(null, controls.first().second.issue, blockedWindows = if (describeBlockers) {
+                describeWindows(controls.map { it.first }, pair, requireVerifiedRegion = true,
+                    controlReasons = controls.toMap())
+            } else null)
         }
         return WindowSafetyPolicy.acceptedPair(pair, apps, windows)
     }
@@ -403,6 +406,7 @@ object AppPairPolicy {
         identifyUnrelatedApps: Boolean = false,
         splitTargets: List<ObservedWindow> = emptyList(),
         workArea: SplitWorkArea? = null,
+        controlReasons: Map<ObservedWindow, WindowControlBlockReason> = emptyMap(),
         samsungReasonFor: (ObservedWindow) -> SamsungWindowBlockReason? = { null },
     ): BlockedWindowsDetails {
         val panes = if (identifyUnrelatedApps && pair != null) {
@@ -435,6 +439,7 @@ object AppPairPolicy {
                     window.platformType, window.packageName?.takeIf(String::isNotBlank), area, samsungReason,
                     unrelatedAppWindow = unrelatedApp, atOrAboveSplitPane = atOrAbovePane,
                     samsungOwnerVerified = window.samsungChromeOwner,
+                    controlReason = controlReasons[window],
                     samsungPaneLayers = if (pair != null && touchableRegion != null && workArea != null &&
                         (samsungReason == SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER ||
                             samsungReason == SamsungWindowBlockReason.NOT_BEHIND_TARGETS)) {

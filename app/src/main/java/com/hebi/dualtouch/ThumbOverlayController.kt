@@ -15,6 +15,7 @@ import android.util.TypedValue
 import android.widget.Toast
 import com.hebi.dualtouch.core.InputRecovery
 import com.hebi.dualtouch.core.ThumbUiState
+import com.hebi.dualtouch.core.directionLabel
 import java.util.Locale
 import android.view.Gravity
 import android.view.MotionEvent
@@ -42,6 +43,7 @@ import com.hebi.dualtouch.core.ExtraAppWindowBlockReason
 import com.hebi.dualtouch.core.SafetyIssue
 import com.hebi.dualtouch.core.SamsungPaneLayer
 import com.hebi.dualtouch.core.SamsungWindowBlockReason
+import com.hebi.dualtouch.core.WindowControlBlockReason
 import com.hebi.dualtouch.core.WindowSafetyPolicy
 import com.hebi.dualtouch.core.CalibrationGuide
 import com.hebi.dualtouch.core.GuideAxis
@@ -292,7 +294,21 @@ private fun SamsungWindowBlockReason.message(): String = when (this) {
     SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP -> "이 창이 화면 가장자리의 좁은 측면 제스처 영역에 들어오지 않습니다."
 }
 
+private fun WindowControlBlockReason.message(): String = when (this) {
+    WindowControlBlockReason.CONTROL_REGION -> "조절창의 터치 영역을 확인하지 못했습니다."
+    WindowControlBlockReason.APP_REGION -> "앱의 터치 영역을 확인하지 못했습니다."
+    WindowControlBlockReason.FOCUSED -> "조절창이 입력을 받고 있습니다."
+    WindowControlBlockReason.PICTURE_IN_PICTURE -> "작은 동영상 창의 조절 메뉴가 열려 있습니다."
+    WindowControlBlockReason.EQUAL_LAYER -> "조절창과 앱 중 어느 쪽이 앞에 있는지 확인하지 못했습니다."
+    WindowControlBlockReason.EXPOSED_BEHIND -> "앱 뒤에 있는 조절창의 일부가 노출돼 있습니다."
+    WindowControlBlockReason.IDENTITY -> "조절창을 다른 창과 구분하지 못했습니다."
+    WindowControlBlockReason.NO_INTERIOR -> "앱 안쪽에 안전하게 누를 수 있는 영역이 없습니다."
+    WindowControlBlockReason.INTERIOR -> "조절창이 앱 안쪽까지 덮고 있습니다."
+    WindowControlBlockReason.NOT_EDGE_HANDLE -> "가장자리 조절 영역의 크기나 모양을 확인해 주세요."
+}
+
 internal fun blockedWindowDiagnostic(window: BlockedWindowDetail, issue: SafetyIssue): String? = when {
+    window.controlReason != null -> window.controlReason.message()
     issue == SafetyIssue.NO_FOCUSED_TARGET -> "분할 대상 외 창에 입력 포커스"
     window.unrelatedAppWindow && window.atOrAboveSplitPane -> "차단 창 · 분할 후보와 창 순서가 같거나 앞에 있음"
     window.unrelatedAppWindow -> "차단 창 · 다른 앱의 창"
@@ -326,11 +342,12 @@ internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (Strin
         }.trimEnd()
     }
     val type = windowTypeLabel(first.platformType) ?: first.platformType?.let { "미분류 창 ($it)" } ?: "창 유형 확인 불가"
+    val more = if (details.totalCount > 1) " 외 ${details.totalCount - 1}개" else ""
+    first.controlReason?.let { return "$type$more · ${windowPositionLabel(first.area)}\n${it.message()}" }
     val owner = first.packageName?.takeIf(String::isNotBlank)?.let { pkg ->
         if (first.samsungReason != null && !first.samsungOwnerVerified) "${appLabel(pkg)} · 표시용 이름만 확인"
         else appLabel(pkg)
     } ?: "소속 앱 확인 불가"
-    val more = if (details.totalCount > 1) " 외 ${details.totalCount - 1}개" else ""
     val explanation = first.samsungReason?.message()
         ?: blockedWindowDiagnostic(first, assessment.issue)
         ?: windowPositionLabel(first.area)
@@ -365,7 +382,7 @@ internal class ThumbOverlayController(
     private val pairProvider: () -> SafetyAssessment,
     private val sideProvider: () -> TouchSide,
     private val runningProvider: () -> Boolean,
-    private val connectedProvider: () -> Boolean,
+    private val connectedPairProvider: () -> WindowPair?,
     private val stateProvider: () -> ThumbUiState,
     private val calibrationProvider: (WindowPair, TouchSide) -> CalibrationOffset,
     private val calibrationSavedProvider: (WindowPair, TouchSide) -> Boolean,
@@ -408,6 +425,7 @@ internal class ThumbOverlayController(
     private var pendingRunRequest: Runnable? = null
     private var pendingCalibrationExit: Runnable? = null
     private var menuStateLabel: TextView? = null
+    private var menuDirection: TextView? = null
     private var menuRunButton: Button? = null
     private var menuRunStarts = false
     private var menuPairActions = emptyList<Button>()
@@ -501,23 +519,42 @@ internal class ThumbOverlayController(
             if (view.contentDescription?.toString() != description) view.contentDescription = description
         }
         menuStateLabel?.let { label ->
-            if (label.text.toString() != state.description) label.text = state.description
-            val ready = state.label == "대기" && state.description.startsWith("연결됨")
-            label.setTextColor(if (ready) palette.success else if (state.label == "오류") palette.danger else palette.text)
-            label.compoundDrawablePadding = dp(8)
-            val hasIcon = label.compoundDrawablesRelative[0] != null
-            if (ready != hasIcon) {
+            if (label.text.toString() != state.description) {
+                val colors = palette
+                val ready = state.label == "대기" && state.description.startsWith("연결됨")
+                val tone = when {
+                    ready -> colors.success
+                    state.label == "오류" -> colors.danger
+                    state.label == "연결" || state.recovery != null -> colors.warning
+                    else -> colors.text
+                }
+                label.text = state.description
+                label.setTextColor(tone)
+                label.background = UiKit.rounded(context, colors.tint(tone), 14)
+                val icon = when {
+                    ready -> LineIcon.CHECK_BADGE
+                    tone == colors.danger || tone == colors.warning -> LineIcon.WARNING_BADGE
+                    else -> null
+                }
                 label.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                    if (ready) UiKit.icon(context, LineIcon.CHECK_BADGE, palette.success, 20) else null,
+                    icon?.let { UiKit.icon(context, it, tone, 16) },
                     null, null, null
                 )
             }
+        }
+        menuDirection?.let { label ->
+            // Approval can change without moving or recreating the floating button.
+            val direction = if (pairSearch.pending || state.label == "오류" ||
+                state.recovery == InputRecovery.WAIT_FOR_ANDROID) null
+                else connectedPairProvider()?.orientation?.directionLabel(sideProvider())
+            label.visibility = if (direction != null) View.VISIBLE else View.GONE
+            if (label.text.toString() != direction.orEmpty()) label.text = direction
         }
         menuRunButton?.let { button ->
             val needsSettings = state.recovery == InputRecovery.ACCESSIBILITY_SETTINGS
             val waiting = state.recovery == InputRecovery.WAIT_FOR_ANDROID
             val unchanged = menuRunStarts == !runningProvider()
-            val requiresPair = menuRunStarts && !connectedProvider()
+            val requiresPair = menuRunStarts && connectedPairProvider() == null
             val enabled = !pairSearch.pending && (needsSettings || (!waiting && unchanged && !requiresPair))
             val label = when {
                 needsSettings -> "시스템 접근성 설정"
@@ -660,6 +697,7 @@ internal class ThumbOverlayController(
         cancelRunRequest()
         displayHandler.removeCallbacks(displayTick)
         menuStateLabel = null
+        menuDirection = null
         menuRunButton = null
         calibrationSession = null
         clearCalibration()
@@ -683,19 +721,24 @@ internal class ThumbOverlayController(
         onMenuVisibilityChanged(true)
         if (thumb == null) return
         val column = panel()
-        val state = stateProvider()
         if (runFailure != null) {
             UiKit.add(column, UiKit.text(context, palette, runFailure.label, 14f, bold = true))
         }
         menuStateLabel = TextView(context).apply {
-            text = state.description
-            textSize = 14f
+            textSize = 13f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(if (state.label == "대기" && !state.canRetry) palette.success else palette.text)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-        }.also { column.addView(it) }
+            compoundDrawablePadding = dp(5)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }.also { column.addView(it, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT) }
         if (runFailure != null) addWindowFeedback(column, runFailure, runFailure)
+        menuDirection = UiKit.text(context, palette, "", 14f, bold = true).also {
+            UiKit.add(column, it, topDp = 8)
+        }
         val requestedStart = !runningProvider()
+        if (requestedStart && stateProvider().recovery != InputRecovery.ACCESSIBILITY_SETTINGS) {
+            UiKit.add(column, UiKit.text(context, palette, "20초 후 자동 중지", 13f, secondary = true), topDp = 4)
+        }
         menuRunStarts = requestedStart
         menuRunButton = UiKit.action(context, palette, if (requestedStart) "실행" else "중지", primary = true).apply {
             UiKit.styleAction(this, palette, primary = true, danger = !requestedStart)
@@ -705,7 +748,7 @@ internal class ThumbOverlayController(
                     closeMenu()
                     openInputRecoverySettings()
                 } else if (recovery == InputRecovery.WAIT_FOR_ANDROID || requestedStart != !runningProvider() ||
-                    (requestedStart && !connectedProvider())
+                    (requestedStart && connectedPairProvider() == null)
                 ) {
                     updateThumbState()
                 } else if (requestedStart) {
@@ -724,12 +767,13 @@ internal class ThumbOverlayController(
             addButton(column, pairLabel) { openPairSelection() },
             addButton(column, "영점 조절") { beginCalibration() },
         )
-        UiKit.add(column, UiKit.text(context, palette, "남은 초가 표시될 때 한 번씩 탭하세요. 준비 중·처리 중에는 복제되지 않습니다. 중지 중에는 버튼을 끌어 옮길 수 있습니다.", 12f,
+        UiKit.add(column, UiKit.text(context, palette, "남은 초가 보일 때만 한 번씩 탭하세요.\n중지 중에는 버튼을 끌어 옮길 수 있습니다.", 12f,
             secondary = true), topDp = 8)
         updateThumbState()
 
         if (!showMenuBesideThumb(column, 242)) {
             menuStateLabel = null
+            menuDirection = null
             menuRunButton = null
             menuPairActions = emptyList()
             menuConnectHighlighted = false
@@ -811,17 +855,28 @@ internal class ThumbOverlayController(
         val pair = snapshot.pair
         val title = TextView(context).apply {
             text = "현재 분할 앱 연결"
+            isAccessibilityHeading = true
             textSize = 18f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setTextColor(palette.text)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(2), dp(4), dp(2), dp(8))
         }
         column.addView(title)
         // A successful re-search must put the new choices ahead of old failure details.
         val notices = pairFailureNotices(snapshot, previous)
         fun addNotices() = notices.forEach { notice ->
-            UiKit.add(column, UiKit.text(context, palette, notice.label, 14f, bold = true), topDp = 4)
-            UiKit.add(column, UiKit.text(context, palette, failureGuidance(notice.assessment), 13f), topDp = 3)
+            val warning = UiKit.column(context, 9).apply {
+                background = UiKit.rounded(context, palette.tint(palette.warning), 12)
+            }
+            UiKit.add(warning, UiKit.text(context, palette, notice.label, 14f, bold = true).apply {
+                isAccessibilityHeading = true
+                setTextColor(palette.warning)
+                compoundDrawablePadding = dp(5)
+                setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    UiKit.icon(context, LineIcon.WARNING_BADGE, palette.warning, 16), null, null, null)
+            })
+            UiKit.add(warning, UiKit.text(context, palette, failureGuidance(notice.assessment), 13f), topDp = 4)
+            UiKit.add(column, warning, topDp = 4)
             addWindowFeedback(column, notice, previous)
         }
         if (!snapshot.allowed) addNotices()
@@ -832,18 +887,16 @@ internal class ThumbOverlayController(
             val secondName = appDisplayLabel(context, pair.right.packageName)
             val firstLabel = if (pair.orientation == SplitOrientation.HORIZONTAL) "왼쪽" else "위쪽"
             val secondLabel = if (pair.orientation == SplitOrientation.HORIZONTAL) "오른쪽" else "아래쪽"
-            val instruction = if (previous == null) "표시된 앱 두 개와 방향을 확인하고 승인해 주세요. 한 손가락 짧은 탭만 지원합니다."
+            val instruction = if (previous == null) "두 앱의 위치를 확인하고 방향을 승인해 주세요. 한 손가락 짧은 탭만 지원합니다."
                 else "두 앱을 다시 찾았습니다. 위치와 방향을 확인하고 다시 승인해 주세요."
             column.addView(UiKit.text(context, palette, instruction, 13f, secondary = true).apply {
-                setPadding(dp(10), dp(0), dp(10), dp(8))
+                setPadding(dp(2), 0, dp(2), dp(8))
             })
-            val identities = UiKit.column(context).apply {
-                background = UiKit.shape(palette.surface, palette.line)
-            }
-            UiKit.add(identities, appIdentityRow(context, palette, firstLabel, pair.left.packageName, firstName))
+            val identities = UiKit.card(context, palette, padding = 0)
+            UiKit.add(identities, appIdentityRow(context, palette, firstLabel, pair.left.packageName, firstName, pair.orientation))
             identities.addView(View(context).apply { setBackgroundColor(palette.line) },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
-            UiKit.add(identities, appIdentityRow(context, palette, secondLabel, pair.right.packageName, secondName))
+            UiKit.add(identities, appIdentityRow(context, palette, secondLabel, pair.right.packageName, secondName, pair.orientation))
             UiKit.add(column, identities, bottomDp = 4)
             if (firstName == pair.left.packageName || secondName == pair.right.packageName) {
                 UiKit.add(column, UiKit.text(context, palette,
@@ -914,7 +967,10 @@ internal class ThumbOverlayController(
         addInspectionSummary(column, notice.assessment)
         val summary = blockedWindowSummary(notice.assessment) { appDisplayLabel(context, it) }
         if (summary.isEmpty()) return
-        UiKit.add(column, UiKit.text(context, palette, summary, 14f, bold = true), topDp = 4)
+        UiKit.add(column, UiKit.text(context, palette, summary, 14f, bold = true).apply {
+            background = UiKit.rounded(context, palette.inset, 10)
+            setPadding(dp(9), dp(6), dp(9), dp(6))
+        }, topDp = 5)
         addButton(column, "차단 창 정보") { openBlockedWindowDetails(notice, previous) }
     }
 
@@ -934,28 +990,31 @@ internal class ThumbOverlayController(
             isAccessibilityHeading = true
         }, bottomDp = 6)
         val guidance = extraAppWindowGuidance(displayed) ?: failureGuidance(displayed)
-        UiKit.add(column, UiKit.text(context, palette, guidance, 13f, secondary = true), bottomDp = 4)
+        UiKit.add(column, UiKit.text(context, palette, guidance, 13f).apply {
+            background = UiKit.rounded(context, palette.tint(palette.warning), 12)
+            setPadding(dp(9), dp(8), dp(9), dp(8))
+        }, bottomDp = 4)
         addInspectionSummary(column, displayed)
-        val source = "${notice.label} 시점에 확인한 창입니다."
+        val source = "DualTouch ${BuildConfig.VERSION_NAME} · ${notice.label}"
         UiKit.add(column, UiKit.text(context, palette, source, 13f, secondary = true), bottomDp = 4)
         val count = if (details.totalCount == details.windows.size) {
             "검사에 포함된 창 ${details.totalCount}개"
         } else {
             "검사에 포함된 창 ${details.totalCount}개 중 ${details.windows.size}개 표시"
         }
-        UiKit.add(column, UiKit.text(context, palette, count, 13f, secondary = true), bottomDp = 6)
+        UiKit.add(column, UiKit.text(context, palette, count, 14f, bold = true), topDp = 4, bottomDp = 6)
         details.windows.forEach { window ->
-            val info = UiKit.column(context, padding = 10).apply {
-                background = UiKit.shape(palette.surface, palette.line)
-            }
-            val application = window.packageName?.takeIf(String::isNotBlank)?.let {
+            val info = UiKit.card(context, palette, padding = 10)
+            val application = if (window.controlReason != null) "Android 시스템" else window.packageName?.takeIf(String::isNotBlank)?.let {
                 appDisplayLabel(context, it)
             } ?: "소속 앱 확인 불가"
             UiKit.add(info, UiKit.text(context, palette, application, 15f, bold = true))
             UiKit.add(info, UiKit.text(context, palette, blockedWindowType(window), 13f, secondary = true),
                 topDp = 4)
             blockedWindowDiagnostic(window, displayed.issue)?.let { reason ->
-                UiKit.add(info, UiKit.text(context, palette, reason, 14f), topDp = 4)
+                UiKit.add(info, UiKit.text(context, palette, reason, 14f, bold = true).apply {
+                    setTextColor(palette.warning)
+                }, topDp = 6)
             }
             window.samsungReason?.let { reason ->
                 UiKit.add(info, UiKit.text(context, palette, reason.message(), 14f), topDp = 4)
@@ -1469,7 +1528,7 @@ internal class ThumbOverlayController(
 
     private fun isCurrentCalibration(session: CalibrationSession): Boolean {
         if (calibrationSession !== session) return false
-        if (connectedProvider() && session.side == sideProvider()) return true
+        if (connectedPairProvider() != null && session.side == sideProvider()) return true
         endCalibration()
         return false
     }
@@ -1663,6 +1722,7 @@ internal class ThumbOverlayController(
         cancelPairSearch()
         val target = menu ?: return
         menuStateLabel = null
+        menuDirection = null
         menuRunButton = null
         menuPairActions = emptyList()
         menuConnectHighlighted = false
@@ -1760,10 +1820,7 @@ internal class ThumbOverlayController(
     }.apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(10), dp(10), dp(10), dp(10))
-        background = GradientDrawable().apply {
-            setColor(palette.background)
-            setStroke(dp(1), palette.line)
-        }
+        background = UiKit.rounded(context, palette.surface, 16, palette.line)
     }
 
     private fun addButton(parent: LinearLayout, label: String, primary: Boolean = false, action: () -> Unit): Button {

@@ -24,6 +24,27 @@ class SamsungSharedEdgeTest {
         packageName = SAMSUNG_LAUNCHER_PACKAGE, samsungChromeOwner = true,
     )
 
+    @Test fun oneContinuousBandCanEndWithinTheSecondPanesSideMargin() {
+        for (width in listOf(1, 12, 24, 25)) {
+            val bar = candidate(ScreenRect(100, 1060, 520 + width, 1140))
+            val windows = panes + resolve(bar)
+            val result = AppPairPolicy.discover(windows, controller, work)
+            assertTrue("overlap width=$width", result.allowed)
+            val approval = AppPairApproval.fromPair(requireNotNull(result.pair))
+            assertTrue(AppPairPolicy.verify(windows, controller, work, approval).allowed)
+            assertTrue(TapPoint(250f, 1070f).onExcludedEdge(result.excludedEdges))
+            assertFalse(AppPairPolicy.discover(panes + bar, controller, work).allowed)
+        }
+        val clipped = panes.last().copy(touchableRegion = listOf(
+            ScreenRect(520, 48, 1020, 1060), ScreenRect(520, 1060, 536, 1100)))
+        assertTrue(AppPairPolicy.discover(listOf(panes.first(), clipped, verified(shared)), controller, work).allowed)
+        val single = ScreenRect(100, 1060, 480, 1140)
+        for (bar in listOf(candidate(single), candidate(single, ScreenRect(499, 1099, 521, 1100)),
+            candidate(single, ScreenRect(520, 1099, 521, 1100)), candidate(ScreenRect(100, 1051, 540, 1140)))) {
+            assertFalse(AppPairPolicy.discover(panes + verified(bar), controller, work).allowed)
+        }
+    }
+
     @Test fun sharedEdgeReachesOwnerLookupThenSearchApprovalStartAndBothTapDirections() {
         // In v25 these raw windows were rejected before ownership lookup. The name
         // on the error panel was obtained in a separate pass after rejection.
