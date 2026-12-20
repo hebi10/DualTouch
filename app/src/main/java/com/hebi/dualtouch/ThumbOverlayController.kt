@@ -15,6 +15,7 @@ import android.util.TypedValue
 import android.widget.Toast
 import com.hebi.dualtouch.core.InputRecovery
 import com.hebi.dualtouch.core.ThumbUiState
+import com.hebi.dualtouch.core.directionLabel
 import java.util.Locale
 import android.view.Gravity
 import android.view.MotionEvent
@@ -381,7 +382,7 @@ internal class ThumbOverlayController(
     private val pairProvider: () -> SafetyAssessment,
     private val sideProvider: () -> TouchSide,
     private val runningProvider: () -> Boolean,
-    private val connectedProvider: () -> Boolean,
+    private val connectedPairProvider: () -> WindowPair?,
     private val stateProvider: () -> ThumbUiState,
     private val calibrationProvider: (WindowPair, TouchSide) -> CalibrationOffset,
     private val calibrationSavedProvider: (WindowPair, TouchSide) -> Boolean,
@@ -440,8 +441,6 @@ internal class ThumbOverlayController(
     private var thumb: Marker? = null
     private var thumbWasMoved = false
     private var displayedOrientation: SplitOrientation? = null
-    // A direction preview must refer to the connected pair, never a search candidate.
-    private var connectedOrientation: SplitOrientation? = null
     private var menu: View? = null
     private var red: Marker? = null
     private var white: Marker? = null
@@ -463,7 +462,6 @@ internal class ThumbOverlayController(
 
     fun show(pair: WindowPair?): Boolean {
         if (thumb != null) return true
-        connectedOrientation = pair?.orientation
         displayedOrientation = pair?.orientation
         val appearance = appearanceSettings.get()
         val bounds = safeWindowBounds()
@@ -545,25 +543,18 @@ internal class ThumbOverlayController(
             }
         }
         menuDirection?.let { label ->
-            val orientation = connectedOrientation
-            val visible = orientation != null && connectedProvider() && !pairSearch.pending &&
-                state.label != "오류" && state.recovery != InputRecovery.WAIT_FOR_ANDROID
-            label.visibility = if (visible) View.VISIBLE else View.GONE
-            if (visible) {
-                val first = sideProvider() == TouchSide.LEFT
-                val direction = if (orientation == SplitOrientation.VERTICAL) {
-                    if (first) "위쪽 직접 → 아래쪽 자동" else "아래쪽 직접 → 위쪽 자동"
-                } else {
-                    if (first) "왼쪽 직접 → 오른쪽 자동" else "오른쪽 직접 → 왼쪽 자동"
-                }
-                if (label.text.toString() != direction) label.text = direction
-            }
+            // Approval can change without moving or recreating the floating button.
+            val direction = if (pairSearch.pending || state.label == "오류" ||
+                state.recovery == InputRecovery.WAIT_FOR_ANDROID) null
+                else connectedPairProvider()?.orientation?.directionLabel(sideProvider())
+            label.visibility = if (direction != null) View.VISIBLE else View.GONE
+            if (label.text.toString() != direction.orEmpty()) label.text = direction
         }
         menuRunButton?.let { button ->
             val needsSettings = state.recovery == InputRecovery.ACCESSIBILITY_SETTINGS
             val waiting = state.recovery == InputRecovery.WAIT_FOR_ANDROID
             val unchanged = menuRunStarts == !runningProvider()
-            val requiresPair = menuRunStarts && !connectedProvider()
+            val requiresPair = menuRunStarts && connectedPairProvider() == null
             val enabled = !pairSearch.pending && (needsSettings || (!waiting && unchanged && !requiresPair))
             val label = when {
                 needsSettings -> "시스템 접근성 설정"
@@ -652,7 +643,6 @@ internal class ThumbOverlayController(
     }
 
     fun updateSourceSide(pair: WindowPair?) {
-        connectedOrientation = pair?.orientation
         displayedOrientation = pair?.orientation
         positionThumb(pair?.left?.bounds, pair?.right?.bounds, sideProvider())
     }
@@ -758,7 +748,7 @@ internal class ThumbOverlayController(
                     closeMenu()
                     openInputRecoverySettings()
                 } else if (recovery == InputRecovery.WAIT_FOR_ANDROID || requestedStart != !runningProvider() ||
-                    (requestedStart && !connectedProvider())
+                    (requestedStart && connectedPairProvider() == null)
                 ) {
                     updateThumbState()
                 } else if (requestedStart) {
@@ -903,10 +893,10 @@ internal class ThumbOverlayController(
                 setPadding(dp(2), 0, dp(2), dp(8))
             })
             val identities = UiKit.card(context, palette, padding = 0)
-            UiKit.add(identities, appIdentityRow(context, palette, firstLabel, pair.left.packageName, firstName))
+            UiKit.add(identities, appIdentityRow(context, palette, firstLabel, pair.left.packageName, firstName, pair.orientation))
             identities.addView(View(context).apply { setBackgroundColor(palette.line) },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
-            UiKit.add(identities, appIdentityRow(context, palette, secondLabel, pair.right.packageName, secondName))
+            UiKit.add(identities, appIdentityRow(context, palette, secondLabel, pair.right.packageName, secondName, pair.orientation))
             UiKit.add(column, identities, bottomDp = 4)
             if (firstName == pair.left.packageName || secondName == pair.right.packageName) {
                 UiKit.add(column, UiKit.text(context, palette,
@@ -1538,7 +1528,7 @@ internal class ThumbOverlayController(
 
     private fun isCurrentCalibration(session: CalibrationSession): Boolean {
         if (calibrationSession !== session) return false
-        if (connectedProvider() && session.side == sideProvider()) return true
+        if (connectedPairProvider() != null && session.side == sideProvider()) return true
         endCalibration()
         return false
     }

@@ -678,7 +678,7 @@ class TouchMirrorService : AccessibilityService() {
             pairProvider = { inspectApprovedLayout() },
             sideProvider = { sourceSide },
             runningProvider = { thumbRunning },
-            connectedProvider = { connectedPair != null },
+            connectedPairProvider = { connectedPair },
             stateProvider = ::thumbUiState,
             calibrationProvider = calibration::offsetFor,
             calibrationSavedProvider = calibration::hasSaved,

@@ -13,6 +13,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import com.hebi.dualtouch.core.SplitOrientation
 import com.hebi.dualtouch.core.TouchSide
+import com.hebi.dualtouch.core.directionLabel
 import com.hebi.dualtouch.core.InputRecovery
 import com.hebi.dualtouch.core.InteractionPhase
 import com.hebi.dualtouch.core.homeNextStep
@@ -429,12 +430,10 @@ class MainActivity : Activity() {
                     val horizontal = pair.orientation == SplitOrientation.HORIZONTAL
                     val first = if (horizontal) "왼쪽" else "위쪽"
                     val second = if (horizontal) "오른쪽" else "아래쪽"
-                    val source = if (side == TouchSide.LEFT) first else second
-                    val target = if (side == TouchSide.LEFT) second else first
                     val firstTile = appIdentityTile(this, palette, pair.left.packageName,
-                        if (side == TouchSide.LEFT) "$first · 직접" else "$first · 자동")
+                        if (side == TouchSide.LEFT) "$first · 직접" else "$first · 자동", pair.orientation)
                     val secondTile = appIdentityTile(this, palette, pair.right.packageName,
-                        if (side == TouchSide.RIGHT) "$second · 직접" else "$second · 자동")
+                        if (side == TouchSide.RIGHT) "$second · 직접" else "$second · 자동", pair.orientation)
                     if (viewport.stackToolbarActions || !horizontal) {
                         UiKit.add(container, firstTile)
                         UiKit.add(container, secondTile, topDp = 8)
@@ -444,7 +443,7 @@ class MainActivity : Activity() {
                         UiKit.add(row.secondary, secondTile)
                         UiKit.add(container, row.row)
                     }
-                    UiKit.add(container, UiKit.centeredLabel(this, "$source 직접 → $target 자동", palette.text, 13f), topDp = 8)
+                    UiKit.add(container, UiKit.centeredLabel(this, pair.orientation.directionLabel(side), palette.text, 13f), topDp = 8)
                 }
             }
         }
