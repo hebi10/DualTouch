@@ -50,9 +50,13 @@ internal class TouchIndicatorOverlay(
                 .setHidden(true).setOpaque(false).setFormat(PixelFormat.RGBA_8888)
                 .setBufferSize(2 * radius, 2 * radius).build()
             layer = sc
-            surface = Surface(sc)
+            val output = Surface(sc)
+            surface = output
             service.attachAccessibilityOverlayToDisplay(Display.DEFAULT_DISPLAY, sc)
             SurfaceControl.Transaction().use { it.setLayer(sc, 1).apply() }
+            // Allocate the first buffer while hidden. A cold lockCanvas on the first
+            // DOWN would delay the queued UP and spend its dispatch deadline.
+            drawIndicator(output, confirmed = false)
         } catch (_: RuntimeException) {
             release()
         } catch (_: Surface.OutOfResourcesException) {
@@ -86,33 +90,34 @@ internal class TouchIndicatorOverlay(
         playback = null
     }
 
+    private fun drawIndicator(output: Surface, confirmed: Boolean) {
+        val canvas = output.lockCanvas(null)
+        try {
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                if (!confirmed) pathEffect = DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
+            }
+            val mid = radius.toFloat()
+            paint.strokeWidth = 5f * density
+            paint.color = 0xE61C2230.toInt()
+            canvas.drawCircle(mid, mid, mid - 3f * density, paint)
+            paint.strokeWidth = 2.5f * density
+            paint.color = Color.WHITE
+            canvas.drawCircle(mid, mid, mid - 3f * density, paint)
+        } finally {
+            output.unlockCanvasAndPost(canvas)
+        }
+        lastStyle = confirmed
+    }
+
     fun show(point: TapPoint, confirmed: Boolean = false, finished: Boolean = false) {
         if (finished) stopPlayback()
         val sc = layer ?: return
         val id = ticket
         val frame = state.update(id, point, confirmed) ?: return
         try {
-            if (lastStyle != confirmed) {
-                val output = surface ?: return
-                val canvas = output.lockCanvas(null)
-                try {
-                    canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.STROKE
-                        if (!confirmed) pathEffect = DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
-                    }
-                    val mid = radius.toFloat()
-                    paint.strokeWidth = 5f * density
-                    paint.color = 0xE61C2230.toInt()
-                    canvas.drawCircle(mid, mid, mid - 3f * density, paint)
-                    paint.strokeWidth = 2.5f * density
-                    paint.color = Color.WHITE
-                    canvas.drawCircle(mid, mid, mid - 3f * density, paint)
-                } finally {
-                    output.unlockCanvasAndPost(canvas)
-                }
-                lastStyle = confirmed
-            }
+            if (lastStyle != confirmed) drawIndicator(surface ?: return, confirmed)
             SurfaceControl.Transaction().use {
                 it.setPosition(sc, frame.point.x - radius, frame.point.y - radius)
                     .setVisibility(sc, true).apply()

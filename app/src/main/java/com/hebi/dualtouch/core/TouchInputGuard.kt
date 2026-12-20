@@ -22,6 +22,16 @@ internal class DispatchBudget(
         return DispatchBudget(now, remaining, wait)
     }
 
+    // The first read can lose a child while focus moves to the direct pane.
+    // Only an unsent replica may spend its one recheck on that incomplete tree.
+    fun retryIncompleteReplica(
+        issue: SafetyIssue, layoutVerified: Boolean, recheck: Boolean, now: Long,
+    ): DispatchBudget? {
+        if (recheck || !layoutVerified || issue != SafetyIssue.INPUT_INSPECTION_INCOMPLETE ||
+            now < startedAt || now >= deadline) return null
+        return settleAfterChange(now)
+    }
+
     fun snapshot(generation: DispatchGeneration, now: Long): DispatchSnapshot? =
         if (startedAt >= 0L && now >= startedAt && now < deadline) generation.snapshot(deadline) else null
 

@@ -1664,6 +1664,16 @@ class TouchMirrorService : AccessibilityService() {
         if (!allowDispatch(token) { stop("원래 탭 이후 입력 상태가 바뀌어 자동 탭을 생략했습니다.") }) return
         when {
             issue != null -> {
+                val retry = budget.retryIncompleteReplica(issue, inspection.verifiedReplicaLayout,
+                    recheck, SystemClock.uptimeMillis())
+                if (retry != null) {
+                    // The direct gesture already completed. Discard the partial tree and
+                    // validate both panes from scratch before any replica submission.
+                    if (inspectionDiagnosticsEnabled) android.util.Log.i("DualTouchInspection",
+                        "replica recheck=incomplete_tree")
+                    waitForReplicaWindowSettle(replica, token, retry, recheck = true)
+                    return
+                }
                 logDispatchBlock(if (recheck) "replica_recheck" else "replica", issue.name)
                 stopForInspection(issue)
             }
@@ -2050,6 +2060,7 @@ class TouchMirrorService : AccessibilityService() {
         val assessment: SafetyAssessment,
         private val windows: List<ReadWindow>,
         private val metadata: List<ObservedWindow>,
+        val verifiedReplicaLayout: Boolean = false,
     ) {
         fun windowFor(tap: WindowTap): AccessibilityWindowInfo? = windows.singleOrNull {
             it.metadata.layer == WindowLayer.APPLICATION &&
@@ -2440,6 +2451,7 @@ class TouchMirrorService : AccessibilityService() {
             return WindowInspection(SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR), emptyList(), emptyList())
         }
         val environment = readWindowEnvironment(use = use, validUntil = deadline, approval = approval,
+            refreshWindows = use == InspectionUse.REPLICA_RECHECK,
             thumbMode = thumbMode, attached = attached, active = active)
             ?: return WindowInspection(SafetyAssessment(null, if (SystemClock.uptimeMillis() >= deadline) {
                 SafetyIssue.TAP_DELIVERY_TIMEOUT
@@ -2453,7 +2465,8 @@ class TouchMirrorService : AccessibilityService() {
         }
         val assessment = WindowSafetyPolicy.enforceReadDeadline(assessed, expired)
         if (expired) return WindowInspection(assessment, emptyList(), emptyList())
-        return WindowInspection(assessment, snapshots, visible)
+        return WindowInspection(assessment, snapshots, visible, verifiedReplicaLayout =
+            thumbMode && use == InspectionUse.REPLICA && environment.deniedLayout == null)
     }
 
     private fun inspectApprovedLayout(use: InspectionUse = InspectionUse.OTHER): SafetyAssessment =
