@@ -86,25 +86,4 @@ class CoordinateInputTest {
         assertEquals(ReplicaResult.CHANGED, handoff.finishRead(fresh, generation, 1_350, true))
         assertEquals(2, queries)
     }
-
-    @Test fun preferLiveUnlessUserExplicitlySelectedCoordinates() {
-        val contact = DragDispatcher()
-        assertTrue(contact.shouldResolveLiveControls())
-        assertFalse(contact.shouldResolveLiveControls(false))
-        assertTrue(contact.shouldResolveLiveControls(true))
-        assertTrue(contact.beginReplay())
-        assertFalse(contact.shouldResolveLiveControls(true))
-    }
-
-    @Test fun partialLiveFailureCannotReplayOrForceTheNextContactIntoDelayedMode() {
-        val first = GestureTracker(TapPoint(40f, 50f), 100L, 8).route
-        assertTrue(first.beginLive())
-        first.reject()
-        assertFalse(first.beginReplay())
-        assertFalse(first.shouldResolveLiveControls(true))
-        val next = GestureTracker(TapPoint(40f, 50f), 200L, 8).route
-        assertTrue(next.shouldResolveLiveControls(true))
-        assertTrue(next.beginLive())
-        assertFalse(next.beginReplay())
-    }
 }

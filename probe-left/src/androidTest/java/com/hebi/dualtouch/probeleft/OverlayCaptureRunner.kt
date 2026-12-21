@@ -64,8 +64,6 @@ class OverlayCaptureRunner : Instrumentation() {
     private val captures = JSONArray()
     private val observations = JSONArray()
     private var dragTrial = false
-    private var liveSeries = false
-    private var coordinateTrial = false
     private var selectedRunDurationSeconds: Int? = null
     private val localTrial get() = scenario in LOCAL_DIRECTIONS
     private val touchTrial get() = localTrial || scenario == VERTICAL_TOUCH
@@ -77,9 +75,6 @@ class OverlayCaptureRunner : Instrumentation() {
         scenario = arguments?.getString("scenario").orEmpty()
         trial = arguments?.getString("trial").orEmpty()
         dragTrial = arguments?.getString("dragTrial") == "true"
-        liveSeries = dragTrial && arguments?.getString("liveSeries") == "true"
-        coordinateTrial = dragTrial && arguments?.getString("coordinateTrial") == "true"
-        check(!liveSeries || !coordinateTrial)
         start()
     }
 
@@ -646,14 +641,6 @@ class OverlayCaptureRunner : Instrumentation() {
         }
         selectedRunDurationSeconds = if (selected.text == "20초") 20 else 0
         observations.put(JSONObject().put("selected_run_duration_seconds", selectedRunDurationSeconds))
-        stage = "verify live-first default and select the requested drag mode"
-        fun VisibleNode.liveSwitch() = pkg == APP && text == "실시간 드래그 시도" && enabled && clickable
-        val live = awaitWithScroll(APP, "drag mode switch") { it.liveSwitch() }
-        if (freshInstall) check(live.checked) { "Live dragging must be preferred by default" }
-        val wanted = !coordinateTrial
-        if (live.checked != wanted) tap(live)
-        awaitNode("selected drag mode") { it.liveSwitch() && it.checked == wanted }
-        observations.put(JSONObject().put("live_drag_preferred", wanted))
         shell("input keyevent KEYCODE_BACK")
         awaitNode("home after duration selection") { it.pkg == APP && it.text == "현재 상태" }
     }
@@ -1500,19 +1487,17 @@ class OverlayCaptureRunner : Instrumentation() {
 
     private fun VisibleNode.isRunningThumb() = pkg == APP &&
         Regex("(?:[1-9]|1[0-9]|20)초").matches(text) &&
-        description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 남은 시간 $text · 볼륨 아래 긴급 중지") &&
-        !description.contains("지연 방식")
+        description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 남은 시간 $text · 볼륨 아래 긴급 중지")
 
     private fun VisibleNode.isUnlimitedThumb() = pkg == APP &&
-        text == (if (coordinateTrial) "실행 중\n지연" else "실행 중") &&
-        description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 시간 제한 없음 · 볼륨 아래 긴급 중지") &&
-        description.contains("지연 방식") == coordinateTrial
+        text == "실행 중" &&
+        description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 시간 제한 없음 · 볼륨 아래 긴급 중지")
 
     private fun startSession(): VisibleNode {
         requireSplit()
         check(selectedRunDurationSeconds == if (dragTrial) 0 else 20) { "Duration not selected in settings" }
         tap(awaitNode("manual start after connection") { it.isNativeAction(START) })
-        val running = awaitNode("actual active duration and drag mode or safety block", 7000) {
+        val running = awaitNode("actual active duration or safety block", 7000) {
             it.isBlockedThumb() || (if (dragTrial) it.isUnlimitedThumb() else it.isRunningThumb())
         }
         check(!running.isBlockedThumb()) { "Start blocked: " + running.description }
@@ -1885,7 +1870,7 @@ class OverlayCaptureRunner : Instrumentation() {
         if (dragTrial) {
             stage = "unlimited drag"
             startSession()
-            verifyDragTrial(automation, output, observations, source, liveSeries, coordinateTrial, ::sendDragRequest)
+            verifyDragTrial(automation, output, observations, source, ::sendDragRequest)
             return
         }
         if (touchTrial) {

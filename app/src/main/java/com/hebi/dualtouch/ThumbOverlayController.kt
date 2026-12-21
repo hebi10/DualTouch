@@ -18,7 +18,6 @@ import com.hebi.dualtouch.core.ThumbMenuAction
 import com.hebi.dualtouch.core.ThumbMenuActions
 import com.hebi.dualtouch.core.ThumbMenuState
 import com.hebi.dualtouch.core.ThumbUiState
-import com.hebi.dualtouch.core.withDragMode
 import java.util.Locale
 import android.view.Gravity
 import android.view.MotionEvent
@@ -400,7 +399,6 @@ internal class ThumbOverlayController(
     private val onCalibrationReset: (WindowPair, TouchSide) -> Boolean,
     private val onMenuVisibilityChanged: (Boolean) -> Unit,
     private val onCalibrationDismissed: (allowRetry: Boolean) -> Boolean,
-    private val delayedDragProvider: () -> Boolean = { true },
 ) {
     private data class Marker(
         val view: TextView,
@@ -516,13 +514,11 @@ internal class ThumbOverlayController(
             else -> stateProvider()
         }
         val running = runningProvider()
-        val delayed = delayedDragProvider()
         thumb?.view?.let { view ->
-            val display = state.withDragMode(running, delayed)
-            if (view.text.toString() != display.label) {
-                val multiline = '\n' in display.label
+            if (view.text.toString() != state.label) {
+                val multiline = '\n' in state.label
                 view.setPadding(dp(if (multiline) 8 else 4), 0, dp(if (multiline) 8 else 4), 0)
-                view.text = display.label
+                view.text = state.label
             }
             val action = when {
                 calibrating -> "영점 편집 중에는 메뉴가 잠깁니다."
@@ -530,7 +526,7 @@ internal class ThumbOverlayController(
                 running -> "누르면 메뉴를 엽니다."
                 else -> "누르면 메뉴를 엽니다. 끌어서 옮길 수 있습니다."
             }
-            val description = "DualTouch 플로팅 버튼. ${display.description.trimEnd('.')}. $action".trimEnd()
+            val description = "DualTouch 플로팅 버튼. ${state.description.trimEnd('.')}. $action".trimEnd()
             if (view.contentDescription?.toString() != description) view.contentDescription = description
         }
         menuStateLabel?.let { label ->
@@ -559,7 +555,7 @@ internal class ThumbOverlayController(
         }
         menuControls?.let { renderMenuControls(it, menuState(state.recovery)) }
         menuDragHint?.let { hint ->
-            hint.visibility = if ((!running || delayed) && state.recovery != InputRecovery.ACCESSIBILITY_SETTINGS) {
+            hint.visibility = if (state.recovery != InputRecovery.ACCESSIBILITY_SETTINGS) {
                 View.VISIBLE
             } else View.GONE
         }
@@ -718,7 +714,7 @@ internal class ThumbOverlayController(
         }.also { column.addView(it, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT) }
         menuControls = UiKit.column(context).also { UiKit.add(column, it, topDp = 4) }
         menuDragHint = UiKit.text(context, palette,
-            "탭과 지연 방식의 드래그는 손을 떼면 두 창에 함께 보냅니다.",
+            "탭과 드래그는 손을 떼면 두 창에 함께 보냅니다.",
             13f, secondary = true).also { UiKit.add(column, it, topDp = 8) }
         if (runFailure != null) addWindowFeedback(column, runFailure, runFailure)
         updateThumbState()

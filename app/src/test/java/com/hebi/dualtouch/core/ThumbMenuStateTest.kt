@@ -100,17 +100,4 @@ class ThumbMenuStateTest {
         assertTrue(menu.show(timed))
         assertTrue(menu.consume(timed, timed))
     }
-
-    @Test fun delayedModePreservesTimeAndRunStatusWithoutChangingIdleOrRealtime() {
-        for (label in listOf("실행 중", "19초", "5분")) {
-            val active = ThumbUiState(label, "실행 중 · 남은 시간 19초")
-            val delayed = active.withDragMode(running = true, delayed = true)
-            assertEquals("$label\n지연", delayed.label)
-            assertTrue(delayed.description.startsWith(active.description))
-            assertTrue(delayed.description.contains("지연 방식"))
-            assertEquals(active, active.withDragMode(running = true, delayed = false))
-        }
-        val idle = ThumbUiState("대기", "연결됨 · 실행 대기")
-        assertEquals(idle, idle.withDragMode(running = false, delayed = true))
-    }
 }
