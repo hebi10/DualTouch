@@ -2,7 +2,6 @@ package com.hebi.dualtouch
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.hebi.dualtouch.core.DragDispatcher
 
 private const val DISCLOSURE_VERSION = 6
 
@@ -84,10 +83,6 @@ class AppearanceSettings internal constructor(private val preferences: SharedPre
     var runDurationSeconds: Int
         get() = RunDurations.normalize(preferences.all["run_duration_seconds"] as? Int)
         set(value) { preferences.edit().putInt("run_duration_seconds", RunDurations.normalize(value)).apply() }
-
-    var tryLiveDrag: Boolean
-        get() = preferences.getBoolean("try_live_drag", DragDispatcher.PREFER_LIVE)
-        set(value) { preferences.edit().putBoolean("try_live_drag", value).apply() }
 
     var showTouchIndicator: Boolean
         get() = preferences.getBoolean("show_touch_indicator", true)

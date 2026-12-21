@@ -103,20 +103,19 @@ private fun UiAutomation.snapshot(): Snapshot {
     return Snapshot(panes, checkNotNull(thumb) { "Controller disappeared" }, running)
 }
 
-/** Derive both endpoints from live controls. The coordinates only travel in the host's private pipe. */
+/** Locate the fixture endpoints. The coordinates only travel in the host's private pipe. */
 private fun Snapshot.request(id: Int, target: String, source: String): String {
     check(running)
     val (direct, replica) = panes
     val area = direct.controls.getValue(target).bounds
     val x = if (target == PAD) area.left + area.width() / 4 else area.centerX()
-    val backwards = negativeStep(id)
-    val y = if (target == LIST) area.top + (if (backwards) 1 else 3) * area.height() / 4 else area.centerY()
+    val y = if (target == LIST) area.top + 3 * area.height() / 4 else area.centerY()
     val dx = when (target) {
-        SLIDER -> if (backwards) -area.width() / 4 else area.width() / 4
+        SLIDER -> area.width() / 4
         PAD -> area.width() / 2
         else -> 0
     }
-    val dy = if (target == LIST) area.height() / (if (backwards) 2 else -2) else 0
+    val dy = if (target == LIST) -area.height() / 2 else 0
     val a = direct.bounds
     val b = replica.bounds
     fun projectX(value: Int) = b.left + (value - a.left) * b.width() / a.width()
@@ -133,9 +132,7 @@ private fun Snapshot.request(id: Int, target: String, source: String): String {
         .put("id", id).put("x", x).put("y", y).put("dx", dx).put("dy", dy).toString()
 }
 
-private fun negativeStep(step: Int) = step >= 6 && ((step - 6) / 2) % 2 == 0
-
-private fun Pane.verifyChange(previous: Pane, target: String, step: Int, requested: Long, coordinates: Boolean): Change {
+private fun Pane.verifyChange(previous: Pane, target: String, step: Int, requested: Long): Change {
     check(id == previous.id && owner == previous.owner && bounds == previous.bounds) { "Probe identity changed" }
     check(controls - target == previous.controls - target) { "A different probe control changed" }
     val before = previous.controls.getValue(target)
@@ -145,10 +142,9 @@ private fun Pane.verifyChange(previous: Pane, target: String, step: Int, request
         "No fresh change from the requested control"
     }
     val valid = when (target) {
-        // Only coordinate replay produces a DOWN. No replay after a live action.
         SLIDER, LIST -> after["moves"] >= before["moves"] + 2 &&
-            (if (negativeStep(step)) after["value"] < before["value"] else after["value"] > before["value"]) &&
-            after["downs"] == before["downs"] + (if (coordinates) 1L else 0L)
+            after["value"] > before["value"] &&
+            after["downs"] == before["downs"] + 1
         PAD -> after["moves"] > before["moves"] &&
             after["started"] == before["started"] + 1 && after["ended"] == before["ended"] + 1 &&
             after["cancelled"] == before["cancelled"] && after["taps"] == before["taps"] &&
@@ -157,10 +153,6 @@ private fun Pane.verifyChange(previous: Pane, target: String, step: Int, request
         else -> false
     }
     check(valid) { "Missing, repeated or cancelled probe input for $target" }
-    if (!coordinates && (target == SLIDER || target == LIST)) {
-        check(touches == previous.touches) { "Extra touch during a live operation" }
-        return Change(firstChange)
-    }
     check(touches.downs == previous.touches.downs + 1 && touches.ups == previous.touches.ups + 1 &&
         touches.invalid == 0L && touches.downMs in requested..firstChange &&
         touches.upMs > touches.downMs && touches.upMs <= SystemClock.uptimeMillis()) {
@@ -249,8 +241,6 @@ internal fun verifyDragTrial(
     output: File,
     observations: JSONArray,
     source: String,
-    liveSeries: Boolean,
-    coordinates: Boolean,
     sendDragRequest: (String) -> Unit,
 ) {
     check(output.isDirectory && Build.VERSION.SDK_INT == 36)
@@ -266,16 +256,15 @@ internal fun verifyDragTrial(
     observations.put(JSONObject().put("unlimited_verified", true)
         .put("unlimited_elapsed_ms", SystemClock.uptimeMillis() - start))
 
-    val steps = mutableListOf(SLIDER, LIST, PAD, PAD, TAP)
-    if (liveSeries) repeat(15) { steps.addAll(listOf(SLIDER, LIST)) }
+    val steps = listOf(SLIDER, LIST, PAD, PAD, TAP)
     for ((index, target) in steps.withIndex()) {
         val id = index + 1
         val request = previous.request(id, target, source)
         val requested = SystemClock.uptimeMillis()
         sendDragRequest(request)
         if (target == TAP) automation.checkRing(previous, output, observations)
-        // Avoid competing reads during live updates and paired gesture delivery.
-        SystemClock.sleep(if (target == PAD || (coordinates && target != TAP)) 5_000 else 3_000)
+        // Avoid competing reads during paired gesture delivery.
+        SystemClock.sleep(if (target != TAP) 5_000 else 3_000)
         var current = automation.snapshot()
         while ((!current.running || current.panes.any { it.controls.getValue(target)["first"] < requested }) &&
             SystemClock.uptimeMillis() - requested < 15_000) {
@@ -284,7 +273,7 @@ internal fun verifyDragTrial(
         }
         check(current.running) { "Session did not resume after step $id" }
         val (direct, replica) = current.panes.zip(previous.panes).map { (now, before) ->
-            now.verifyChange(before, target, id, requested, coordinates)
+            now.verifyChange(before, target, id, requested)
         }
         SystemClock.sleep(1_500)
         check(automation.snapshot() == current) { "Extra input or changed split after step $id" }

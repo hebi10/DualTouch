@@ -207,11 +207,6 @@ class SettingsActivity : Activity() {
         UiKit.add(card, UiKit.text(this, palette,
             "점선 원은 보낼 위치, 실선 원은 전송을 마친 위치입니다. 표시를 꺼도 터치는 전달됩니다.",
             14f, secondary = true), topDp = 4)
-        addDivider(card)
-        UiKit.add(card, optionSwitch("실시간 드래그 시도", store.tryLiveDrag) { store.tryLiveDrag = it })
-        UiKit.add(card, UiKit.text(this, palette,
-            "두 앱이 지원하는 슬라이더와 스크롤은 손가락을 따라 움직입니다. 탭과 그 밖의 드래그는 손을 떼면 두 창에 함께 보냅니다. 끄면 다음 실행부터 좌표만 사용합니다.",
-            14f, secondary = true), topDp = 4)
     }
 
     private fun optionSwitch(label: String, selected: Boolean, change: (Boolean) -> Unit) =

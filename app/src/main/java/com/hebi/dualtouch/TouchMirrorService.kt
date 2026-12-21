@@ -210,8 +210,6 @@ class TouchMirrorService : AccessibilityService() {
     private var contact: ThumbContact? = null
     private var pendingDrag: ReplayPlan? = null
     private var abortContinuation: (() -> Unit)? = null
-    private var delayedDrag = true
-    private var liveOptIn = false
     private var activeWindowPair: WindowPair? = null
     private var overlay: ThumbOverlayController? = null
     private var sourceSide = TouchSide.LEFT
@@ -320,8 +318,6 @@ class TouchMirrorService : AccessibilityService() {
             // The start request runs after the menu has been removed. The
             // fresh inspection above authorizes this transition on this thread.
             menuPaused = false
-            liveOptIn = preferences.tryLiveDrag
-            delayedDrag = !liveOptIn
             startInputTimeout()
             if (!setCapture(true, startEdges)) {
                 if (armed) stop("접근성 입력을 준비할 수 없어 중지했습니다.")
@@ -716,7 +712,6 @@ class TouchMirrorService : AccessibilityService() {
             runningProvider = { thumbRunning },
             connectedPairProvider = { connectedPair },
             stateProvider = ::thumbUiState,
-            delayedDragProvider = { delayedDrag },
             calibrationProvider = calibration::offsetFor,
             calibrationSavedProvider = calibration::hasSaved,
             onRunRequest = ::requestThumbRunning,
@@ -786,7 +781,7 @@ class TouchMirrorService : AccessibilityService() {
             return false
         }
         if (selectedMode == MirrorMode.THUMB) return showFloatingControl()
-        if (armed || gestureFlight.pending || captureFaulted) return false
+        if (!BuildConfig.DEBUG || armed || gestureFlight.pending || captureFaulted) return false
         invalidateDispatch()
         mode = selectedMode
         sourceSide = runCatching {
@@ -1176,11 +1171,6 @@ class TouchMirrorService : AccessibilityService() {
         val mirrored = start.window == pair.source(sourceSide)
         val target = pair.target(sourceSide)
         val offset = calibration.offsetFor(pair, sourceSide)
-        var resolved = false
-        var directControl: LiveDrag? = null
-        var replicaControl: LiveDrag? = null
-        var lastApplied = start.point
-        var lastAppliedAt = 0L
         private var controlBounds = overlay?.controlBounds()
 
         fun map(p: TapPoint) = if (!mirrored) null else CoordinateMapper.map(
@@ -1202,8 +1192,6 @@ class TouchMirrorService : AccessibilityService() {
 
         fun discard() {
             tracker.route.reject()
-            directControl = null
-            replicaControl = null
             indicator.clear()
         }
 
@@ -1251,111 +1239,21 @@ class TouchMirrorService : AccessibilityService() {
                 discard()
                 return
             }
-            var initial: WindowInspection? = null
-            if (!resolved && !up && tracker.route.shouldResolveLiveControls(liveOptIn)) {
-                resolved = true
-                initial = freshInspection() ?: return
-                resolveControls(current, mapped, initial)
-                if (tracker.route.rejected || !dispatchGeneration.valid(token)) return
-            }
-            val control = directControl
-            if (control == null) {
-                showDelayedMode(true)
-                preview(current)
-                if (!up || !tracker.route.beginReplay()) return
-                val path = tracker.path()
-                val other = if (mirrored) path.mappedPath(
-                    start.window.bounds, target.bounds, safeTapInset, offset,
-                ) ?: return discard() else null
-                pendingDrag = tracker.replayPlan(other) ?: run {
-                    discard()
-                    android.widget.Toast.makeText(this@TouchMirrorService,
-                        "탭으로 처리될 수 있어요. 조금 더 길게 끌어 주세요.", android.widget.Toast.LENGTH_SHORT).show()
-                    return
-                }
-                // Verify both paths in one inspection, as for a paired tap.
-                handleTap(start.point, start.point, DispatchBudget(SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS))
+            preview(current)
+            if (!up || !tracker.route.beginReplay()) return
+            val path = tracker.path()
+            val other = if (mirrored) path.mappedPath(
+                start.window.bounds, target.bounds, safeTapInset, offset,
+            ) ?: return discard() else null
+            pendingDrag = tracker.replayPlan(other) ?: run {
+                discard()
+                android.widget.Toast.makeText(this@TouchMirrorService,
+                    "탭으로 처리될 수 있어요. 조금 더 길게 끌어 주세요.", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
-
-            if (!up && SystemClock.uptimeMillis() - lastAppliedAt < 16L) return
-            if (current != lastApplied) {
-                val inspection = initial ?: freshInspection() ?: return
-                val other = replicaControl
-                val previous = map(lastApplied)
-                if (!inspection.clearTrace(start, listOf(lastApplied, current), captureEdges) ||
-                    (mirrored && (previous == null || mapped == null || other == null ||
-                        !inspection.clearTrace(WindowTap(target, previous), listOf(previous, mapped), captureEdges)))) {
-                    discard()
-                    return
-                }
-                val ready = control.valid() && other?.valid() != false
-                if (!ready && tracker.route.canReplay) {
-                    // No action was attempted. Fall back for this contact only.
-                    directControl = null
-                    replicaControl = null
-                    drag(segment, up)
-                    return
-                }
-                if (!ready || !checkCaptureConditions(token) || !tracker.route.beginLive() ||
-                    !control.move(lastApplied, current) ||
-                    (other != null && (previous == null || mapped == null || !other.valid() ||
-                        freshInspection()?.clearTrace(WindowTap(target, previous), listOf(previous, mapped), captureEdges) != true ||
-                        !checkCaptureConditions(token) || !other.move(previous, mapped)))) {
-                    discard()
-                    if (dispatchGeneration.valid(token)) {
-                        if (inspectionDiagnosticsEnabled) android.util.Log.i("DualTouchInspection", "live contact=interrupted")
-                        showDelayedMode(true)
-                        android.widget.Toast.makeText(this@TouchMirrorService,
-                            "한쪽만 움직였을 수 있어요. 두 창을 확인한 뒤 새로 드래그해 주세요.",
-                            android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                    return
-                }
-                lastApplied = current
-                lastAppliedAt = SystemClock.uptimeMillis()
-                showDelayedMode(false)
-            }
-            if (mapped != null && tracker.route.live) indicator.show(mapped, confirmed = true, finished = up)
-            else if (up) indicator.clear()
+            // Verify both paths in one inspection, as for a paired tap.
+            handleTap(start.point, start.point, DispatchBudget(SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS))
         }
-
-        private fun freshInspection(): WindowInspection? {
-            if (!checkCaptureConditions(token)) return null
-            val deadline = SystemClock.uptimeMillis() + INSPECTION_BUDGET_MS
-            val inspection = inspectWindows(InspectionUse.DIRECT, deadline)
-            if (!checkCaptureConditions(token)) return null
-            activePairIssue(inspection.assessment)?.let {
-                discard()
-                stopForInspection(it)
-                return null
-            }
-            return inspection
-        }
-
-        private fun resolveControls(current: TapPoint, mapped: TapPoint?, inspection: WindowInspection) {
-            val rtl = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
-            val budget = LiveDrag.LookupBudget()
-            fun find(tap: WindowTap, next: TapPoint): LiveDrag? {
-                if (!budget.active() || !inspection.canReach(tap, captureEdges)) return null
-                val root = try { inspection.windowFor(tap)?.getRoot(0) } catch (_: RuntimeException) { null }
-                return LiveDrag.find(root, tap, next, rtl, budget)
-            }
-            val first = find(start, current) ?: return
-            if (mirrored) {
-                val origin = map(start.point) ?: return
-                val second = find(WindowTap(target, origin), mapped ?: return) ?: return
-                if (first.kind != second.kind) return
-                replicaControl = second
-            }
-            if (budget.active()) directControl = first
-        }
-    }
-
-    private fun showDelayedMode(delayed: Boolean) {
-        if (delayedDrag == delayed) return
-        delayedDrag = delayed
-        overlay?.updateThumbState()
     }
 
     private fun trackThumb(event: MotionEvent, point: TapPoint) {

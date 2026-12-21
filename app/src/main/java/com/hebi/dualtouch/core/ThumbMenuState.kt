@@ -59,9 +59,3 @@ internal class ThumbMenuActions {
         visible = null
     }
 }
-
-internal fun ThumbUiState.withDragMode(running: Boolean, delayed: Boolean): ThumbUiState =
-    if (running && delayed) copy(
-        label = "$label\n지연",
-        description = "${description.trimEnd('.')}. 지연 방식은 손을 뗀 뒤 드래그를 전달합니다.",
-    ) else this
