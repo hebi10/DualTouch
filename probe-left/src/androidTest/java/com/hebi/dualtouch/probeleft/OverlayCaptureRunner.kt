@@ -776,7 +776,7 @@ class OverlayCaptureRunner : Instrumentation() {
             controls.any { it.isNativeAction("변경") } && controls.any { it.isNativeAction("영점 조절") } &&
             controls.any { it.text.startsWith("연결됨 · 실행 대기") } &&
             controls.any { it.text == if (selectedRunDurationSeconds == 20) "20초 후 자동 중지" else "시간 제한 없음" } &&
-            controls.any { it.text.contains("지연 방식") } &&
+            controls.any { it.text == "탭과 드래그는 손을 떼면 두 창에 함께 보냅니다." } &&
             controls.none { it.text in CONNECTION_LABELS || it.text in setOf("실행", "중지", "현재 분할 앱 연결") }
     }
 
