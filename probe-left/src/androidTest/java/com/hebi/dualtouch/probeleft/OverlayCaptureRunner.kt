@@ -41,15 +41,15 @@ class OverlayCaptureRunner : Instrumentation() {
         private const val PROBE_ACTIVITY = "com.hebi.dualtouch.probe.ProbeActivity"
         private const val WMSHELL = "dumpsys activity service SystemUIService WMShell"
         private const val VERTICAL_TOUCH = "vertical-touch"
-        private const val UPPER_TO_LOWER = "위쪽 직접 → 아래쪽 자동 연결"
+        private const val UPPER_TO_LOWER = "위쪽 조작 → 아래쪽 전달"
         private const val CENTER = "중앙"
         private const val DUPLICATE_OBSERVATION_MS = 1500L
         private const val PROBE_CYCLES = 2
         private val LOCAL_DIRECTIONS = mapOf(
-            "left-to-right" to "왼쪽 직접 → 오른쪽 자동 연결",
-            "right-to-left" to "오른쪽 직접 → 왼쪽 자동 연결",
+            "left-to-right" to "왼쪽 조작 → 오른쪽 전달",
+            "right-to-left" to "오른쪽 조작 → 왼쪽 전달",
             "top-to-bottom" to UPPER_TO_LOWER,
-            "bottom-to-top" to "아래쪽 직접 → 위쪽 자동 연결",
+            "bottom-to-top" to "아래쪽 조작 → 위쪽 전달",
         )
         private const val START = "연결 후 실행"
         private val CONNECTION_LABELS = setOf("좌우 선택과 앱 연결", "상하 선택과 앱 연결")
@@ -117,7 +117,13 @@ class OverlayCaptureRunner : Instrumentation() {
             runCapture()
         } catch (failure: Exception) {
             error = "$stage: ${failure.message ?: failure.javaClass.simpleName}"
-            if (dragTrial) observations.put(JSONObject().put("failed_stage", stage))
+            if (dragTrial) {
+                val frame = failure.stackTrace.firstOrNull {
+                    it.fileName == "OverlayCaptureRunner.kt" || it.fileName == "DragTrial.kt"
+                }
+                observations.put(JSONObject().put("failed_stage", stage)
+                    .put("failure_source", frame?.fileName).put("failure_line", frame?.lineNumber))
+            }
             if (::automation.isInitialized && !dragTrial) {
                 runCatching {
                     observations.put(JSONObject().put("failed_stage", stage)
@@ -548,7 +554,7 @@ class OverlayCaptureRunner : Instrumentation() {
     }
 
     private fun openActualServiceDetails() {
-        val services = setOf("DualTouch 실험 서비스", "DualTouch POC")
+        val services = setOf("DualTouch")
         val categories = setOf("Downloaded apps", "Installed apps", "Installed services",
             "설치된 앱", "설치된 서비스", "다운로드한 앱")
         var categoryOpened = false
@@ -753,7 +759,7 @@ class OverlayCaptureRunner : Instrumentation() {
         val toggle = awaitNode("DualTouch service-specific switch", 12000) {
             it.pkg == SETTINGS && (
                 it.text.startsWith("Use DualTouch") ||
-                it.text.startsWith("DualTouch 실험 서비스 사용")
+                it.text.startsWith("DualTouch 사용")
             )
         }
         check(clickSettingsControl(setOf(toggle.text))) { "Actual service switch action was rejected" }
@@ -790,7 +796,7 @@ class OverlayCaptureRunner : Instrumentation() {
     private fun awaitReadyMenu(direction: String) {
         waitFor("approved idle menu with a new explicit start action") {
             val nodes = visibleNodes()
-            nodes.hasReadyMenu() && nodes.any { it.pkg == APP && it.text == direction.removeSuffix(" 연결") }
+            nodes.hasReadyMenu() && nodes.any { it.pkg == APP && it.text == direction }
         }
     }
 
@@ -815,7 +821,7 @@ class OverlayCaptureRunner : Instrumentation() {
         val valid = when (name) {
             "DES-06-thumb-ready" -> thumb?.isReadyThumb() == true && nodes.menuClosed()
             "DES-07-thumb-menu" -> nodes.hasReadyMenu()
-            "DES-08-pair-selection" -> text("현재 분할 앱 연결") && nodes.any { it.text.contains(LEFT) } && nodes.any { it.text.contains(RIGHT) } && nodes.any { it.text.endsWith("자동 연결") }
+            "DES-08-pair-selection" -> text("현재 분할 앱 연결") && nodes.any { it.text.contains(LEFT) } && nodes.any { it.text.contains(RIGHT) } && nodes.any { it.text in LOCAL_DIRECTIONS.values }
             "DES-09-thumb-running" -> thumb?.isRunningThumb() == true
             "DES-10-calibration" -> text("영점 조절") &&
                 nodes.any { it.text == "직접" && it.description.startsWith("직접 터치 보정점") } &&
@@ -899,7 +905,7 @@ class OverlayCaptureRunner : Instrumentation() {
             setOf(LOCAL_DIRECTIONS.getValue(scenario))
         } else if (usesVerticalSplit) {
             setOf(UPPER_TO_LOWER)
-        } else setOf("왼쪽 직접 → 오른쪽 자동 연결", UPPER_TO_LOWER)
+        } else setOf("왼쪽 조작 → 오른쪽 전달", UPPER_TO_LOWER)
         val attempts = if (scenario == VERTICAL_TOUCH || scenario == "home-return") 1 else 3
         repeat(attempts) { attempt ->
             requireSplit()
@@ -1026,7 +1032,7 @@ class OverlayCaptureRunner : Instrumentation() {
                 it.text == LEFT || it.text == "DualTouch Test Left"
             }
             check(automation.windows.any { it.id == blockerId }) { "Fixture dialog disappeared during diagnosis" }
-            check(visibleNodes().none { it.pkg == APP && (it.text.endsWith("자동 연결") ||
+            check(visibleNodes().none { it.pkg == APP && (it.text in LOCAL_DIRECTIONS.values ||
                 it.text in setOf(START, "실행", "중지")) }) {
                 "Window diagnostics must not offer approval with an extra window"
             }
@@ -1125,7 +1131,7 @@ class OverlayCaptureRunner : Instrumentation() {
             awaitNode("approval denial on floating button") { it.isBlockedThumb() }
             val denied = visibleNodes().filter { it.pkg == APP }
             check(denied.any { it.text == "직전 연결 승인 실패" } &&
-                denied.none { it.isReadyThumb() || it.text.endsWith("자동 연결") ||
+                denied.none { it.isReadyThumb() || it.text in LOCAL_DIRECTIONS.values ||
                     it.text in setOf(START, "실행", "중지") })
             check(exactProbeWindows() == original)
             observations.put(JSONObject().put("cycle", cycle).put("complex_sensitive_approval_blocked", true)
@@ -1208,9 +1214,9 @@ class OverlayCaptureRunner : Instrumentation() {
             requireVerticalSplit()
             val labels = pairNodes.map { it.text }
             check(UPPER_TO_LOWER in labels &&
-                "아래쪽 직접 → 위쪽 자동 연결" in labels &&
-                "왼쪽 직접 → 오른쪽 자동 연결" !in labels &&
-                "오른쪽 직접 → 왼쪽 자동 연결" !in labels) {
+                "아래쪽 조작 → 위쪽 전달" in labels &&
+                "왼쪽 조작 → 오른쪽 전달" !in labels &&
+                "오른쪽 조작 → 왼쪽 전달" !in labels) {
                 "Approval choices must match actual upper/lower geometry"
             }
             observations.put(JSONObject().put("vertical_directions_verified", true))
@@ -1727,9 +1733,9 @@ class OverlayCaptureRunner : Instrumentation() {
         val texts = nodes.map { it.text }
         return "현재 상태" in texts && "분할 앱 연결" in texts &&
             "연결 필요" in texts && "연결됨 · 실행 대기" !in texts &&
-            texts.none { it == LEFT || it == RIGHT || it.endsWith("직접 → 오른쪽 자동") ||
-                it.endsWith("직접 → 왼쪽 자동") || it.endsWith("직접 → 위쪽 자동") ||
-                it.endsWith("직접 → 아래쪽 자동") } &&
+            texts.none { it == LEFT || it == RIGHT || it.endsWith("조작 → 오른쪽 전달") ||
+                it.endsWith("조작 → 왼쪽 전달") || it.endsWith("조작 → 위쪽 전달") ||
+                it.endsWith("조작 → 아래쪽 전달") } &&
             nodes.none { it.description.startsWith("DualTouch 플로팅 버튼.") &&
                 it.description.contains("실행 중") }
     }

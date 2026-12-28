@@ -58,6 +58,12 @@ jobs:
             echo 'Restricted permission unexpectedly requested'
             exit 1
           fi
+      - name: Ensure node clicks remain debug-only
+        run: |
+          if grep -rEn 'performAction\(|ACTION_CLICK|ACTION_SET_PROGRESS|ACTION_SCROLL_(FORWARD|BACKWARD)' app/src/main/java app/src/release/java; then
+            echo 'Semantic target actions are forbidden in the user app'
+            exit 1
+          fi
       - name: Lint, unit tests and debug builds
         run: gradle --no-daemon :app:lintDebug :app:lintRelease :app:testDebugUnitTest :app:assembleRelease :app:assembleDebug :probe-left:assembleDebug :probe-right:assembleDebug :probe-left:assembleDebugAndroidTest
       - name: Upload standalone user installation APK

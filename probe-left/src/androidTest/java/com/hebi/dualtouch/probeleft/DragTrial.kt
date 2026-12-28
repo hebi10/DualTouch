@@ -271,6 +271,10 @@ internal fun verifyDragTrial(
             SystemClock.sleep(400)
             current = automation.snapshot()
         }
+        observations.put(JSONObject().put("trial_step", id).put("resumed", current.running)
+            .put("probe_counts", JSONArray(current.panes.map {
+                listOf(it.touches.downs, it.touches.ups, it.touches.invalid, it.controls.getValue(target)["first"])
+            })))
         check(current.running) { "Session did not resume after step $id" }
         val (direct, replica) = current.panes.zip(previous.panes).map { (now, before) ->
             now.verifyChange(before, target, id, requested)
@@ -287,6 +291,33 @@ internal fun verifyDragTrial(
         }
         previous = current
     }
+    for (gap in listOf(250, 150, 100)) {
+        val req = JSONObject(previous.request(5, TAP, source)).put("gap_ms", gap)
+        val requested = SystemClock.uptimeMillis()
+        sendDragRequest(req.toString())
+        SystemClock.sleep(3000)
+        val now = automation.snapshot()
+        observations.put(JSONObject().put("burst_gap_ms", gap)
+            .put("direct_taps", now.panes[0].touches.ups - previous.panes[0].touches.ups)
+            .put("replica_taps", now.panes[1].touches.ups - previous.panes[1].touches.ups))
+        check(now.running) { "Session stopped during the paired tap trial" }
+        now.panes.zip(previous.panes).forEach { (pane, prior) -> pane.verifyTapCount(prior, 2, requested) }
+        check(now.panes.first().touches == now.panes.last().touches)
+        SystemClock.sleep(1500)
+        check(automation.snapshot() == now) { "Late or duplicate gesture after rapid contacts" }
+        previous = now
+    }
+}
+
+private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long) {
+    check(id == before.id && owner == before.owner && bounds == before.bounds)
+    check(controls - TAP == before.controls - TAP)
+    val target = controls.getValue(TAP)
+    val prior = before.controls.getValue(TAP)
+    check(target.bounds == prior.bounds && target["taps"] == prior["taps"] + count &&
+        target["downs"] == prior["downs"] + count && touches.downs == before.touches.downs + count &&
+        touches.ups == before.touches.ups + count && touches.invalid == 0L &&
+        touches.downMs >= requested && touches.upMs >= touches.downMs)
 }
 
 /** After an explicit stop, a fresh tap must reach only the touched test pane. */
@@ -302,6 +333,6 @@ internal fun verifyStoppedTouch(automation: UiAutomation, observations: JSONArra
     SystemClock.sleep(1500)
     val after = automation.snapshot()
     check(!after.running && after.panes.last() == replica)
-    after.panes.first().verifyChange(direct, TAP, 6, requested)
+    after.panes.first().verifyTapCount(direct, 1, requested)
     observations.put(JSONObject().put("single_after_stop_verified", true))
 }

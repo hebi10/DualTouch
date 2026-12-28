@@ -19,7 +19,7 @@ internal class GestureTracker(val origin: TapPoint, val downAt: Long, private va
     fun path(): List<TapPoint> = points.toList()
 
     fun replayPlan(replica: List<TapPoint>?): ReplayPlan? =
-        ReplayPlan.create(path(), replica, sampleTimes, pauses, slop)
+        ReplayPlan.create(path(), replica, sampleTimes, pauses, slop, lastAt - lastMotion)
 
     fun record(point: TapPoint, time: Long, up: Boolean): Contact {
         if (!point.x.isFinite() || !point.y.isFinite() || time < lastAt) return Contact.INVALID

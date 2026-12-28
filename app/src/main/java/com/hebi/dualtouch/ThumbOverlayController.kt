@@ -16,6 +16,7 @@ import android.widget.Toast
 import com.hebi.dualtouch.core.InputRecovery
 import com.hebi.dualtouch.core.ThumbMenuAction
 import com.hebi.dualtouch.core.ThumbMenuActions
+import com.hebi.dualtouch.core.directionLabel
 import com.hebi.dualtouch.core.ThumbMenuState
 import com.hebi.dualtouch.core.ThumbUiState
 import java.util.Locale
@@ -506,6 +507,19 @@ internal class ThumbOverlayController(
         }
     }
 
+    private var inputHint: ThumbUiState? = null
+    private val clearHint = Runnable {
+        inputHint = null
+        updateThumbState()
+    }
+
+    fun showInputHint(label: String, detail: String) {
+        displayHandler.removeCallbacks(clearHint)
+        inputHint = ThumbUiState(label, detail)
+        updateThumbState()
+        displayHandler.postDelayed(clearHint, 1200)
+    }
+
     fun updateThumbState() {
         val state = when {
             pairSearch.approving -> ThumbUiState("확인", "연결 승인 확인 중 · 누르면 취소")
@@ -514,11 +528,13 @@ internal class ThumbOverlayController(
             else -> stateProvider()
         }
         val running = runningProvider()
+        if (!running || menu != null || state.label == "처리 중" || state.recovery != null) inputHint = null
+        val shown = inputHint ?: state
         thumb?.view?.let { view ->
-            if (view.text.toString() != state.label) {
-                val multiline = '\n' in state.label
+            if (view.text.toString() != shown.label) {
+                val multiline = '\n' in shown.label
                 view.setPadding(dp(if (multiline) 8 else 4), 0, dp(if (multiline) 8 else 4), 0)
-                view.text = state.label
+                view.text = shown.label
             }
             val action = when {
                 calibrating -> "영점 편집 중에는 메뉴가 잠깁니다."
@@ -526,7 +542,7 @@ internal class ThumbOverlayController(
                 running -> "누르면 메뉴를 엽니다."
                 else -> "누르면 메뉴를 엽니다. 끌어서 옮길 수 있습니다."
             }
-            val description = "DualTouch 플로팅 버튼. ${state.description.trimEnd('.')}. $action".trimEnd()
+            val description = "DualTouch 플로팅 버튼. ${shown.description.trimEnd('.')}. $action".trimEnd()
             if (view.contentDescription?.toString() != description) view.contentDescription = description
         }
         menuStateLabel?.let { label ->
@@ -675,6 +691,8 @@ internal class ThumbOverlayController(
     }
 
     fun hide() {
+        displayHandler.removeCallbacks(clearHint)
+        inputHint = null
         cancelCalibrationExit()
         cancelPairSearch()
         cancelPairConfirmation()
@@ -930,19 +948,8 @@ internal class ThumbOverlayController(
                     "앱 이름이 보이지 않으면 실제 분할 화면의 $firstLabel·$secondLabel 위치와 대조해 주세요.",
                     12f, secondary = true), bottomDp = 4)
             }
-            addButton(column, if (pair.orientation == SplitOrientation.HORIZONTAL) {
-                "왼쪽 직접 → 오른쪽 자동 연결"
-            } else {
-                "위쪽 직접 → 아래쪽 자동 연결"
-            }) {
-                confirmPair(TouchSide.LEFT, approval)
-            }
-            addButton(column, if (pair.orientation == SplitOrientation.HORIZONTAL) {
-                "오른쪽 직접 → 왼쪽 자동 연결"
-            } else {
-                "아래쪽 직접 → 위쪽 자동 연결"
-            }) {
-                confirmPair(TouchSide.RIGHT, approval)
+            for (side in listOf(TouchSide.LEFT, TouchSide.RIGHT)) {
+                addButton(column, pair.orientation.directionLabel(side)) { confirmPair(side, approval) }
             }
             addNotices()
         }

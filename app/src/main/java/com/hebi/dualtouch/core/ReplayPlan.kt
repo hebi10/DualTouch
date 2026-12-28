@@ -31,16 +31,20 @@ internal class ReplayPlan private constructor(
     companion object {
         fun create(
             direct: List<TapPoint>, replica: List<TapPoint>?,
-            times: List<Long>, pauses: List<Long>, slop: Int,
+            times: List<Long>, pauses: List<Long>, slop: Int, terminalPause: Long = 0L,
         ): ReplayPlan? {
             if (direct.size < 2 || (replica != null && direct.size != replica.size)) return null
             val a = direct.map { it.gesturePixel() }
             val b = replica?.map { it.gesturePixel() }
             fun List<TapPoint>.escaped(i: Int): Boolean =
                 max(abs(get(i).x - first().x), abs(get(i).y - first().y)) > slop
-            // Force a sampled endpoint outside both tap radii, even on a quick return.
-            val escape = (1..a.lastIndex).firstOrNull { a.escaped(it) && b?.escaped(it) != false }
-                ?: return null
+            if (times.size != a.size || pauses.size != a.size || terminalPause < 0) return null
+            // Each pointer must really leave its tap radius. Force both endpoints, even
+            // on an asymmetric split where different axes cross the threshold at different times.
+            val directExit = (1..a.lastIndex).firstOrNull { a.escaped(it) } ?: return null
+            val replicaExit = if (b == null) directExit else
+                (1..b.lastIndex).firstOrNull { b.escaped(it) } ?: return null
+            val escape = minOf(directExit, replicaExit)
             val parts = mutableListOf<ReplayPart>()
             var first = 0
             var elapsed = 0L
@@ -52,12 +56,19 @@ internal class ReplayPlan private constructor(
                     val v = a[i + 1]
                     (p.x - u.x) * (v.x - p.x) + (p.y - u.y) * (v.y - p.y) < 0f
                 }
-                if (i == escape || (i > escape && (i == a.lastIndex || elapsed >= 160 || turn || pauses[i + 1] > 0))) {
-                    val duration = if (first == 0) elapsed.coerceIn(40L, 80L) else elapsed.coerceAtLeast(32L)
+                if (i == directExit || i == replicaExit || (i > escape && (i == a.lastIndex || elapsed >= 160 || turn || pauses[i + 1] > 0))) {
+                    // Do not replay the user's initial stationary hold as a long click.
+                    val duration = if (first == 0) elapsed.coerceIn(40L, if (i == 1) 160L else 80L)
+                        else elapsed.coerceAtLeast(32L)
                     parts.add(ReplayPart(first, i, duration, if (first == 0) 0 else pauses[first + 1]))
                     first = i
                     elapsed = 0L
                 }
+            }
+            if (terminalPause > 0L) {
+                // Keep the existing pointer IDs down until the real dwell elapses.
+                // The last stationary continuation lifts them without a second DOWN.
+                parts.add(ReplayPart(a.lastIndex, a.lastIndex, 1L, terminalPause - 1L))
             }
             return ReplayPlan(direct, replica, parts)
         }

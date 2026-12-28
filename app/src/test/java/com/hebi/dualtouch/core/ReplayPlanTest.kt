@@ -30,6 +30,41 @@ class ReplayPlanTest {
         assertEquals(p(100), plan.direct.last())
     }
 
+    @Test fun terminalDwellIsNotShortenedOrConvertedToANewTap() {
+        val g = GestureTracker(p(100), 0, 8)
+        g.record(p(145), 100, false)
+        g.record(p(145), 300, false)
+        g.record(p(145), 600, true)
+        val plan = requireNotNull(g.replayPlan(listOf(p(700), p(730))))
+        assertEquals(600L, plan.duration)
+        assertEquals(2, plan.parts.size)
+        val last = plan.parts.last()
+        assertEquals(last.first, last.last)
+        assertEquals(plan.parts.first().last, last.first)
+        assertEquals(500L, last.pauseBefore + last.duration)
+        assertFalse(plan.fits(1000, 1600))
+        assertTrue(plan.fits(1000, 1601))
+        assertNull(GestureTracker(p(100), 0, 8).apply { record(p(100), 650, true) }.replayPlan(null))
+    }
+
+    @Test fun asymmetricPanesCanLeaveTheTapRadiusAtDifferentTurns() {
+        val left = listOf(TapPoint(30f, 30f), TapPoint(42f, 30f), TapPoint(30f, 37f))
+        val right = listOf(TapPoint(430f, 30f), TapPoint(438f, 30f), TapPoint(430f, 41f))
+        val plan = requireNotNull(ReplayPlan.create(left, right, listOf(0L, 70L, 140L), List(3) { 0L }, 8))
+        assertEquals(listOf(1, 2), plan.parts.map { it.last })
+        assertEquals(right, plan.replica)
+        assertNull(ReplayPlan.create(left, right.map { it.copy(y = 30f) }, listOf(0L, 70L, 140L), List(3) { 0L }, 8))
+    }
+
+    @Test fun noExtraEndSegmentWhenTheFingerIsMovingOnUp() {
+        val g = GestureTracker(p(100), 0, 8)
+        g.record(p(160), 120, false)
+        g.record(p(240), 200, true)
+        val plan = requireNotNull(g.replayPlan(null))
+        assertTrue(plan.parts.all { it.first < it.last })
+        assertEquals(200L, plan.duration)
+    }
+
     @Test fun pairedPlaybackUsesOneTimelineForBothPanes() {
         val g = GestureTracker(p(100), 0, 8)
         for (i in 1..700) g.record(p(if (i % 2 == 0) 140 else 170), i * 100L, i == 700)

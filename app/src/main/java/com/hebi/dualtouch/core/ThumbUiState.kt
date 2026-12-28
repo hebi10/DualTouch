@@ -5,8 +5,8 @@ private const val START_GUIDANCE = "플로팅 버튼에서 ‘연결 후 실행�
 internal fun SplitOrientation.directionLabel(side: TouchSide): String {
     val first = side == TouchSide.LEFT
     return when (this) {
-        SplitOrientation.HORIZONTAL -> if (first) "왼쪽 직접 → 오른쪽 자동" else "오른쪽 직접 → 왼쪽 자동"
-        SplitOrientation.VERTICAL -> if (first) "위쪽 직접 → 아래쪽 자동" else "아래쪽 직접 → 위쪽 자동"
+        SplitOrientation.HORIZONTAL -> if (first) "왼쪽 조작 → 오른쪽 전달" else "오른쪽 조작 → 왼쪽 전달"
+        SplitOrientation.VERTICAL -> if (first) "위쪽 조작 → 아래쪽 전달" else "아래쪽 조작 → 위쪽 전달"
     }
 }
 

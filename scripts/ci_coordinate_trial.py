@@ -81,9 +81,9 @@ def run():
             if video.poll() is None:
                 split.shell("pkill", "-INT", "screenrecord")
                 video.wait(timeout=12)
-        if video.returncode == 0:
-            with (OUT / "emulator-review.mp4").open("wb") as target:
-                subprocess.run([*split.ADB, "exec-out", "cat", MOVIE], stdout=target, check=True, timeout=60)
+            if video.returncode == 0:
+                with (OUT / "emulator-review.mp4").open("wb") as target:
+                    subprocess.run([*split.ADB, "exec-out", "cat", MOVIE], stdout=target, check=True, timeout=60)
     finally:
         split.shell("am", "force-stop", split.APP)
         split.shell("wm", "user-rotation", "free")
