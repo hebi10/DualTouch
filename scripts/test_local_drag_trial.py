@@ -226,6 +226,21 @@ class DragProofTest(unittest.TestCase):
         self.assertTrue(failure)
         self.assertEqual([item["id"] for item in contacts], [1])
 
+    def test_routing_cases_must_follow_real_bursts_in_order(self):
+        start = [status(request(i)) for i in range(1, 6)]
+        taps = [status(request(5, gap_ms=gap)) for gap in drag.BURST_GAPS]
+        routes = [status(request(5, routing=case)) for case in drag.ROUTING]
+        def fire(data, panel):
+            return {"press_us": 2000, "release_us": 10000}
+        for rows in (start + routes, start + taps + routes[1:], start + taps + routes * 2):
+            self.assertTrue(drag.serve_requests(rows + [b"INSTRUMENTATION_CODE: -1\n"], SOURCE,
+                                               (1080, 2400), [], fire, bursts=[], routing=[]))
+        proof = []
+        self.assertIsNone(drag.serve_requests(start + taps + routes + [b"INSTRUMENTATION_CODE: -1\n"],
+                                              SOURCE, (1080, 2400), [], fire, bursts=[], routing=proof))
+        self.assertEqual([row["case"] for row in proof], list(drag.ROUTING))
+        self.assertTrue(all(set(row) == {"case", "press_us", "release_us"} for row in proof))
+
     def test_raw_bounds_and_failure_payload_cannot_escape_into_the_saved_report(self):
         raw = dict(base_commit=SOURCE, scenario="left-to-right", completed=False,
                    error="probe input (201,401)", android_api=36,

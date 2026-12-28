@@ -1400,14 +1400,13 @@ internal class ThumbOverlayController(
             "세로 (상·하)"
         }
         column.addView(TextView(context).apply {
-            text = "앱 분할 배치: $layoutLabel\n" +
-                "Android에서 분할 방향을 바꾸면 다시 연결하세요."
+            text = context.getString(R.string.calibration_layout, layoutLabel)
             textSize = 13f
             setTextColor(palette.text)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         })
         column.addView(TextView(context).apply {
-            text = "직접점: 두 점 함께 이동\n자동점: 자동점만 이동\n현재 연결 및 선택 방향에만 적용됩니다."
+            setText(R.string.calibration_help)
             textSize = 13f
             setTextColor(palette.text)
             setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -1415,7 +1414,7 @@ internal class ThumbOverlayController(
         UiKit.add(column, UiKit.text(context, palette,
             if (saved) "저장된 영점 있음" else "미보정 · 기본값", 13f, secondary = true))
         val guideNotice = TextView(context).apply {
-            text = "기준선은 표시용입니다. 실제 분할 경계는 이동하지 않습니다."
+            setText(R.string.calibration_guide)
             textSize = 12f
             setTextColor(palette.secondary)
             setPadding(dp(4), dp(8), dp(4), dp(8))
@@ -1423,14 +1422,14 @@ internal class ThumbOverlayController(
         column.addView(guideNotice)
         val axisButton = UiKit.action(context, palette, "", primary = false)
         fun axisLabel() = if (guideAxis == GuideAxis.VERTICAL) "세로 기준선" else "가로 기준선"
-        axisButton.text = "가로/세로 기준선 변경 · " + axisLabel()
+        axisButton.text = context.getString(R.string.calibration_axis, axisLabel())
         column.addView(axisButton)
         val positionLabel = TextView(context).apply {
             textSize = 14f
             setTextColor(palette.text)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
+        positionLabel.text = context.getString(R.string.calibration_position, guidePercent)
         column.addView(positionLabel)
         val positionSlider = SeekBar(context).apply {
             max = CalibrationGuide.MAX_PERCENT - CalibrationGuide.MIN_PERCENT
@@ -1450,12 +1449,12 @@ internal class ThumbOverlayController(
             ))
             if (verifyCalibration(session) && previewGuide(session, next, nextPercent)) {
                 positionSlider.progress = guidePercent - CalibrationGuide.MIN_PERCENT
-                positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
-                axisButton.text = "가로/세로 기준선 변경 · " + axisLabel()
-                guideNotice.text = "기준선 방향 변경됨. 영점 저장 시 반영됩니다."
+                positionLabel.text = context.getString(R.string.calibration_position, guidePercent)
+                axisButton.text = context.getString(R.string.calibration_axis, axisLabel())
+                guideNotice.setText(R.string.calibration_axis_changed)
                 showFeedback()
             } else {
-                guideNotice.text = "보정 범위 또는 창 위치가 유효하지 않습니다."
+                guideNotice.setText(R.string.calibration_invalid)
             }
         }
         val guidePreview = newDragPreview()
@@ -1466,11 +1465,11 @@ internal class ThumbOverlayController(
                 if (!fromUser || !guidePreview.allowUpdate()) return
                 val requested = CalibrationGuide.MIN_PERCENT + progress
                 if (previewGuide(session, guideAxis, requested)) {
-                    positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
-                    guideNotice.text = "기준선 변경됨. 저장 시 반영됩니다."
+                    positionLabel.text = context.getString(R.string.calibration_position, guidePercent)
+                    guideNotice.setText(R.string.calibration_changed)
                 } else {
                     positionSlider.progress = guidePercent - CalibrationGuide.MIN_PERCENT
-                    guideNotice.text = "선택한 기준선은 안전한 보정 영역을 벗어났습니다."
+                    guideNotice.setText(R.string.calibration_outside)
                 }
             }
         })
@@ -1483,8 +1482,8 @@ internal class ThumbOverlayController(
         addButton(column, "중앙 기준선 50%") {
             if (verifyCalibration(session) && previewGuide(session, guideAxis, CalibrationGuide.DEFAULT_PERCENT)) {
                 positionSlider.progress = guidePercent - CalibrationGuide.MIN_PERCENT
-                positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
-                guideNotice.text = "중앙 기준선 50%로 이동했습니다."
+                positionLabel.text = context.getString(R.string.calibration_position, guidePercent)
+                guideNotice.setText(R.string.calibration_centered)
             }
         }
         UiKit.add(column, UiKit.text(context, palette, "자동점 미세 이동", 14f, true), topDp = 12)

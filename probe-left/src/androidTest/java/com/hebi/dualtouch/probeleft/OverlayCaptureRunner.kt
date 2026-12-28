@@ -1232,7 +1232,16 @@ class OverlayCaptureRunner : Instrumentation() {
                 }
                 verifyComplexReapproval(checkNotNull(probeForBlockerCheck), approval.text, original, cycle)
             }
-        } else tap(approval)
+        } else {
+            // Wait for the picker to settle before the only explicit approval.
+            // A new window, moved split or changed direction is a failed trial.
+            val before = exactProbeWindows()
+            automation.waitForIdle(350L, 5_000L)
+            automation.clearCache()
+            val current = awaitNode("stable approval direction") { it.isNativeAction(approval.text) }
+            check(before == exactProbeWindows() && current.bounds == approval.bounds)
+            tap(current)
+        }
 
         stage = "ready thumb and menu"
         val result = awaitNode("actual approval result", 15000) {

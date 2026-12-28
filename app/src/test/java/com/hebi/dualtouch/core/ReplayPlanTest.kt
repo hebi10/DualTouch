@@ -65,6 +65,20 @@ class ReplayPlanTest {
         assertEquals(200L, plan.duration)
     }
 
+    @Test fun continuousPathAvoidsHandoffsButNeverMergesAPauseOrReversal() {
+        val drag = GestureTracker(p(100), 0, 8)
+        for (i in 1..12) drag.record(p(100 + i * 12), i * 100L, false)
+        drag.record(p(244), 1700, true)
+        val plan = requireNotNull(drag.replayPlan(drag.path()))
+        val parts = plan.strokes()
+        assertEquals(listOf(ReplayPart(0, 12, 1200, 0), ReplayPart(12, 12, 1, 499)), parts)
+        assertEquals(plan.duration, parts.sumOf { it.duration + it.pauseBefore })
+        val turning = GestureTracker(p(100), 0, 8)
+        turning.record(p(150), 100, false)
+        turning.record(p(100), 200, true)
+        assertEquals(2, requireNotNull(turning.replayPlan(null)).strokes().size)
+    }
+
     @Test fun pairedPlaybackUsesOneTimelineForBothPanes() {
         val g = GestureTracker(p(100), 0, 8)
         for (i in 1..700) g.record(p(if (i % 2 == 0) 140 else 170), i * 100L, i == 700)

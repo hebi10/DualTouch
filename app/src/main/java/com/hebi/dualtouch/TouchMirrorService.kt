@@ -85,6 +85,7 @@ import com.hebi.dualtouch.core.CoordinateMapper
 import com.hebi.dualtouch.core.ScreenRect
 import com.hebi.dualtouch.core.SplitOrientation
 import com.hebi.dualtouch.core.TapPoint
+import com.hebi.dualtouch.core.TestPackages
 import com.hebi.dualtouch.core.TouchSide
 import com.hebi.dualtouch.core.source
 import com.hebi.dualtouch.core.target
@@ -1746,12 +1747,13 @@ class TouchMirrorService : AccessibilityService() {
         private val tracks: List<List<TapPoint>>,
         private val replicaFocused: Boolean,
     ) {
+        private val motion = plan.strokes()
         private var index = 0
         private val strokes = DragStrokes(tracks, replicaFocused)
-        private val part get() = plan.parts[index]
+        private val part get() = motion[index]
         val duration get() = part.duration
 
-        fun description() = strokes.description(part, index < plan.parts.lastIndex)
+        fun description() = strokes.description(part, index < motion.lastIndex)
 
         fun started() {
             strokes.markerPath?.let { indicator.replay(it, duration) }
@@ -1776,7 +1778,7 @@ class TouchMirrorService : AccessibilityService() {
         }
 
         fun completed(done: (Boolean) -> Unit): Unit {
-            if (index == plan.parts.lastIndex) {
+            if (index == motion.lastIndex) {
                 done(true)
                 return
             }
@@ -2554,6 +2556,12 @@ class TouchMirrorService : AccessibilityService() {
             if (!enabled) contact = null
             tapStart = null
             captureStartedAt = startTime
+            if (BuildConfig.DEBUG && activeWindowPair?.let {
+                    setOf(it.left.packageName, it.right.packageName) == setOf(TestPackages.LEFT, TestPackages.RIGHT)
+                } == true) {
+                // Only session transitions for the two developer probes. Never record user touches.
+                android.util.Log.i("DualTouchProbeQA", "capture=" + enabled + " uptime_ms=" + SystemClock.uptimeMillis())
+            }
             true
         } catch (_: RuntimeException) {
             failCapture()

@@ -4,5 +4,16 @@
     <string name="app_name">DualTouch</string>
     <string name="service_label">DualTouch</string>
     <string name="service_description">현재 사용자가 직접 승인한 두 앱의 창을 확인하고 손을 떼면 같은 상대 위치에 탭과 드래그를 보냅니다. 원본 터치가 취소될 수 있으며 볼륨 아래 버튼으로 중지합니다.</string>
+    <string name="setting_value">%1$d%2$s</string>
+    <string name="calibration_layout">앱 분할 배치: %1$s\nAndroid에서 분할 방향을 바꾸면 다시 연결하세요.</string>
+    <string name="calibration_help">직접점을 옮기면 두 점이 함께 움직입니다.\n자동점을 옮기면 자동점만 움직입니다.\n현재 연결과 선택한 방향에만 적용됩니다.</string>
+    <string name="calibration_guide">기준선은 표시용입니다. 실제 분할 경계는 이동하지 않습니다.</string>
+    <string name="calibration_axis">가로/세로 기준선 변경 · %1$s</string>
+    <string name="calibration_position">중앙 기준선 위치: %1$d%%</string>
+    <string name="calibration_axis_changed">기준선 방향 변경됨. 영점 저장 시 반영됩니다.</string>
+    <string name="calibration_invalid">보정 범위 또는 창 위치가 유효하지 않습니다.</string>
+    <string name="calibration_changed">기준선 변경됨. 저장 시 반영됩니다.</string>
+    <string name="calibration_outside">선택한 기준선은 안전한 보정 영역을 벗어났습니다.</string>
+    <string name="calibration_centered" formatted="false">중앙 기준선 50%로 이동했습니다.</string>
 </resources>
 

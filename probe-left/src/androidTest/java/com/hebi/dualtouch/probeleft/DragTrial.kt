@@ -31,6 +31,7 @@ private data class Widget(val bounds: Rect, val counts: Map<String, Long>, val c
 
 private data class ReceivedTouches(
     val downs: Long, val ups: Long, val invalid: Long, val downMs: Long, val upMs: Long,
+    val priorDown: Long = 0L, val priorUp: Long = 0L,
 )
 private data class Pane(
     val owner: String, val id: Int, val bounds: Rect, val controls: Map<String, Widget>, val touches: ReceivedTouches,
@@ -59,8 +60,8 @@ private fun UiAutomation.snapshot(): Snapshot {
                 check(depth <= 32)
                 if (!node.isVisibleToUser || node.packageName?.toString() != pkg) return
                 if (application) node.extras.getLongArray("dualtouch.probe.contact")?.let {
-                    check(touches == null && it.size == 5) { "Ambiguous pane contact counters" }
-                    touches = ReceivedTouches(it[0], it[1], it[2], it[3], it[4])
+                    check(touches == null && it.size == 7) { "Ambiguous pane contact counters" }
+                    touches = ReceivedTouches(it[0], it[1], it[2], it[3], it[4], it[5], it[6])
                 }
                 val description = node.contentDescription?.toString().orEmpty()
                 val key = description.substringBefore(' ')
@@ -289,6 +290,15 @@ internal fun verifyDragTrial(
         check(direct.downMs == replica.downMs && direct.upMs == replica.upMs) {
             "The two panes received different gesture times at step $id"
         }
+        if (id == 3) {
+            val dwell = current.panes.map {
+                val move = it.controls.getValue(PAD)["lastMotion"]
+                check(move in it.touches.downMs..it.touches.upMs)
+                it.touches.upMs - move
+            }
+            observations.put(JSONObject().put("terminal_dwell_ms", JSONArray(dwell)))
+            check(dwell.all { it >= 480 }) { "Missing 500ms end hold" }
+        }
         previous = current
     }
     for (gap in listOf(250, 150, 100)) {
@@ -302,11 +312,66 @@ internal fun verifyDragTrial(
             .put("replica_taps", now.panes[1].touches.ups - previous.panes[1].touches.ups))
         check(now.running) { "Session stopped during the paired tap trial" }
         now.panes.zip(previous.panes).forEach { (pane, prior) -> pane.verifyTapCount(prior, 2, requested) }
-        check(now.panes.first().touches == now.panes.last().touches)
+        val times = now.panes.first().touches
+        check(times == now.panes.last().touches)
+        check(requested <= times.priorDown && times.priorDown < times.priorUp && times.priorUp < times.downMs &&
+            times.downMs < times.upMs)
+        observations.put(JSONObject().put("paired_tap_times_ms",
+            JSONArray(listOf(times.priorDown, times.priorUp, times.downMs, times.upMs))))
         SystemClock.sleep(1500)
         check(automation.snapshot() == now) { "Late or duplicate gesture after rapid contacts" }
         previous = now
     }
+    verifyRouting(automation, observations, source, previous, sendDragRequest)
+}
+
+/** The receiving pane's button is deliberately shifted away from the first test contact. */
+private fun verifyRouting(
+    automation: UiAutomation, observations: JSONArray, source: String, initial: Snapshot, send: (String) -> Unit,
+) {
+    val (direct, replica) = initial.panes
+    val area = direct.controls.getValue(TAP).bounds
+    val shifted = replica.controls.getValue(TAP).bounds
+    val a = direct.bounds
+    val b = replica.bounds
+    val x = if (direct.owner.endsWith("probeleft")) area.left + area.width() / 7 else area.right - area.width() / 7
+    val y = area.centerY()
+    val projectedX = b.left + (x - a.left) * b.width() / a.width()
+    val projectedY = b.top + (y - a.top) * b.height() / a.height()
+    check(area.contains(x, y) && b.contains(projectedX, projectedY) && !shifted.contains(projectedX, projectedY))
+    check(projectedY in shifted.top until shifted.bottom && !initial.thumb.contains(projectedX, projectedY))
+
+    fun tap(case: String, cx: Int, cy: Int): Pair<Long, Snapshot> {
+        check(!initial.thumb.contains(cx, cy))
+        val at = SystemClock.uptimeMillis()
+        send(JSONObject(initial.request(5, TAP, source)).put("x", cx).put("y", cy).put("routing", case).toString())
+        SystemClock.sleep(3000)
+        val recorded = automation.snapshot()
+        check(recorded.running && recorded.panes.map { it.id } == initial.panes.map { it.id })
+        SystemClock.sleep(1500)
+        check(automation.snapshot() == recorded)
+        return at to recorded
+    }
+
+    val (at, blank) = tap("blank", x, y)
+    blank.panes.first().verifyTapCount(direct, 1, at)
+    check(blank.panes.last().copy(touches = replica.touches) == replica)
+    check(blank.panes.first().touches == blank.panes.last().touches)
+    observations.put(JSONObject().put("routing_verified", "blank"))
+
+    val (reverseAt, reverse) = tap("reverse", shifted.centerX(), shifted.centerY())
+    check(reverse.panes.first() == blank.panes.first())
+    reverse.panes.last().verifyTapCount(blank.panes.last(), 1, reverseAt)
+    observations.put(JSONObject().put("routing_verified", "reverse"))
+
+    // The CI test display is fixed at 320 dpi. Stay inside the window, 20dp from the divider.
+    val (_, margin) = tap("margin", a.right - 40, y)
+    check(margin.panes == reverse.panes)
+    observations.put(JSONObject().put("routing_verified", "margin"))
+
+    val (lastAt, inner) = tap("inner", area.centerX(), area.centerY())
+    inner.panes.zip(margin.panes).forEach { (pane, prior) -> pane.verifyTapCount(prior, 1, lastAt) }
+    observations.put(JSONObject().put("routing_verified", "inner"))
 }
 
 private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long) {

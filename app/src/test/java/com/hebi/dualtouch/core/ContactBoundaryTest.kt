@@ -21,6 +21,29 @@ class ContactBoundaryTest {
         assertTrue(classify(150f, 300f) is ContactBoundary.Accept)
     }
 
+    @Test fun allFourDirectionsAndAllEdgesRespectThe24dpInsetAtTwoPixelDensity() {
+        val a = left.copy(bounds = ScreenRect(0, 0, 1000, 1000))
+        for (axis in SplitOrientation.values()) {
+            val b = right.copy(bounds = if (axis == SplitOrientation.HORIZONTAL) ScreenRect(1010, 0, 2010, 1000)
+                else ScreenRect(0, 1010, 1000, 2010))
+            val layout = WindowPair(a, b, axis)
+            for (side in TouchSide.values()) {
+                val box = layout.source(side).bounds
+                for (distance in listOf(20, 24, 28)) {
+                    val d = distance * 2f
+                    val positions = listOf(TapPoint(d, 500f), TapPoint(999f - d, 500f),
+                        TapPoint(500f, d), TapPoint(500f, 999f - d))
+                    for (position in positions) {
+                        val p = TapPoint(box.left + position.x, box.top + position.y)
+                        val result = layout.contactBoundary(p, side, 48f, CalibrationOffset.ZERO)
+                        if (distance == 20) assertTrue(result is ContactBoundary.Margin)
+                        else assertEquals(WindowTap(layout.source(side), p), (result as ContactBoundary.Accept).origin)
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun noSilentClampingAcrossWindowsOrIntoDivider() {
         assertTrue(classify(28f, 250f) is ContactBoundary.Margin) // projects to 18.67 px
         assertTrue(classify(28f, 250f, TouchSide.RIGHT) is ContactBoundary.Accept)

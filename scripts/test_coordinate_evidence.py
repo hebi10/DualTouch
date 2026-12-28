@@ -1,6 +1,6 @@
 import unittest
 
-from ci_coordinate_trial import verify_controls
+from ci_coordinate_trial import verify_controls, capture_transitions
 
 
 class TrialEvidence(unittest.TestCase):
@@ -25,6 +25,21 @@ class TrialEvidence(unittest.TestCase):
                 verify_controls({"observations": self.events[:i] + self.events[i + 1:]})
         with self.assertRaises(RuntimeError):
             verify_controls({"observations": self.events[::-1]})
+
+    def test_capture_timing_excludes_other_logs_and_input(self):
+        lines = "capture=true uptime_ms=51\ncapture=false uptime_ms=62\ncapture=true uptime_ms=70 x=3\n"
+        self.assertEqual(capture_transitions(lines), [{"enabled": True, "at_ms": 51}, {"enabled": False, "at_ms": 62}])
+
+    def test_both_paired_taps_must_be_fresh_and_in_order(self):
+        import local_drag_trial as drag
+        events = [dict(burst_gap_ms=gap, direct_taps=2, replica_taps=2, paired_tap_times_ms=[155, 156, 501, 502])
+                  for gap in drag.BURST_GAPS]
+        bursts = [dict(gap_ms=gap, first_release_us=149000, release_us=149000+1000*gap)
+                  for gap in drag.BURST_GAPS]
+        drag.verify_received_bursts(events, bursts)
+        for invalid in ([90, 91, 500, 501], [155, 156, 156, 157], [155, 156, 200, 201]):
+            with self.assertRaises(RuntimeError):
+                drag.verify_received_bursts([dict(events[0], paired_tap_times_ms=invalid), *events[1:]], bursts)
 
     def test_burst_measurements_are_from_guest_contacts(self):
         import local_drag_trial as drag

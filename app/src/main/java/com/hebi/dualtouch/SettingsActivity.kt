@@ -248,7 +248,7 @@ class SettingsActivity : Activity() {
     ) {
         UiKit.add(root, UiKit.text(this, palette, title, 16f, true))
         UiKit.add(root, UiKit.text(this, palette, "$min–$max$suffix", 14f, secondary = true), topDp = 2)
-        val number = UiKit.text(this, palette, "$current$suffix", 16f, true).apply {
+        val number = UiKit.text(this, palette, getString(R.string.setting_value, current, suffix), 16f, true).apply {
             gravity = Gravity.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -286,7 +286,7 @@ class SettingsActivity : Activity() {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
                     val value = min + progress
-                    number.text = "$value$suffix"
+                    number.text = getString(R.string.setting_value, value, suffix)
                     seek.stateDescription = number.text
                     appearance = modify(value)
                     persist()

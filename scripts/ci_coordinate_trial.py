@@ -27,9 +27,21 @@ def verify_controls(report):
     changes = [event for event in events if "drag_id" in event]
     if tuple(event["mode"] for event in changes) != drag.expected_modes(False, coordinates=True):
         raise RuntimeError("Expected four coordinate paths and one tap")
-    return {"both_before_release": [event["before_release"] for event in changes[:-1]],
+    before = [event["before_release"] for event in changes[:-1]]
+    if any(value is not False for value in before):
+        raise RuntimeError("Coordinate replay and observed timings disagree")
+    return {"both_before_release": before,
             "emulator_pair_verified": True, "physical_device_verified": False,
-            "live_drag_supported": False, "manual_stop_verified": True}
+            "live_drag_supported": all(before), "manual_stop_verified": True}
+
+
+def capture_transitions(lines):
+    events = []
+    for line in lines.splitlines():
+        match = re.fullmatch(r"capture=(true|false) uptime_ms=(\d+)", line)
+        if match:
+            events.append({"enabled": match[1] == "true", "at_ms": int(match[2])})
+    return events
 
 
 def one(directory, pattern):
@@ -85,6 +97,13 @@ def run():
                 with (OUT / "emulator-review.mp4").open("wb") as target:
                     subprocess.run([*split.ADB, "exec-out", "cat", MOVIE], stdout=target, check=True, timeout=60)
     finally:
+        transitions = split.adb("logcat", "-d", "-v", "raw", "-s", "DualTouchProbeQA:I").decode(errors="replace")
+        split.put(OUT / "capture-transitions.json", capture_transitions(transitions))
+        timing = split.adb("logcat", "-d", "-v", "raw", "-s", "DualTouchInspection:I").decode(errors="replace")
+        pattern = re.compile(r"inspection (?:[a-z_]+_ms=\d+ ){7}outcome=(?:complete|timeout|exception) stage=[a-z_]+"
+                             r"|dispatch_block stage=[a-z_]+ reason=[A-Z_]+")
+        records = [line for line in timing.splitlines() if pattern.fullmatch(line)]
+        (OUT / "inspection-timing.txt").write_text("\n".join(records[-200:]) + "\n", encoding="utf-8")
         split.shell("am", "force-stop", split.APP)
         split.shell("wm", "user-rotation", "free")
         split.shell("wm", "density", "reset")
