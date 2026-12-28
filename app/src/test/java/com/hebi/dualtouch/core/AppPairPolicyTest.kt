@@ -942,6 +942,16 @@ class AppPairPolicyTest {
         assertEquals(listOf(BlockedWindowArea.LEFT, BlockedWindowArea.RIGHT),
             details.filter { it.unrelatedAppWindow && it.atOrAboveSplitPane }.map { it.area })
         assertTrue(details.filter { it.packageName == game }.none { it.unrelatedAppWindow })
+        val sameLayer = select(games + storeWindows.map { it.copy(zOrder = games.first().zOrder) })
+        assertEquals(ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW, sameLayer.extraAppWindows?.reason)
+        val sameLayerStores = requireNotNull(sameLayer.blockedWindows).windows.filter { it.unrelatedAppWindow }
+        assertEquals(listOf(BlockedWindowLayerRelation.EQUAL, BlockedWindowLayerRelation.EQUAL),
+            sameLayerStores.map { it.overlaps.single().relation })
+        val reported = details.filter { it.unrelatedAppWindow }.map { it.overlaps.single() }
+        assertEquals(listOf(BlockedWindowArea.LEFT, BlockedWindowArea.RIGHT), reported.map { it.area })
+        assertTrue(reported.all { it.relation == BlockedWindowLayerRelation.AHEAD && it.touchOverlap == true })
+        assertTrue(reported.all { it.widthPx == 105 && it.heightPx == 105 && it.solid && it.parts == 1 })
+        assertTrue(details.filterNot { it.unrelatedAppWindow }.all { it.overlaps.isEmpty() })
         assertTrue(AppPairPolicy.isProtectedPackage(play, owner))
         assertEquals(SafetyIssue.PROTECTED_APP, select(listOf(games[0], games[1].copy(packageName = play))).issue)
 
@@ -949,10 +959,27 @@ class AppPairPolicyTest {
         val lowerResult = select(games + lowerStore)
         assertFalse(lowerResult.allowed)
         assertTrue(requireNotNull(lowerResult.blockedWindows).windows.filter { it.unrelatedAppWindow }
-            .none { it.atOrAboveSplitPane })
+            .all { !it.atOrAboveSplitPane && it.overlaps.single().relation == BlockedWindowLayerRelation.BEHIND })
         val afterClosing = select(games)
         assertTrue(afterClosing.allowed)
         assertFalse(verify(games + storeWindows, AppPairApproval.fromPair(requireNotNull(afterClosing.pair))).allowed)
+    }
+
+    @Test fun focusedStoreWindowKeepsItsOwnRejectionAndBothOverlapReports() {
+        val games = pair().map { it.copy(packageName = "sample.game", focused = false, touchableRegion = listOf(it.bounds)) }
+        val extras = games.mapIndexed { index, pane ->
+            val rect = pane.bounds.copy(right = pane.bounds.left + 14, bottom = pane.bounds.top + 40)
+            window("com.android.vending", 75 + index, rect, index == 1).copy(zOrder = 5, touchableRegion = listOf(rect))
+        }
+        val result = select(games + extras)
+        assertFalse(result.allowed)
+        assertEquals(ExtraAppWindowBlockReason.FOCUSED_WINDOW_OUTSIDE_PAIR, result.extraAppWindows?.reason)
+        val rows = requireNotNull(result.blockedWindows).windows.filter { it.packageName == "com.android.vending" }
+        assertEquals(2, rows.size)
+        assertTrue(rows.none { it.unrelatedAppWindow })
+        assertEquals(BlockedWindowArea.RIGHT, rows.single { it.focusedOutsidePair }.area)
+        assertEquals(listOf(BlockedWindowArea.LEFT, BlockedWindowArea.RIGHT),
+            rows.flatMap { it.overlaps }.map { it.area })
     }
 
     @Test fun noInputFocusIdentifiesAnActuallyFocusedWindowOutsideTheSplit() {
@@ -1018,7 +1045,12 @@ class AppPairPolicyTest {
         assertEquals(3, details.totalCount)
         assertEquals(ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW, result.extraAppWindows?.reason)
         assertEquals(BlockedWindowDetail(1, "com.example.floating", BlockedWindowArea.BOTH,
-            unrelatedAppWindow = true, atOrAboveSplitPane = true), details.windows.first())
+            unrelatedAppWindow = true, atOrAboveSplitPane = true, overlaps = listOf(
+                PaneOverlap(BlockedWindowArea.LEFT, BlockedWindowLayerRelation.AHEAD, true,
+                    100, 100, atTop = false, atBottom = false, atLeft = false, atRight = true, parts = 1, solid = true),
+                PaneOverlap(BlockedWindowArea.RIGHT, BlockedWindowLayerRelation.AHEAD, true,
+                    180, 100, atTop = false, atBottom = false, atLeft = true, atRight = false, parts = 1, solid = true),
+            )), details.windows.first())
         assertEquals(listOf(BlockedWindowArea.BOTH, BlockedWindowArea.LEFT, BlockedWindowArea.RIGHT),
             details.windows.map { it.area })
         assertEquals(BlockedWindowArea.UNDETERMINED,

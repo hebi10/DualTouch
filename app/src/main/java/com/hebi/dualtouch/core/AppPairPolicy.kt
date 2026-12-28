@@ -121,7 +121,7 @@ object AppPairPolicy {
                         describeWindows(
                             reportedApps, selection.candidatePair,
                             requireVerifiedRegion = true,
-                            identifyUnrelatedApps = selection.reason == ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW,
+                            extraReason = selection.reason,
                         )
                     } else null,
                 )
@@ -221,12 +221,12 @@ object AppPairPolicy {
         blockingWindows(SafetyIssue.COVERED_BY_SYSTEM) { it.blocksSystemInput(apps) }?.let { return it }
         val controls = windows.mapNotNull { window ->
             if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != first.displayId) return@mapNotNull null
-            window.windowControlBlockReason(apps, workArea, windows)?.let { window to it }
+            window.windowControlBlock(apps, workArea, windows, if (describeBlockers) pair else null)?.let { window to it }
         }
         if (controls.isNotEmpty()) {
-            return SafetyAssessment(null, controls.first().second.issue, blockedWindows = if (describeBlockers) {
+            return SafetyAssessment(null, controls.first().second.reason.issue, blockedWindows = if (describeBlockers) {
                 describeWindows(controls.map { it.first }, pair, requireVerifiedRegion = true,
-                    controlReasons = controls.toMap())
+                    splitTargets = apps, controlBlocks = controls.toMap())
             } else null)
         }
         return WindowSafetyPolicy.acceptedPair(pair, apps, windows)
@@ -402,13 +402,13 @@ object AppPairPolicy {
         windows: List<ObservedWindow>,
         pair: WindowPair?,
         requireVerifiedRegion: Boolean = false,
-        identifyUnrelatedApps: Boolean = false,
+        extraReason: ExtraAppWindowBlockReason? = null,
         splitTargets: List<ObservedWindow> = emptyList(),
         workArea: SplitWorkArea? = null,
-        controlReasons: Map<ObservedWindow, WindowControlBlockReason> = emptyMap(),
+        controlBlocks: Map<ObservedWindow, WindowControlBlock> = emptyMap(),
         samsungReasonFor: (ObservedWindow) -> SamsungWindowBlockReason? = { null },
     ): BlockedWindowsDetails {
-        val panes = if (identifyUnrelatedApps && pair != null) {
+        val panes = if (extraReason != null && pair != null) {
             windows.filter { it.windowId == pair.left.windowId || it.windowId == pair.right.windowId }
         } else emptyList()
         return BlockedWindowsDetails(windows.size, windows.sortedByDescending { it.zOrder }
@@ -430,15 +430,24 @@ object AppPairPolicy {
                         else -> BlockedWindowArea.OUTSIDE
                     }
                 }
-                val unrelatedApp = panes.isNotEmpty() && panes.none { it.packageName == window.packageName }
-                val atOrAbovePane = unrelatedApp && touchableRegion != null && panes.any { pane ->
-                    window.zOrder >= pane.zOrder && touchableRegion.any { it.overlaps(pane.bounds) }
+                val extra = panes.size == 2 && panes.none { it === window }
+                val unrelatedApp = extra && extraReason == ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW &&
+                    panes.none { it.packageName == window.packageName }
+                val control = controlBlocks[window]
+                val overlaps = when {
+                    pair == null -> emptyList()
+                    extra -> panes.mapNotNull { window.describeOverlap(it, pair) }
+                    control != null -> splitTargets.mapNotNull { window.describeOverlap(it, pair) }
+                    else -> emptyList()
                 }
                 BlockedWindowDetail(
                     window.platformType, window.packageName?.takeIf(String::isNotBlank), area, samsungReason,
-                    unrelatedAppWindow = unrelatedApp, atOrAboveSplitPane = atOrAbovePane,
+                    unrelatedAppWindow = unrelatedApp,
+                    focusedOutsidePair = extra && window.focused &&
+                        extraReason == ExtraAppWindowBlockReason.FOCUSED_WINDOW_OUTSIDE_PAIR,
+                    atOrAboveSplitPane = unrelatedApp && overlaps.any { it.relation != BlockedWindowLayerRelation.BEHIND },
                     samsungOwnerVerified = window.samsungChromeOwner,
-                    controlReason = controlReasons[window],
+                    controlReason = control?.reason, caption = control?.caption, overlaps = overlaps,
                     samsungPaneLayers = if (pair != null && touchableRegion != null && workArea != null &&
                         (samsungReason == SamsungWindowBlockReason.OWNER_LOOKUP_BLOCKED_BY_LAYER ||
                             samsungReason == SamsungWindowBlockReason.NOT_BEHIND_TARGETS)) {

@@ -12,7 +12,7 @@ internal fun ScreenRect.intersection(other: ScreenRect): ScreenRect? {
 private fun ScreenRect.insetBy(pixels: Int) =
     ScreenRect(left + pixels, top + pixels, right - pixels, bottom - pixels)
 
-private fun List<ScreenRect>.envelope() = ScreenRect(
+internal fun List<ScreenRect>.envelope() = ScreenRect(
     minOf { it.left }, minOf { it.top }, maxOf { it.right }, maxOf { it.bottom },
 )
 
@@ -297,31 +297,33 @@ data class ObservedWindow(
         }
     }
 
-    internal fun windowControlBlockReason(
+    internal fun windowControlBlock(
         targets: List<ObservedWindow>, workArea: SplitWorkArea, windows: List<ObservedWindow>,
-    ): WindowControlBlockReason? {
-        val region = verifiedTouchableRegion ?: return WindowControlBlockReason.CONTROL_REGION
-        if (focused) return WindowControlBlockReason.FOCUSED
-        if (pictureInPicture) return WindowControlBlockReason.PICTURE_IN_PICTURE
+        diagnosticPair: WindowPair? = null,
+    ): WindowControlBlock? {
+        val region = verifiedTouchableRegion ?: return WindowControlBlock(WindowControlBlockReason.CONTROL_REGION)
+        if (focused) return WindowControlBlock(WindowControlBlockReason.FOCUSED)
+        if (pictureInPicture) return WindowControlBlock(WindowControlBlockReason.PICTURE_IN_PICTURE)
         for (target in targets) {
             val overlap = region.mapNotNull { it.intersection(target.bounds) }
             if (overlap.isEmpty()) continue
-            if (zOrder == target.zOrder) return WindowControlBlockReason.EQUAL_LAYER
-            val app = target.verifiedTouchableRegion ?: return WindowControlBlockReason.APP_REGION
+            if (zOrder == target.zOrder) return WindowControlBlock(WindowControlBlockReason.EQUAL_LAYER)
+            val app = target.verifiedTouchableRegion ?: return WindowControlBlock(WindowControlBlockReason.APP_REGION)
             if (zOrder < target.zOrder) {
-                if (overlap.any { !it.isCoveredBy(app) }) return WindowControlBlockReason.EXPOSED_BEHIND
+                if (overlap.any { !it.isCoveredBy(app) }) return WindowControlBlock(WindowControlBlockReason.EXPOSED_BEHIND)
                 continue
             }
             if (windowId < 0 || windows.count { it.windowId == windowId } != 1) {
-                return WindowControlBlockReason.IDENTITY
+                return WindowControlBlock(WindowControlBlockReason.IDENTITY)
             }
             // Android may report the full app region underneath a system handle.
             // Bound all pieces together so a menu cannot qualify as several small handles.
-            val visible = target.bounds.intersection(workArea.usable) ?: return WindowControlBlockReason.NO_INTERIOR
+            val visible = target.bounds.intersection(workArea.usable)
+                ?: return WindowControlBlock(WindowControlBlockReason.NO_INTERIOR)
             val inset = workArea.tolerancePx
             val inner = visible.insetBy(2 * inset)
             if (inset <= 0 || !inner.isValid || app.none { it.overlaps(inner) }) {
-                return WindowControlBlockReason.NO_INTERIOR
+                return WindowControlBlock(WindowControlBlockReason.NO_INTERIOR)
             }
             // System-bar pixels and disjoint strips outside the 24dp tap area
             // stay excluded at capture but cannot turn a handle into a menu.
@@ -333,51 +335,65 @@ data class ObservedWindow(
             // A single continuous caption can occupy the top edge.
             if (box.top == visible.top && box.width == visible.width && box.height <= 2 * inset &&
                 box.isCoveredBy(covered)) continue
-            if (isPairedSplitCaption(target, visible, box, targets, workArea, windows)) continue
-            return if (covered.any { it.overlaps(inner) }) WindowControlBlockReason.INTERIOR
+            val limit = min(2 * inset + inset / 3, visible.height / 8)
+            val mismatch = pairedCaptionMismatch(target, visible, box, targets, workArea, windows, limit) ?: continue
+            val reason = if (covered.any { it.overlaps(inner) }) WindowControlBlockReason.INTERIOR
                 else WindowControlBlockReason.NOT_EDGE_HANDLE
+            return WindowControlBlock(reason, diagnosticPair?.let {
+                CaptionDiagnostic(mismatch, it.areaOf(target), box.width, box.height, 2 * inset, limit)
+            })
         }
         return null
     }
 
-    private fun isPairedSplitCaption(
+    private fun pairedCaptionMismatch(
         target: ObservedWindow, visible: ScreenRect, box: ScreenRect, targets: List<ObservedWindow>,
-        workArea: SplitWorkArea, windows: List<ObservedWindow>,
-    ): Boolean {
+        workArea: SplitWorkArea, windows: List<ObservedWindow>, limit: Int,
+    ): CaptionMismatch? {
         // Extra room up to 56dp only for matching, continuous captions at the
         // shared top of a side-by-side split. The full strips stay excluded.
         val inset = workArea.tolerancePx
-        val maxDepth = 2 * inset + inset / 3
-        if (box != visible.copy(bottom = box.bottom) || box.height > min(maxDepth, visible.height / 8) ||
-            bounds.left != visible.left || bounds.right != visible.right || bounds.top < workArea.display.top ||
-            bounds.bottom != box.bottom || verifiedTouchableRegion?.let { bounds.isCoveredBy(it) } != true) {
-            return false
-        }
-        val peer = targets.singleOrNull { it !== target && it.displayId == displayId } ?: return false
+        if (box.top != visible.top) return CaptionMismatch.NOT_AT_TOP
+        if (box.left != visible.left || box.right != visible.right) return CaptionMismatch.PARTIAL_WIDTH
+        if (box.height > limit) return CaptionMismatch.TOO_TALL
+        if (bounds.left != visible.left || bounds.right != visible.right) return CaptionMismatch.SIDE_BOUNDS
+        if (bounds.top < workArea.display.top) return CaptionMismatch.ABOVE_DISPLAY
+        if (bounds.bottom != box.bottom) return CaptionMismatch.EXTENDS_BELOW
+        if (verifiedTouchableRegion?.let { bounds.isCoveredBy(it) } != true) return CaptionMismatch.NOT_SOLID
+        val peer = targets.singleOrNull { it !== target && it.displayId == displayId }
+            ?: return CaptionMismatch.MISSING_PEER
         val (left, right) = if (target.bounds.left < peer.bounds.left) {
             target.bounds to peer.bounds
         } else {
             peer.bounds to target.bounds
         }
-        if (!workArea.supports(left, right, SplitOrientation.HORIZONTAL)) return false
-        val peerVisible = peer.bounds.intersection(workArea.usable) ?: return false
-        if (peerVisible.top != visible.top || box.height > peerVisible.height / 8) return false
+        if (!workArea.supports(left, right, SplitOrientation.HORIZONTAL)) return CaptionMismatch.NOT_SIDE_BY_SIDE
+        val peerVisible = peer.bounds.intersection(workArea.usable) ?: return CaptionMismatch.MISSING_PEER
+        if (peerVisible.top != visible.top) return CaptionMismatch.PANE_TOP
+        if (box.height > peerVisible.height / 8) return CaptionMismatch.PEER_HEIGHT
 
         fun hasInteriorBelowCaption(pane: ObservedWindow, area: ScreenRect): Boolean {
             val inner = area.insetBy(2 * inset)
             val open = inner.copy(top = max(inner.top, box.bottom))
             return open.isValid && pane.verifiedTouchableRegion?.any { it.overlaps(open) } == true
         }
-        if (!hasInteriorBelowCaption(target, visible) || !hasInteriorBelowCaption(peer, peerVisible)) return false
+        if (!hasInteriorBelowCaption(target, visible)) return CaptionMismatch.NO_SPACE
+        if (!hasInteriorBelowCaption(peer, peerVisible)) return CaptionMismatch.NO_PEER_SPACE
 
         val covering = windows.filter { it.layer == WindowLayer.WINDOW_CONTROL && it.displayId == displayId &&
             (it.bounds.overlaps(visible) || it.bounds.overlaps(peerVisible)) }
-        if (covering.size != 2) return false
-        val other = covering.singleOrNull { it !== this } ?: return false
-        return !other.focused && !other.pictureInPicture && other.zOrder > peer.zOrder &&
-            other.windowId >= 0 && windows.count { it.windowId == other.windowId } == 1 &&
-            other.bounds == ScreenRect(peerVisible.left, bounds.top, peerVisible.right, bounds.bottom) &&
-            other.verifiedTouchableRegion?.let { other.bounds.isCoveredBy(it) } == true
+        if (covering.size != 2) return CaptionMismatch.CONTROL_COUNT
+        val other = covering.singleOrNull { it !== this } ?: return CaptionMismatch.CONTROL_COUNT
+        if (other.focused) return CaptionMismatch.PEER_FOCUSED
+        if (other.pictureInPicture) return CaptionMismatch.PEER_PIP
+        if (other.zOrder <= peer.zOrder) return CaptionMismatch.PEER_LAYER
+        if (other.windowId < 0 || windows.count { it.windowId == other.windowId } != 1) return CaptionMismatch.PEER_ID
+        if (other.bounds.left != peerVisible.left || other.bounds.right != peerVisible.right) return CaptionMismatch.PEER_WIDTH
+        if (other.bounds.top != bounds.top) return CaptionMismatch.PEER_TOP
+        if (other.bounds.bottom != bounds.bottom) return CaptionMismatch.PEER_BOTTOM
+        val otherRegion = other.verifiedTouchableRegion ?: return CaptionMismatch.PEER_REGION
+        if (!other.bounds.isCoveredBy(otherRegion)) return CaptionMismatch.PEER_NOT_SOLID
+        return null
     }
 
     private fun ScreenRect.isCompactEdgeHandle(pane: ScreenRect, tolerancePx: Int): Boolean {
@@ -479,6 +495,9 @@ data class BlockedWindowDetail(
     val samsungPaneLayers: List<SamsungPaneLayer> = emptyList(),
     val samsungOwnerVerified: Boolean = false,
     val controlReason: WindowControlBlockReason? = null,
+    val caption: CaptionDiagnostic? = null,
+    val overlaps: List<PaneOverlap> = emptyList(),
+    val focusedOutsidePair: Boolean = false,
 )
 
 data class BlockedWindowsDetails(val totalCount: Int, val windows: List<BlockedWindowDetail>) {
@@ -604,7 +623,7 @@ object WindowSafetyPolicy {
         }
         for (window in windows) {
             if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != pair.left.displayId) continue
-            window.windowControlBlockReason(applications, workArea, windows)?.let { return SafetyAssessment(null, it.issue) }
+            window.windowControlBlock(applications, workArea, windows)?.let { return SafetyAssessment(null, it.reason.issue) }
         }
         return acceptedPair(pair, applications, windows)
     }

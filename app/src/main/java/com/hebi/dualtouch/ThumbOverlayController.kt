@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
@@ -220,8 +221,8 @@ internal fun extraAppWindowGuidance(assessment: SafetyAssessment): String? {
         ExtraAppWindowBlockReason.FOCUSED_WINDOW_OUTSIDE_PAIR ->
             "입력을 받는 창이 분할 후보에 포함되지 않습니다. 그 창을 벗어난 뒤 분할 앱 한쪽을 직접 누르고 다시 검색해 주세요."
         ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW ->
-            "분할 후보에 없는 앱의 창이 있습니다. 표시된 차단 창을 닫고 다시 검색해 주세요. " +
-                "계속 나타나면 홈이나 최근 앱에서 두 앱을 열어 분할 화면을 다시 구성해 주세요."
+            "분할 후보에 없는 앱의 창은 창 순서와 관계없이 차단합니다. " +
+                "표시된 차단 창을 닫고 다시 검색해 주세요. 창이 보이지 않으면 분할 화면을 다시 구성해 주세요."
         ExtraAppWindowBlockReason.AUXILIARY_TOUCH_REGION_UNVERIFIED ->
             "추가 창의 영향을 판단하는 데 필요한 터치 영역 정보가 부족합니다."
         ExtraAppWindowBlockReason.AUXILIARY_NOT_BEHIND_PANES ->
@@ -231,14 +232,6 @@ internal fun extraAppWindowGuidance(assessment: SafetyAssessment): String? {
             "분할 후보 안에 뒤쪽 추가 창의 터치 영역이 일부 남아 있습니다."
         null -> WindowSafetyPolicy.message(assessment.issue)
     }
-}
-
-private fun BlockedWindowArea.appLabel() = when (this) {
-    BlockedWindowArea.LEFT -> "왼쪽 앱"
-    BlockedWindowArea.RIGHT -> "오른쪽 앱"
-    BlockedWindowArea.TOP -> "위쪽 앱"
-    BlockedWindowArea.BOTTOM -> "아래쪽 앱"
-    else -> null
 }
 
 internal fun samsungTouchLabel(window: BlockedWindowDetail): String? {
@@ -311,8 +304,12 @@ private fun WindowControlBlockReason.message(): String = when (this) {
 }
 
 internal fun blockedWindowDiagnostic(window: BlockedWindowDetail, issue: SafetyIssue): String? = when {
+    window.caption != null && window.controlReason != null ->
+        "${window.controlReason.message()}\n${window.caption.reasonText()}"
     window.controlReason != null -> window.controlReason.message()
+    window.focusedOutsidePair -> "차단 창 · 분할 후보 밖에서 입력을 받고 있음"
     issue == SafetyIssue.NO_FOCUSED_TARGET -> "분할 대상 외 창에 입력 포커스"
+    window.unrelatedAppWindow && window.overlaps.isNotEmpty() -> "차단 창 · 분할 후보에 없는 앱"
     window.unrelatedAppWindow && window.atOrAboveSplitPane -> "차단 창 · 분할 후보와 창 순서가 같거나 앞에 있음"
     window.unrelatedAppWindow -> "차단 창 · 다른 앱의 창"
     else -> null
@@ -346,7 +343,9 @@ internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (Strin
     }
     val type = windowTypeLabel(first.platformType) ?: first.platformType?.let { "미분류 창 ($it)" } ?: "창 유형 확인 불가"
     val more = if (details.totalCount > 1) " 외 ${details.totalCount - 1}개" else ""
-    first.controlReason?.let { return "$type$more · ${windowPositionLabel(first.area)}\n${it.message()}" }
+    first.controlReason?.let {
+        return "$type$more · ${windowPositionLabel(first.area)}\n${first.caption?.reasonText() ?: it.message()}"
+    }
     val owner = first.packageName?.takeIf(String::isNotBlank)?.let { pkg ->
         if (first.samsungReason != null && !first.samsungOwnerVerified) "${appLabel(pkg)} · 표시용 이름만 확인"
         else appLabel(pkg)
@@ -1029,7 +1028,7 @@ internal class ThumbOverlayController(
             setPadding(dp(9), dp(8), dp(9), dp(8))
         }, bottomDp = 4)
         addInspectionSummary(column, displayed)
-        val source = "DualTouch ${BuildConfig.VERSION_NAME} · ${notice.label}"
+        val source = "DualTouch ${BuildConfig.VERSION_NAME} · API ${Build.VERSION.SDK_INT} · ${notice.label}"
         UiKit.add(column, UiKit.text(context, palette, source, 13f, secondary = true), bottomDp = 4)
         val count = if (details.totalCount == details.windows.size) {
             "검사에 포함된 창 ${details.totalCount}개"
@@ -1053,7 +1052,7 @@ internal class ThumbOverlayController(
             window.samsungReason?.let { reason ->
                 UiKit.add(info, UiKit.text(context, palette, reason.message(), 14f), topDp = 4)
             }
-            val position = samsungPaneOrderLabel(window.samsungPaneLayers) ?: windowPositionLabel(
+            val position = window.overlapLabel() ?: samsungPaneOrderLabel(window.samsungPaneLayers) ?: windowPositionLabel(
                 window.area, candidate = displayed.issue == SafetyIssue.EXTRA_APPLICATION_WINDOWS,
             )
             UiKit.add(info, UiKit.text(context, palette, position, 13f, secondary = true), topDp = 4)

@@ -102,6 +102,11 @@ class WindowControlTest {
         val messages = details.windows.map { com.hebi.dualtouch.blockedWindowDiagnostic(it, bad.issue) }
         assertTrue(messages.none { it.isNullOrBlank() })
         assertNotEquals(messages.first(), messages.last())
+        val reason = requireNotNull(messages.last())
+        assertTrue(reason.contains("앱 안쪽") && reason.contains("검사 범위 상단"))
+        val onlyMenu = discover(panes + menu)
+        assertTrue(com.hebi.dualtouch.blockedWindowSummary(onlyMenu) { error("No app lookup") }
+            .contains(reason.lineSequence().last()))
     }
 
     @Test fun aTemporaryControlGetsOneFreshSearchButNoAutomaticApproval() {
