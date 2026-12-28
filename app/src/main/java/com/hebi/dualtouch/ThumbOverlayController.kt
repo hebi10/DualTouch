@@ -16,6 +16,7 @@ import android.widget.Toast
 import com.hebi.dualtouch.core.InputRecovery
 import com.hebi.dualtouch.core.ThumbMenuAction
 import com.hebi.dualtouch.core.ThumbMenuActions
+import com.hebi.dualtouch.core.directionLabel
 import com.hebi.dualtouch.core.ThumbMenuState
 import com.hebi.dualtouch.core.ThumbUiState
 import java.util.Locale
@@ -506,6 +507,19 @@ internal class ThumbOverlayController(
         }
     }
 
+    private var inputHint: ThumbUiState? = null
+    private val clearHint = Runnable {
+        inputHint = null
+        updateThumbState()
+    }
+
+    fun showInputHint(label: String, detail: String) {
+        displayHandler.removeCallbacks(clearHint)
+        inputHint = ThumbUiState(label, detail)
+        updateThumbState()
+        displayHandler.postDelayed(clearHint, 1200)
+    }
+
     fun updateThumbState() {
         val state = when {
             pairSearch.approving -> ThumbUiState("확인", "연결 승인 확인 중 · 누르면 취소")
@@ -514,11 +528,13 @@ internal class ThumbOverlayController(
             else -> stateProvider()
         }
         val running = runningProvider()
+        if (!running || menu != null || state.label == "처리 중" || state.recovery != null) inputHint = null
+        val shown = inputHint ?: state
         thumb?.view?.let { view ->
-            if (view.text.toString() != state.label) {
-                val multiline = '\n' in state.label
+            if (view.text.toString() != shown.label) {
+                val multiline = '\n' in shown.label
                 view.setPadding(dp(if (multiline) 8 else 4), 0, dp(if (multiline) 8 else 4), 0)
-                view.text = state.label
+                view.text = shown.label
             }
             val action = when {
                 calibrating -> "영점 편집 중에는 메뉴가 잠깁니다."
@@ -526,7 +542,7 @@ internal class ThumbOverlayController(
                 running -> "누르면 메뉴를 엽니다."
                 else -> "누르면 메뉴를 엽니다. 끌어서 옮길 수 있습니다."
             }
-            val description = "DualTouch 플로팅 버튼. ${state.description.trimEnd('.')}. $action".trimEnd()
+            val description = "DualTouch 플로팅 버튼. ${shown.description.trimEnd('.')}. $action".trimEnd()
             if (view.contentDescription?.toString() != description) view.contentDescription = description
         }
         menuStateLabel?.let { label ->
@@ -675,6 +691,8 @@ internal class ThumbOverlayController(
     }
 
     fun hide() {
+        displayHandler.removeCallbacks(clearHint)
+        inputHint = null
         cancelCalibrationExit()
         cancelPairSearch()
         cancelPairConfirmation()
@@ -930,19 +948,8 @@ internal class ThumbOverlayController(
                     "앱 이름이 보이지 않으면 실제 분할 화면의 $firstLabel·$secondLabel 위치와 대조해 주세요.",
                     12f, secondary = true), bottomDp = 4)
             }
-            addButton(column, if (pair.orientation == SplitOrientation.HORIZONTAL) {
-                "왼쪽 직접 → 오른쪽 자동 연결"
-            } else {
-                "위쪽 직접 → 아래쪽 자동 연결"
-            }) {
-                confirmPair(TouchSide.LEFT, approval)
-            }
-            addButton(column, if (pair.orientation == SplitOrientation.HORIZONTAL) {
-                "오른쪽 직접 → 왼쪽 자동 연결"
-            } else {
-                "아래쪽 직접 → 위쪽 자동 연결"
-            }) {
-                confirmPair(TouchSide.RIGHT, approval)
+            for (side in listOf(TouchSide.LEFT, TouchSide.RIGHT)) {
+                addButton(column, pair.orientation.directionLabel(side)) { confirmPair(side, approval) }
             }
             addNotices()
         }
@@ -1393,14 +1400,13 @@ internal class ThumbOverlayController(
             "세로 (상·하)"
         }
         column.addView(TextView(context).apply {
-            text = "앱 분할 배치: $layoutLabel\n" +
-                "Android에서 분할 방향을 바꾸면 다시 연결하세요."
+            text = context.getString(R.string.calibration_layout, layoutLabel)
             textSize = 13f
             setTextColor(palette.text)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         })
         column.addView(TextView(context).apply {
-            text = "직접점: 두 점 함께 이동\n자동점: 자동점만 이동\n현재 연결 및 선택 방향에만 적용됩니다."
+            setText(R.string.calibration_help)
             textSize = 13f
             setTextColor(palette.text)
             setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -1408,7 +1414,7 @@ internal class ThumbOverlayController(
         UiKit.add(column, UiKit.text(context, palette,
             if (saved) "저장된 영점 있음" else "미보정 · 기본값", 13f, secondary = true))
         val guideNotice = TextView(context).apply {
-            text = "기준선은 표시용입니다. 실제 분할 경계는 이동하지 않습니다."
+            setText(R.string.calibration_guide)
             textSize = 12f
             setTextColor(palette.secondary)
             setPadding(dp(4), dp(8), dp(4), dp(8))
@@ -1416,14 +1422,14 @@ internal class ThumbOverlayController(
         column.addView(guideNotice)
         val axisButton = UiKit.action(context, palette, "", primary = false)
         fun axisLabel() = if (guideAxis == GuideAxis.VERTICAL) "세로 기준선" else "가로 기준선"
-        axisButton.text = "가로/세로 기준선 변경 · " + axisLabel()
+        axisButton.text = context.getString(R.string.calibration_axis, axisLabel())
         column.addView(axisButton)
         val positionLabel = TextView(context).apply {
             textSize = 14f
             setTextColor(palette.text)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
+        positionLabel.text = context.getString(R.string.calibration_position, guidePercent)
         column.addView(positionLabel)
         val positionSlider = SeekBar(context).apply {
             max = CalibrationGuide.MAX_PERCENT - CalibrationGuide.MIN_PERCENT
@@ -1443,12 +1449,12 @@ internal class ThumbOverlayController(
             ))
             if (verifyCalibration(session) && previewGuide(session, next, nextPercent)) {
                 positionSlider.progress = guidePercent - CalibrationGuide.MIN_PERCENT
-                positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
-                axisButton.text = "가로/세로 기준선 변경 · " + axisLabel()
-                guideNotice.text = "기준선 방향 변경됨. 영점 저장 시 반영됩니다."
+                positionLabel.text = context.getString(R.string.calibration_position, guidePercent)
+                axisButton.text = context.getString(R.string.calibration_axis, axisLabel())
+                guideNotice.setText(R.string.calibration_axis_changed)
                 showFeedback()
             } else {
-                guideNotice.text = "보정 범위 또는 창 위치가 유효하지 않습니다."
+                guideNotice.setText(R.string.calibration_invalid)
             }
         }
         val guidePreview = newDragPreview()
@@ -1459,11 +1465,11 @@ internal class ThumbOverlayController(
                 if (!fromUser || !guidePreview.allowUpdate()) return
                 val requested = CalibrationGuide.MIN_PERCENT + progress
                 if (previewGuide(session, guideAxis, requested)) {
-                    positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
-                    guideNotice.text = "기준선 변경됨. 저장 시 반영됩니다."
+                    positionLabel.text = context.getString(R.string.calibration_position, guidePercent)
+                    guideNotice.setText(R.string.calibration_changed)
                 } else {
                     positionSlider.progress = guidePercent - CalibrationGuide.MIN_PERCENT
-                    guideNotice.text = "선택한 기준선은 안전한 보정 영역을 벗어났습니다."
+                    guideNotice.setText(R.string.calibration_outside)
                 }
             }
         })
@@ -1476,8 +1482,8 @@ internal class ThumbOverlayController(
         addButton(column, "중앙 기준선 50%") {
             if (verifyCalibration(session) && previewGuide(session, guideAxis, CalibrationGuide.DEFAULT_PERCENT)) {
                 positionSlider.progress = guidePercent - CalibrationGuide.MIN_PERCENT
-                positionLabel.text = "중앙 기준선 위치: ${guidePercent}%"
-                guideNotice.text = "중앙 기준선 50%로 이동했습니다."
+                positionLabel.text = context.getString(R.string.calibration_position, guidePercent)
+                guideNotice.setText(R.string.calibration_centered)
             }
         }
         UiKit.add(column, UiKit.text(context, palette, "자동점 미세 이동", 14f, true), topDp = 12)

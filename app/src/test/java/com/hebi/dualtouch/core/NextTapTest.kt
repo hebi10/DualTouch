@@ -1,0 +1,120 @@
+package com.hebi.dualtouch.core
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class NextTapTest {
+    private val start = TapPoint(150f, 160f)
+    private val slot = NextTap()
+    private val pair = WindowPair(WindowSnapshot("a", ScreenRect(0, 0, 600, 500), windowId = 1),
+        WindowSnapshot("b", ScreenRect(610, 0, 1010, 500), windowId = 2))
+
+    @Test fun observeOnlyQuickTapsFromTheOriginalPressWithoutRestartingTheInterval() {
+        assertEquals(265L, quickTapWait(100, 135, 135, 100, 300))
+        assertEquals(145L, quickTapWait(100, 135, 255, 100, 300))
+        assertEquals(65L, quickTapWait(100, 135, 255, 100, 220))
+        assertEquals(0L, quickTapWait(100, 135, 400, 100, 300))
+        assertEquals(0L, quickTapWait(100, 201, 201, 100, 300))
+        assertEquals(0L, quickTapWait(100, 99, 110, 100, 300))
+        assertEquals(265L, quickTapWait(100, 135, 135, 100, 1000))
+    }
+
+    @Test fun retainMeasuredSpacingOnlyWithinTheSecondPhysicalTapBudget() {
+        for (gap in listOf(100L, 150L, 250L)) {
+            assertEquals(gap, followingTapWait(100, 100 + gap, 140 + gap))
+            assertEquals(40L, followingTapWait(100, 100 + gap, 360 + gap))
+            assertEquals(0L, followingTapWait(100, 100 + gap, 400 + gap))
+        }
+        assertEquals(0L, followingTapWait(110, 99, 200))
+        assertEquals(0L, followingTapWait(-1, 100, 200))
+    }
+
+    @Test fun onlyOnePhysicalReleaseCanBeConsumedOnce() {
+        for (interval in listOf(100L, 150L, 250L)) {
+            assertTrue(slot.begin(start, interval, interval, 1L, pair))
+            assertTrue(slot.pressed)
+            assertTrue(slot.sample(start, interval, interval + 10, false, 8))
+            assertTrue(slot.sample(start, interval, interval + 40, true, 8))
+            assertFalse(slot.pressed)
+            assertFalse(slot.begin(start, interval + 50, interval + 50, 1L, pair))
+            assertEquals(start, slot.take(1, pair, interval + 75, 500)?.up)
+            assertNull(slot.take(1, pair, interval + 80, 500))
+        }
+    }
+
+    @Test fun skippedMarginWaitsForTheRealUpButCannotBecomeAnInsideTap() {
+        val edge = TapPoint(23f, 160f)
+        assertTrue(slot.begin(edge, 30, 30, 1, pair))
+        slot.skipMargin()
+        assertTrue(slot.pressed)
+        assertTrue(slot.sample(edge.copy(x = 26f), 30, 54, true, 8))
+        assertFalse(slot.pressed)
+        assertTrue(slot.skippedMargin)
+        assertNull(slot.take(1, pair, 60, 500))
+        assertFalse(slot.skippedMargin)
+
+        val other = TapPoint(830f, 200f)
+        assertTrue(slot.begin(other, 100, 100, 1, pair))
+        assertTrue(slot.sample(other, 100, 135, true, 8))
+        assertEquals(NextTap.Release(other, other, 135), slot.take(1, pair, 150, 500))
+    }
+
+    @Test fun discardedContactCanMoveInsideItsPaneButMustStillEndSafely() {
+        val edge = TapPoint(20f, 160f)
+        fun startOnMargin() {
+            assertTrue(slot.begin(edge, 30, 30, 1, pair))
+            slot.skipMargin()
+        }
+        startOnMargin()
+        assertTrue(slot.sample(edge.copy(x = 33f), 30, 60, false, 8))
+        assertTrue(slot.pressed)
+        assertTrue(slot.sample(edge.copy(x = 42f), 30, 90, true, 8))
+        assertNull(slot.take(1, pair, 100, 500))
+        startOnMargin()
+        assertFalse(slot.sample(edge.copy(x = 700f), 30, 60, true, 8))
+        startOnMargin()
+        assertFalse(slot.sample(edge.copy(x = 42f), 30, 531, true, 8))
+        startOnMargin()
+        assertFalse(slot.sample(edge.copy(x = 42f), 31, 70, true, 8))
+    }
+
+    @Test fun marginAtReleaseOrACancelCannotLeakToTheFollowingContact() {
+        assertTrue(slot.begin(start, 10, 10, 1, pair))
+        assertTrue(slot.sample(start, 10, 45, true, 8))
+        slot.skipMargin()
+        assertNull(slot.take(1, pair, 46, 500))
+        assertTrue(slot.begin(start, 90, 90, 1, pair))
+        slot.skipMargin()
+        slot.clear()
+        assertFalse(slot.occupied)
+        assertFalse(slot.skippedMargin)
+        assertFalse(slot.sample(start, 90, 140, true, 8))
+    }
+
+    @Test fun rejectTimeoutCancellationChangeAndStaleSessions() {
+        fun offer() {
+            assertTrue(slot.begin(start, 10, 10, 1L, pair))
+            assertTrue(slot.sample(start, 10, 75, true, 8))
+        }
+        offer()
+        assertNull(slot.take(1, pair, 575, 500))
+        offer()
+        assertNull(slot.take(2, pair, 78, 500))
+        offer()
+        assertNull(slot.take(1, pair.copy(right = pair.right.copy(windowId = 3)), 78, 500))
+        offer()
+        slot.clear()
+        assertNull(slot.take(1, pair, 78, 500))
+    }
+
+    @Test fun neverTurnsADragOrLongPressIntoATap() {
+        for ((x, at) in listOf(159f to 40L, 150f to 550L, 150f to 15L)) {
+            assertTrue(slot.begin(start, 20, 20, 1L, pair))
+            assertFalse(slot.sample(start.copy(x = x), 20, at, true, 8))
+            assertNull(slot.take(1, pair, 560, 500))
+        }
+        assertTrue(slot.begin(start, 300, 300, 1, pair))
+        assertFalse(slot.sample(start, 299, 320, false, 8))
+        assertNull(slot.take(1, pair, 321, 500))
+    }
+}

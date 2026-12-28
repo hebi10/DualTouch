@@ -1,0 +1,77 @@
+package com.hebi.dualtouch.core
+
+/**
+ * A quick tap can be the first half of a double tap. Count the platform interval
+ * from DOWN, so handling latency never starts a new wait. The second real UP can
+ * finish this window early. The original 500 ms dispatch deadline is unchanged.
+ */
+internal fun quickTapWait(
+    down: Long, up: Long, now: Long, tapTimeout: Int, doubleTapTimeout: Int,
+): Long {
+    if (down < 0L || up < down || now < up || up - down > tapTimeout.toLong()) return 0L
+    return (doubleTapTimeout.coerceIn(0, 300).toLong() - (now - down)).coerceAtLeast(0L)
+}
+
+// Keep the user's gap where possible. Reserve time to inspect the second input independently.
+internal fun followingTapWait(firstUp: Long, secondUp: Long, now: Long): Long {
+    if (firstUp < 0L || secondUp <= firstUp || now < secondUp) return 0L
+    return minOf(secondUp - firstUp, (300L - (now - secondUp)).coerceAtLeast(0L))
+}
+
+/** At most one physical tap begun while verifying the preceding tap. Never a retry or a timer. */
+internal class NextTap {
+    data class Release(val down: TapPoint, val up: TapPoint, val at: Long)
+    private data class Press(val start: TapStart, val token: Long, val pair: WindowPair, var lastAt: Long)
+    private var press: Press? = null
+    private var release: Release? = null
+    val pressed get() = press != null && release == null
+    val occupied get() = press != null
+    var skippedMargin = false
+        private set
+
+    // The original tap still has to wait for this finger to lift. Moving back
+    // inside after touching a verified margin cannot turn this contact into a tap.
+    fun skipMargin() {
+        if (occupied) skippedMargin = true
+    }
+
+    fun begin(point: TapPoint, down: Long, at: Long, token: Long, pair: WindowPair): Boolean {
+        if (occupied || at < down || !point.x.isFinite() || !point.y.isFinite()) return false
+        press = Press(TapStart(point, down, at), token, pair, at)
+        return true
+    }
+
+    fun sample(point: TapPoint, down: Long, at: Long, up: Boolean, slop: Int): Boolean {
+        val current = press ?: return false
+        val reason = current.start.rejection(point, down, at, slop, 500)
+        // A discarded contact can move, but only in the original pane and
+        // within the same time budget. No coordinate from it will be sent.
+        val discardedMove = skippedMargin && reason == TapRejection.SCROLL && at - down <= 500L &&
+            listOf(current.pair.left, current.pair.right).any { pane ->
+                pane.bounds.contains(current.start.point.x, current.start.point.y) &&
+                    pane.bounds.contains(point.x, point.y)
+            }
+        if (!pressed || at < current.lastAt || !point.x.isFinite() || !point.y.isFinite() ||
+            (reason != null && !discardedMove)) {
+            clear()
+            return false
+        }
+        current.lastAt = at
+        if (up) release = Release(current.start.point, point, at)
+        return true
+    }
+
+    fun take(token: Long, pair: WindowPair?, now: Long, limit: Long): Release? {
+        val current = press
+        val result = release?.takeUnless { skippedMargin }
+        clear()
+        return result?.takeIf { current != null && token == current.token && pair == current.pair &&
+            now >= it.at && now - it.at < limit }
+    }
+
+    fun clear() {
+        press = null
+        release = null
+        skippedMargin = false
+    }
+}

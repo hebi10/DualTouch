@@ -431,9 +431,9 @@ class MainActivity : Activity() {
                     val first = if (horizontal) "왼쪽" else "위쪽"
                     val second = if (horizontal) "오른쪽" else "아래쪽"
                     val firstTile = appIdentityTile(this, palette, pair.left.packageName,
-                        if (side == TouchSide.LEFT) "$first · 직접" else "$first · 자동", pair.orientation)
+                        if (side == TouchSide.LEFT) "$first · 조작" else "$first · 전달", pair.orientation)
                     val secondTile = appIdentityTile(this, palette, pair.right.packageName,
-                        if (side == TouchSide.RIGHT) "$second · 직접" else "$second · 자동", pair.orientation)
+                        if (side == TouchSide.RIGHT) "$second · 조작" else "$second · 전달", pair.orientation)
                     if (viewport.stackToolbarActions || !horizontal) {
                         UiKit.add(container, firstTile)
                         UiKit.add(container, secondTile, topDp = 8)
@@ -491,7 +491,7 @@ class MainActivity : Activity() {
         header("DualTouch", "분할 화면 터치 제어", false)
         addSplitExample()
         addBody(
-            "분할 화면에서 한쪽을 짧게 누르거나 한 손가락으로 끌면 반대편 창에도 같은 동작을 전달합니다.",
+            "탭하거나 한 손가락으로 끈 뒤 손을 떼면, 두 창의 같은 상대 위치에 동작을 보냅니다.",
             secondary = true,
             top = 6,
         )
@@ -623,13 +623,15 @@ class MainActivity : Activity() {
         pairDetails = UiKit.column(this).apply { visibility = View.GONE }
         UiKit.add(stateCard, requireNotNull(pairDetails), topDp = 12)
         UiKit.add(root, stateCard, topDp = 8)
+        val actionFirst = viewport.stackToolbarActions || viewport.availableHeightDp < 480
+        if (actionFirst) homeActionButton = addAction("", top = 12) { performHomeAction(secondary = false) }
         val readiness = UiKit.card(this, palette, 0)
         permissionStatus = statusRow(readiness, "접근성 권한", LineIcon.ACCESSIBILITY)
         floatingStatus = statusRow(readiness, "플로팅 버튼", LineIcon.FLOATING)
         pairStatus = statusRow(readiness, "분할 앱 연결", LineIcon.SPLIT)
         UiKit.add(root, readiness, topDp = 16)
 
-        homeActionButton = addAction("", top = 16) { performHomeAction(secondary = false) }
+        if (!actionFirst) homeActionButton = addAction("", top = 16) { performHomeAction(secondary = false) }
         nextStepStatus = UiKit.text(this, palette, "", 13f, secondary = true)
         UiKit.add(root, requireNotNull(nextStepStatus), topDp = 12)
         recoveryFloatingButton = addAction("", primary = false) { performHomeAction(secondary = true) }
@@ -650,7 +652,7 @@ class MainActivity : Activity() {
         if (viewport.useTwoPanes) {
             card("사용 준비", "두 앱을 분할 화면으로 열고 플로팅 메뉴에서 앱과 방향을 승인하세요. 메뉴가 다시 열리면 ‘연결 후 실행’을 누르세요.")
         }
-        card("안전한 사용", "탭과 한 손가락 드래그를 전달합니다. 기본 실행 시간은 무제한입니다. ‘표시 설정’에서 실행 시간을 정하거나 반대편 터치 위치 표시를 끌 수 있습니다. " +
+        card("안전한 사용", "탭과 드래그는 손을 뗀 뒤 전달합니다. 기본 실행 시간은 무제한입니다. ‘표시 설정’에서 실행 시간을 정하거나 반대편 터치 위치 표시를 끌 수 있습니다. " +
             "입력만 멈추려면 플로팅 메뉴에서 ‘중지’를 누르세요. $emergencyStopHelp " +
             "입력이 누락되거나 원래 터치가 취소될 수 있으니 결제·송금·삭제 등 민감한 작업에는 사용하지 마세요.", top = 16)
         root = pageRoot
@@ -761,7 +763,7 @@ class MainActivity : Activity() {
         actions.measure(View.MeasureSpec.makeMeasureSpec(contentWidth, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         val readableHeight = UiKit.dp(this, if (viewport.fontScale >= 1.5f) 240 else 144)
-        if (height - UiKit.dp(this, padding * 2) - actions.measuredHeight >= readableHeight) {
+        if (viewport.fontScale < 1.5f && height - UiKit.dp(this, padding * 2) - actions.measuredHeight >= readableHeight) {
             body.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             UiKit.add(body, actions)
         } else {
@@ -860,11 +862,11 @@ class MainActivity : Activity() {
                     UiKit.dp(this@MainActivity, 24)).apply { topMargin = UiKit.dp(this@MainActivity, 6) })
             }
         }
-        row.addView(examplePane("앱 A · 직접점", 0xFFC62828.toInt()),
+        row.addView(examplePane("앱 A · 조작", 0xFFC62828.toInt()),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(UiKit.centeredLabel(this, "→", palette.text, 20f),
             LinearLayout.LayoutParams(UiKit.dp(this, 36), ViewGroup.LayoutParams.WRAP_CONTENT))
-        row.addView(examplePane("앱 B · 자동점", 0xFFFFFFFF.toInt()),
+        row.addView(examplePane("앱 B · 전달", 0xFFFFFFFF.toInt()),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         UiKit.add(sample, row, topDp = 6)
         UiKit.add(root, sample, topDp = 9)
@@ -926,10 +928,10 @@ class MainActivity : Activity() {
         addLayoutExamples()
         addBody("좌우·상하 분할에서 실제 창을 확인합니다. 서로 크기가 다른 두 창도 Android 분할 조건에 맞으면 연결할 수 있습니다. 같은 앱 두 창은 앱과 OS가 허용할 때만 가능합니다.", secondary = true)
         card("탭과 드래그",
-            "‘직접’으로 선택한 창을 짧게 누르거나 한 손가락으로 목록이나 슬라이더를 끌어 보세요. 반대편에서 시작하면 그 창만 조작합니다. " +
-                "가만히 길게 누르기와 여러 손가락 입력은 지원하지 않습니다.")
+            "‘조작’으로 선택한 창을 짧게 누르거나 한 손가락으로 목록이나 슬라이더를 끌어 보세요. 반대편에서 시작하면 그 창만 조작합니다. " +
+                "빠른 탭은 두 번 누르기를 구분하려고 첫 누름부터 최대 0.3초 기다립니다. 가만히 길게 누르기와 여러 손가락 입력은 지원하지 않습니다.")
         card("드래그 전달 방식",
-            "탭과 드래그는 손을 떼면 두 창의 크기에 맞춘 좌표로 함께 보냅니다. 앱에 따라 반응 시점과 스크롤 거리가 다를 수 있습니다.")
+            "탭과 드래그는 손을 떼면 두 창의 크기에 맞춘 좌표로 함께 보냅니다. 반대편에서 같은 버튼을 찾지 않습니다. 배치가 다르면 다른 항목이 눌리거나 스크롤 거리가 달라질 수 있습니다.")
         card("반대편 터치 위치와 영점 조절",
             "점선 원은 예상 위치, 실선 원은 전송을 마친 위치입니다. 실선이 보여도 앱에서 동작이 실행되지 않을 수 있습니다. " +
                 "위치가 어긋나면 ‘영점 조절’에서 자동점을 옮기고 저장하세요. 보정은 현재 연결과 방향에 적용됩니다.")
@@ -1010,8 +1012,10 @@ class MainActivity : Activity() {
             "접근성 서비스가 활성인지 확인하고, 홈에서 '플로팅 표시'를 선택하세요.")
         card("두 창을 인식하지 못할 때",
             "두 앱을 분할 화면으로 열고 플로팅 메뉴에서 두 창과 방향을 승인하세요. 키보드나 시스템 창을 닫고 다시 검색한 뒤 ‘연결 후 실행’을 누르세요.")
+        card("터치를 건너뛸 때",
+            "‘안쪽 터치’가 보이면 창 가장자리에서 조금 떨어진 곳을 누르세요. ‘더 길게’가 보이면 두 창에서 모두 움직일 만큼 끌어 주세요.")
         card("드래그가 늦거나 한쪽만 움직일 때",
-            "‘지연’이 보이면 손을 뗀 후 전달합니다. 한쪽만 움직였다면 두 앱의 상태를 먼저 확인하세요. 지원하지 않는 환경에서는 직접 조작하세요.")
+            "손을 뗀 뒤 양쪽 창에 전달합니다. 점선은 예상 위치, 실선은 전송 완료를 뜻합니다. 한쪽만 움직였다면 두 앱의 상태를 먼저 확인하세요.")
         card("반대편에 원이 보이지 않을 때",
             "‘표시 설정’에서 ‘반대편 터치 위치 표시’를 켜고 직접 터치할 창에서 시작하세요. 이 옵션을 끄면 원만 사라집니다.")
         card("이전 터치 처리 종료를 확인할 수 없을 때",

@@ -93,8 +93,8 @@ def ensure_prior_system_consent(report_path, out):
         shell("input", "tap", (l + r) // 2, (t + b) // 2)
         time.sleep(0.4)
 
-    tap_one(settings_nodes(), lambda s: s in ("DualTouch 실험 서비스", "DualTouch POC"))
-    tap_one(settings_nodes(), lambda s: s.startswith(("Use DualTouch", "DualTouch 실험 서비스 사용")))
+    tap_one(settings_nodes(), lambda s: s == "DualTouch")
+    tap_one(settings_nodes(), lambda s: s.startswith(("Use DualTouch", "DualTouch 사용")))
     dialog = settings_nodes()
     if not any("DualTouch" in n.get("text", "") and any(
             s in n.get("text", "").lower() for s in ("full control", "전체 제어", "완전한 제어")) for n in dialog):

@@ -458,8 +458,17 @@ try:
             tap("접근성 권한 안내")
             dialog_nodes = nodes()
             verify_consent_overview(dialog_nodes)
-            consent_controls(dialog_nodes, checked=False)
             capture(label + "-disclosure")
+            verify_disclosure_details()
+            # Large text uses one scrollable disclosure instead of pinning the action group.
+            for _ in range(16):
+                tree = nodes()
+                if {CONSENT_CHECK, CONSENT_PROCEED, CONSENT_DECLINE} <= visible_texts(tree):
+                    swipe_content(tree)
+                    break
+                swipe_content(tree)
+            consent_controls(nodes(), checked=False)
+            capture(label + "-disclosure-actions")
             verify_consent_checkbox()
             tap(CONSENT_DECLINE)
             assert not any(n.get("text") == CONSENT_PROCEED for n in nodes().iter("node")), "Consent dismissal failed"

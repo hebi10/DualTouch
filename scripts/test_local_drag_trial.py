@@ -226,6 +226,46 @@ class DragProofTest(unittest.TestCase):
         self.assertTrue(failure)
         self.assertEqual([item["id"] for item in contacts], [1])
 
+    def test_second_contact_can_move_to_other_pane_but_never_leave_the_display(self):
+        events = []
+        def emit(*args):
+            events.append(args)
+        def play(second):
+            drag.drive_burst(request(5, gap_ms=150, second_x=second), (1080, 2400), emit,
+                             clock=lambda: 0, sleep=lambda _: None)
+        play(1720)
+        self.assertEqual(events, [(678, 201, True), (678, 201, False),
+                                  (678, 1720, True), (678, 1720, False)])
+        events.clear()
+        for bad in (2400, -1, True, 1.5, None):
+            with self.assertRaises(RuntimeError):
+                play(bad)
+        self.assertFalse(events)
+
+    def test_routing_cases_must_follow_real_bursts_in_order(self):
+        start = [status(request(i)) for i in range(1, 6)]
+        taps = [status(request(5, gap_ms=gap)) for gap in drag.BURST_GAPS]
+        routes = [status(request(5, routing=case, second_x=1720)) if case in ("quick-reverse", "quick-margin")
+                  else status(request(5, routing=case)) for case in
+                  ("blank", "reverse", "margin", "inner", "quick-reverse", "quick-margin", "stopped")]
+        def fire(data, panel):
+            if "second_x" in data:
+                self.assertEqual((data["second_x"], data["gap_ms"]), (1720, 150))
+                return {"press_us": 2000, "release_us": 190000, "measured_gap_us": 150000}
+            return {"press_us": 2000, "release_us": 10000}
+        for rows in (start + routes, start + taps + routes[1:], start + taps + routes * 2,
+                     start + taps + routes[:4] + [status(request(5, routing="quick-reverse"))],
+                     start + taps + routes[:-1] + [status(request(5, routing="stopped", second_x=123))]):
+            self.assertTrue(drag.serve_requests(rows + [b"INSTRUMENTATION_CODE: -1\n"], SOURCE,
+                                               (1080, 2400), [], fire, bursts=[], routing=[]))
+        proof = []
+        self.assertIsNone(drag.serve_requests(start + taps + routes + [b"INSTRUMENTATION_CODE: -1\n"],
+                                              SOURCE, (1080, 2400), [], fire, bursts=[], routing=proof))
+        self.assertEqual([row["case"] for row in proof], list(drag.ROUTING))
+        self.assertEqual([row.get("measured_gap_us") for row in proof],
+                         [None, None, None, None, 150000, 150000, None])
+        self.assertTrue(all(set(row) <= {"case", "press_us", "release_us", "measured_gap_us"} for row in proof))
+
     def test_raw_bounds_and_failure_payload_cannot_escape_into_the_saved_report(self):
         raw = dict(base_commit=SOURCE, scenario="left-to-right", completed=False,
                    error="probe input (201,401)", android_api=36,

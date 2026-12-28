@@ -141,7 +141,7 @@ class SettingsActivity : Activity() {
         root = settingsGroup(controls)
         UiKit.add(root, UiKit.sectionHeader(this, palette, "초기화"))
         UiKit.add(root, UiKit.text(this, palette,
-            "버튼과 영점 기준점의 크기·색상·불투명도만 복원합니다. 실행 시간, 터치 위치 표시, 드래그 방식, 방향과 영점 보정값은 유지됩니다.",
+            "버튼과 영점 기준점의 크기·색상·불투명도만 복원합니다. 실행 시간, 터치 위치 표시, 방향과 영점 보정값은 유지됩니다.",
             13f, secondary = true), topDp = 8)
         val reset = UiKit.action(this, palette, "표시 설정 기본값 복원", false)
         reset.setOnClickListener {
@@ -205,7 +205,7 @@ class SettingsActivity : Activity() {
             TouchMirrorService.current?.refreshFloatingAppearance()
         })
         UiKit.add(card, UiKit.text(this, palette,
-            "점선 원은 보낼 위치, 실선 원은 전송을 마친 위치입니다. 표시를 꺼도 터치는 전달됩니다.",
+            "점선은 예상 위치, 실선은 전송 완료를 뜻합니다. 표시를 꺼도 터치는 전달됩니다.",
             14f, secondary = true), topDp = 4)
     }
 
@@ -217,10 +217,13 @@ class SettingsActivity : Activity() {
             minHeight = dp(48)
             switchPadding = dp(12)
             setTextColor(palette.text)
-            thumbTintList = ColorStateList.valueOf(palette.buttonText)
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(palette.text, palette.secondary),
+            )
             trackTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(palette.success, palette.actionLine),
+                intArrayOf(palette.text, palette.actionLine),
             )
             isChecked = selected
             setOnCheckedChangeListener { _, checked -> change(checked) }
@@ -245,7 +248,7 @@ class SettingsActivity : Activity() {
     ) {
         UiKit.add(root, UiKit.text(this, palette, title, 16f, true))
         UiKit.add(root, UiKit.text(this, palette, "$min–$max$suffix", 14f, secondary = true), topDp = 2)
-        val number = UiKit.text(this, palette, "$current$suffix", 16f, true).apply {
+        val number = UiKit.text(this, palette, getString(R.string.setting_value, current, suffix), 16f, true).apply {
             gravity = Gravity.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -283,7 +286,7 @@ class SettingsActivity : Activity() {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
                     val value = min + progress
-                    number.text = "$value$suffix"
+                    number.text = getString(R.string.setting_value, value, suffix)
                     seek.stateDescription = number.text
                     appearance = modify(value)
                     persist()

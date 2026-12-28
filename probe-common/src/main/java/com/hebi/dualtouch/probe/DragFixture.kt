@@ -29,6 +29,8 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
     private var downs = 0L
     private var ups = 0L
     private var invalid = 0L
+    private var priorDown = 0L
+    private var priorUp = 0L
     private var lastDown = 0L
     private var lastUp = 0L
 
@@ -39,6 +41,8 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
             MotionEvent.ACTION_DOWN -> {
                 if (downs != ups) invalid++
                 downs++
+                priorDown = lastDown
+                priorUp = lastUp
                 lastDown = event.eventTime
             }
             MotionEvent.ACTION_UP -> {
@@ -54,7 +58,7 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
-        info.extras.putLongArray("dualtouch.probe.contact", longArrayOf(downs, ups, invalid, lastDown, lastUp))
+        info.extras.putLongArray("dualtouch.probe.contact", longArrayOf(downs, ups, invalid, lastDown, lastUp, priorDown, priorUp))
     }
 
     init {
@@ -76,6 +80,15 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
             // A narrow portrait pane can be taller than it is wide even at one quarter height.
             val slot = if (control is TrialSlider) FrameLayout(context).apply {
                 addView(control, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, context.dp(56), Gravity.CENTER))
+            } else if (control is TrialButton) LinearLayout(context).apply {
+                // Leave a different end of each row blank. A matching button exists elsewhere.
+                val blank = object : View(context) {
+                    override fun onTouchEvent(event: MotionEvent): Boolean = true
+                }.apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+                layoutDirection = LAYOUT_DIRECTION_LTR
+                if (side == "RIGHT") addView(blank, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+                addView(control, LayoutParams(0, LayoutParams.MATCH_PARENT, 3f))
+                if (side == "LEFT") addView(blank, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
             } else control
             addView(slot, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }
@@ -114,7 +127,8 @@ private class ChangeTimes {
     private val recent = ArrayDeque<Long>()
     fun record(): Long {
         val now = SystemClock.uptimeMillis()
-        if (recent.size == 64) recent.removeFirst()
+        // A 1.2 s coordinate gesture can generate over 64 changes at 60 Hz.
+        if (recent.size == 512) recent.removeFirst()
         recent.addLast(now)
         return now
     }
@@ -226,6 +240,7 @@ private class TrialList(context: Context, private val header: TrialHeader) : Scr
 }
 
 private class TrialPad(context: Context, private val header: TrialHeader) : TextView(context) {
+    private var lastMotion = 0L
     private val counts = DragPadCounts(ViewConfiguration.get(context).scaledTouchSlop)
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(17, 107, 79) }
     private val radius = context.dp(7).toFloat()
@@ -239,8 +254,15 @@ private class TrialPad(context: Context, private val header: TrialHeader) : Text
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> counts.down(event.x, event.y)
-            MotionEvent.ACTION_MOVE -> counts.move(event.x, event.y, SystemClock.uptimeMillis())
+            MotionEvent.ACTION_DOWN -> {
+                lastMotion = 0L
+                counts.down(event.x, event.y)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val before = counts.moves
+                counts.move(event.x, event.y, SystemClock.uptimeMillis())
+                if (counts.moves > before) lastMotion = event.eventTime
+            }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> counts.cancel()
             MotionEvent.ACTION_UP -> if (counts.up(event.x, event.y)) performClick()
         }
@@ -263,7 +285,7 @@ private class TrialPad(context: Context, private val header: TrialHeader) : Text
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
-        info.contentDescription = counts.description()
+        info.contentDescription = counts.description() + " lastMotion=" + lastMotion
     }
 }
 
@@ -336,6 +358,12 @@ internal class DragPadCounts(private val slop: Int) {
         "cancelled=$cancelled taps=$taps reversed=$reversed"
 }
 
+/** Process-local test signal. No target, coordinates or accessibility behavior. */
+object ProbeTapClock {
+    @Volatile var lastDown: Long = 0L
+        internal set
+}
+
 private class TrialButton(context: Context, header: TrialHeader) : Button(context) {
     private var taps = 0
     private var first = 0L
@@ -348,10 +376,15 @@ private class TrialButton(context: Context, header: TrialHeader) : Button(contex
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (taps > 0) canvas.drawCircle(pressedX, pressedY, 3f, witness)
+        if (downs > 0) canvas.drawCircle(pressedX, pressedY, 3f, witness)
     }
 
     init {
+        // Keep the normal Android Button click path. The fixture needs no ripple or elevation.
+        stateListAnimator = null
+        elevation = 0f
+        setBackgroundColor(Color.rgb(222, 224, 228))
+        setTextColor(Color.BLACK)
         text = "탭 0회"
         setOnClickListener {
             if (taps == 0) first = SystemClock.uptimeMillis()
@@ -366,6 +399,8 @@ private class TrialButton(context: Context, header: TrialHeader) : Button(contex
             downs++
             pressedX = event.x
             pressedY = event.y
+            ProbeTapClock.lastDown = event.eventTime
+            invalidate()
         }
         return super.dispatchTouchEvent(event)
     }

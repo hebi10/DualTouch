@@ -82,6 +82,8 @@ def drive_finger(request, panel, send, clock=time.monotonic, sleep=time.sleep):
             x, y = sx, sy
             send(panel[0] - 1 - y, x, True)
         sleep(max(0, start + drag_seconds(request["id"]) - clock()) if steps else split.release_wait(start, clock()))
+        if request["id"] == 3:
+            sleep(0.5)  # End the straight drag at rest, then release the same virtual finger.
     finally:
         send(panel[0] - 1 - y, x, False)
 
@@ -99,6 +101,56 @@ def collect_contact_markers(stream, markers):
     for line in stream:
         if b"ABS_MT_TRACKING_ID" in line or b"SYN_DROPPED" in line:
             markers.append(line.decode("ascii", errors="replace"))
+
+
+BURST_GAPS = (250, 150, 100)
+MIXED_TAPS = ("quick-reverse", "quick-margin")
+ROUTING = ("blank", "reverse", "margin", "inner", *MIXED_TAPS, "stopped")
+
+
+def burst_times(lines, gap_ms):
+    # Validate both contacts on the guest clock. Host sleep is not evidence.
+    markers = lines.splitlines(keepends=True)
+    if len(markers) != 4 or "SYN_DROPPED" in lines:
+        raise RuntimeError("Missing or extra burst contact")
+    first = contact_stats("".join(markers[:2]))
+    last = contact_stats("".join(markers[2:]))
+    gap = last["press_us"] - first["press_us"]
+    if first["release_us"] >= last["press_us"] or abs(gap - 1000 * gap_ms) > 30_000:
+        raise RuntimeError("Guest interval outside 30ms tolerance")
+    return {"gap_ms": gap_ms, "measured_gap_us": gap, "press_us": first["press_us"],
+            "first_release_us": first["release_us"], "release_us": last["release_us"]}
+
+
+def verify_received_bursts(events, bursts):
+    proofs = [(e["burst_gap_ms"], e["direct_taps"], e["replica_taps"])
+              for e in events if "burst_gap_ms" in e]
+    timings = [e["paired_tap_times_ms"] for e in events if "paired_tap_times_ms" in e]
+    if (tuple(row["gap_ms"] for row in bursts) != BURST_GAPS or
+            proofs != [(gap, 2, 2) for gap in BURST_GAPS] or len(timings) != len(bursts)):
+        raise RuntimeError("Incomplete paired rapid taps")
+    for (first, first_up, last, last_up), actual in zip(timings, bursts):
+        if (not all(type(t) is int for t in (first, first_up, last, last_up)) or
+                not actual["first_release_us"] // 1000 <= first < first_up < last < last_up or
+                last < actual["release_us"] // 1000):
+            raise RuntimeError("A rapid tap did not match its guest contact")
+
+
+def drive_burst(request, panel, send, clock=time.monotonic, sleep=time.sleep):
+    x, y = request["x"], request["y"]
+    second = request.get("second_x", x)
+    if not (0 < x < panel[1] and 0 < y < panel[0] and request["gap_ms"] in BURST_GAPS
+            and type(second) is int and 0 < second < panel[1]):
+        raise RuntimeError("Unexpected burst geometry or cadence")
+    start = clock()
+    for delay, x in ((0, x), (request["gap_ms"] / 1000, second)):
+        sleep(max(0, start + delay - clock()))
+        pressed = clock()
+        try:
+            send(panel[0] - 1 - y, x, True)
+            sleep(max(0, pressed + 0.035 - clock()))
+        finally:
+            send(panel[0] - 1 - y, x, False)
 
 
 def send_contact(request, panel):
@@ -123,7 +175,7 @@ def send_contact(request, panel):
     reader.start()
     try:
         time.sleep(0.25)
-        drive_finger(request, panel, emit)
+        (drive_burst if "gap_ms" in request else drive_finger)(request, panel, emit)
         time.sleep(0.2)
     finally:
         observer.terminate()
@@ -132,6 +184,8 @@ def send_contact(request, panel):
         if reader.is_alive():
             raise RuntimeError("Gesture observer did not finish")
         observer.stdout.close()
+    if "gap_ms" in request:
+        return burst_times("".join(markers), request["gap_ms"])
     return contact_stats("".join(markers))
 
 
@@ -159,6 +213,8 @@ def match_probe_times(observations, contacts):
                 (live and (down, up) != (0, 0)) or
                 (not live and not (release <= down <= min(first) and down < up))):
             raise RuntimeError(f"Missing or mismatched paired touch times at step {number}")
+        if number == 3 and not live and contact["release_us"] - contact["press_us"] >= 1_200_000 and up - down < 500:
+            raise RuntimeError("Straight drag lost its terminal dwell")
         item["before_release"] = live
         item["mode"] = "live" if live else ("tap" if number == 5 else "delayed")
 
@@ -199,7 +255,7 @@ def verify_trial(observations, contacts, live_series=False, coordinates=False):
             raise RuntimeError(f"Probe verification failed at step {number}")
 
 
-def serve_requests(lines, source, panel, contacts, send=send_contact, live_series=False):
+def serve_requests(lines, source, panel, contacts, send=send_contact, live_series=False, bursts=None, routing=None):
     # Drain stdout after a bad command so the runner can finish its report.
     # Never send another contact after failure or write the raw stream.
     status = []
@@ -211,6 +267,42 @@ def serve_requests(lines, source, panel, contacts, send=send_contact, live_serie
         if failure:
             continue
         try:
+            if bursts is not None and len(contacts) == 5 and b"DRAG_REQUEST:" in line:
+                if status:
+                    raise RuntimeError("Unexpected burst")
+                payload = re.fullmatch(rb"(?:INSTRUMENTATION_STATUS: stream=)?DRAG_REQUEST:(\{[^\r\n]+\})\r?\n", line)
+                if payload is None:
+                    raise RuntimeError("Invalid burst request")
+                try:
+                    data = json.loads(payload[1])
+                except (ValueError, UnicodeError):
+                    raise RuntimeError("Invalid burst request") from None
+                if isinstance(data, dict) and "routing" in data:
+                    case = data.pop("routing")
+                    if (routing is None or len(bursts) != len(BURST_GAPS) or
+                            len(routing) >= len(ROUTING) or case != ROUTING[len(routing)]):
+                        raise RuntimeError("Unexpected routing test")
+                    extra = {}
+                    if case in MIXED_TAPS:
+                        second = data.pop("second_x", None)
+                        if type(second) is not int or second == data.get("x") or not 0 < second < panel[1]:
+                            raise RuntimeError("Missing distinct second tap in the test viewport")
+                        extra = dict(second_x=second, gap_ms=150)
+                    req = decode_request(b"DRAG_REQUEST:" + json.dumps(data).encode() + b"\n", source, 5)
+                    timing = send(dict(req, **extra), panel)
+                    row = dict(case=case, press_us=timing["press_us"], release_us=timing["release_us"])
+                    if case in MIXED_TAPS:
+                        row["measured_gap_us"] = timing["measured_gap_us"]
+                    routing.append(row)
+                    continue
+                if len(bursts) >= len(BURST_GAPS):
+                    raise RuntimeError("Unexpected burst")
+                gap = data.pop("gap_ms", None) if isinstance(data, dict) else None
+                if type(gap) is not int or gap != BURST_GAPS[len(bursts)]:
+                    raise RuntimeError("Unordered burst")
+                req = decode_request(b"DRAG_REQUEST:" + json.dumps(data).encode() + b"\n", source, 5)
+                bursts.append(send(dict(req, gap_ms=gap), panel))
+                continue
             request = decode_request(line, source, len(contacts) + 1, live_series)
             if request is None:
                 continue
@@ -236,6 +328,11 @@ def safe_report(raw):
               "approved_direction", "unlimited_verified", "drag_id", "mode", "both_verified",
               "duplicate_free", "before_release", "controller_button_action_accepted",
               "actual_consent_dialog_tapped", "system_service_enabled_after_confirmation",
+              "declined_without_permission", "disclosure_reopened_and_end_visible",
+              "burst_gap_ms", "direct_taps", "replica_taps",
+              "failure_source", "failure_line", "trial_step", "resumed", "probe_counts", "routing_verified",
+              "terminal_dwell_ms", "paired_tap_times_ms",
+              "manual_stop_verified", "single_after_stop_verified", "failed_stage",
               "existing_system_permission_bound", "renewed_disclosure_acknowledged"}
     report = {key: raw[key] for key in metadata if key in raw}
     report["observations"] = [{key: item[key] for key in fields.intersection(item)}
@@ -262,15 +359,19 @@ def instrument(trial, source, panel, out):
                "-e", "source_sha", source, "-e", "scenario", SCENARIO,
                "-e", "trial", trial, "-e", "dragTrial", "true", split.RUNNER]
     contacts = []
+    bursts = []
+    routing = []
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         timeout = threading.Timer(360, process.terminate)
         timeout.start()
         try:
-            failure = serve_requests(process.stdout, source, panel, contacts)
+            failure = serve_requests(process.stdout, source, panel, contacts, bursts=bursts, routing=routing)
             code = process.wait(timeout=5)
         finally:
             timeout.cancel()
             split.put(out / "transport.json", contacts)
+            split.put(out / "burst-transport.json", bursts)
+            split.put(out / "routing-transport.json", routing)
             if process.poll() is None:
                 process.terminate()
     raw = split.adb("exec-out", "run-as", split.LEFT, "cat", f"files/local-touch/{trial}/report.json")
@@ -280,10 +381,17 @@ def instrument(trial, source, panel, out):
     finally:
         split.put(out / "report.json", report)
     if failure or code != 0 or report.get("completed") is not True:
-        raise RuntimeError(failure or "Drag trial did not complete")
+        stage = next((o["failed_stage"] for o in report["observations"] if "failed_stage" in o), "unknown")
+        raise RuntimeError(f"Drag trial failed at {stage}: {failure or 'incomplete evidence'}")
     if report["scenario"] != SCENARIO or report["base_commit"] != source or report["android_api"] != 36:
         raise RuntimeError("Unexpected drag trial report")
     verify_trial(report["observations"], contacts, coordinates=True)
+    verify_received_bursts(report["observations"], bursts)
+    if (tuple(e["routing_verified"] for e in report["observations"] if "routing_verified" in e) != ROUTING or
+            tuple(row["case"] for row in routing) != ROUTING or
+            any(not 0 < row["release_us"] - row["press_us"] <= 500_000 for row in routing)):
+        raise RuntimeError("Incomplete position, single-window or boundary test")
+    return report
 
 
 def run(args):
