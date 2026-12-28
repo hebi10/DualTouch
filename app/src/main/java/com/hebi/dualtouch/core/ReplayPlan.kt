@@ -1,6 +1,7 @@
 package com.hebi.dualtouch.core
 
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 
 // A window losing focus can clear the pressed view before UP. Keep a confirmed paired tap
@@ -16,8 +17,31 @@ internal data class ReplayPart(val first: Int, val last: Int, val duration: Long
 
 internal class ReplayPlan private constructor(
     val direct: List<TapPoint>, val replica: List<TapPoint>?, val parts: List<ReplayPart>,
+    private val bothEscaped: Int,
 ) {
     val duration = parts.sumOf { it.duration + it.pauseBefore }
+
+    // Android distributes a stroke's duration by path length. Merging a slow
+    // tail can keep a finger near DOWN far longer than the original motion.
+    private fun canExtend(part: ReplayPart, end: Int, duration: Long): Boolean {
+        if (part.first >= bothEscaped) return true
+        if (part.first > 0) return false // Keep a split at an early reversal.
+        if (duration <= MAX_EXIT_MS) return true
+        if (end <= bothEscaped) return false
+        fun exitsInTime(path: List<TapPoint>): Boolean {
+            var previous = path.first().gesturePixel()
+            var distance = 0.0
+            var toExit = 0.0
+            for (i in 1..end) {
+                val p = path[i].gesturePixel()
+                distance += hypot((p.x - previous.x).toDouble(), (p.y - previous.y).toDouble())
+                if (i == bothEscaped) toExit = distance
+                previous = p
+            }
+            return toExit * duration <= distance * MAX_EXIT_MS
+        }
+        return exitsInTime(direct) && (replica == null || exitsInTime(replica))
+    }
 
     // Android may cancel a continued gesture between two frames. Keep adjacent
     // motion on one Path. Keep holds and turns separate. The final sampling
@@ -35,12 +59,14 @@ internal class ReplayPlan private constructor(
                 (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) < 0f
             }
             if (last != null && joint == direct.lastIndex && last.last == joint &&
-                part.last == joint && part.pauseBefore + part.duration < 64L) {
+                part.last == joint && part.pauseBefore + part.duration < 64L &&
+                canExtend(last, joint, last.duration + part.pauseBefore + part.duration)) {
                 // No new coordinates: lift the same pointer at the same endpoint,
                 // without an extra binder round trip for a sub-sample gap.
                 result[result.lastIndex] = last.copy(duration = last.duration + part.pauseBefore + part.duration)
             } else if (last != null && last.last == joint && part.pauseBefore == 0L &&
-                part.last > joint && !turns && last.duration + part.duration <= 1_250L) {
+                part.last > joint && !turns && last.duration + part.duration <= 1_250L &&
+                canExtend(last, part.last, last.duration + part.duration)) {
                 result[result.lastIndex] = last.copy(last = part.last, duration = last.duration + part.duration)
             } else result.add(part)
         }
@@ -57,6 +83,8 @@ internal class ReplayPlan private constructor(
     }
 
     companion object {
+        private const val MAX_EXIT_MS = 320L // At most two 160 ms motion intervals.
+
         fun create(
             direct: List<TapPoint>, replica: List<TapPoint>?,
             times: List<Long>, pauses: List<Long>, slop: Int, terminalPause: Long = 0L,
@@ -98,12 +126,15 @@ internal class ReplayPlan private constructor(
                     elapsed = 0L
                 }
             }
+            if (parts.takeWhile { it.first < bothEscaped }.sumOf { it.duration + it.pauseBefore } > MAX_EXIT_MS) {
+                return null
+            }
             if (terminalPause > 0L) {
                 // Keep the existing pointer IDs down until the real dwell elapses.
                 // The last stationary continuation lifts them without a second DOWN.
                 parts.add(ReplayPart(a.lastIndex, a.lastIndex, 1L, terminalPause - 1L))
             }
-            return ReplayPlan(direct, replica, parts)
+            return ReplayPlan(direct, replica, parts, bothEscaped)
         }
     }
 }

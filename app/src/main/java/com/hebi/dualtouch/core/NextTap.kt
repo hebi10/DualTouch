@@ -43,8 +43,16 @@ internal class NextTap {
 
     fun sample(point: TapPoint, down: Long, at: Long, up: Boolean, slop: Int): Boolean {
         val current = press ?: return false
+        val reason = current.start.rejection(point, down, at, slop, 500)
+        // A discarded contact can move, but only in the original pane and
+        // within the same time budget. No coordinate from it will be sent.
+        val discardedMove = skippedMargin && reason == TapRejection.SCROLL && at - down <= 500L &&
+            listOf(current.pair.left, current.pair.right).any { pane ->
+                pane.bounds.contains(current.start.point.x, current.start.point.y) &&
+                    pane.bounds.contains(point.x, point.y)
+            }
         if (!pressed || at < current.lastAt || !point.x.isFinite() || !point.y.isFinite() ||
-            current.start.rejection(point, down, at, slop, 500) != null) {
+            (reason != null && !discardedMove)) {
             clear()
             return false
         }

@@ -59,6 +59,25 @@ class NextTapTest {
         assertEquals(NextTap.Release(other, other, 135), slot.take(1, pair, 150, 500))
     }
 
+    @Test fun discardedContactCanMoveInsideItsPaneButMustStillEndSafely() {
+        val edge = TapPoint(20f, 160f)
+        fun startOnMargin() {
+            assertTrue(slot.begin(edge, 30, 30, 1, pair))
+            slot.skipMargin()
+        }
+        startOnMargin()
+        assertTrue(slot.sample(edge.copy(x = 33f), 30, 60, false, 8))
+        assertTrue(slot.pressed)
+        assertTrue(slot.sample(edge.copy(x = 42f), 30, 90, true, 8))
+        assertNull(slot.take(1, pair, 100, 500))
+        startOnMargin()
+        assertFalse(slot.sample(edge.copy(x = 700f), 30, 60, true, 8))
+        startOnMargin()
+        assertFalse(slot.sample(edge.copy(x = 42f), 30, 531, true, 8))
+        startOnMargin()
+        assertFalse(slot.sample(edge.copy(x = 42f), 31, 70, true, 8))
+    }
+
     @Test fun marginAtReleaseOrACancelCannotLeakToTheFollowingContact() {
         assertTrue(slot.begin(start, 10, 10, 1, pair))
         assertTrue(slot.sample(start, 10, 45, true, 8))

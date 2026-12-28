@@ -69,6 +69,23 @@ class ReplayPlanTest {
         assertEquals(600L, safe.strokes().last().pauseBefore)
     }
 
+    @Test fun slowTailCannotStretchAnEarlyDragIntoALongPressOnTheNarrowPane() {
+        val wide = (listOf(120, 132) + (134..143)).map(::p)
+        val other = listOf(680, 688, 689, 690, 691, 691, 692, 693, 693, 694, 695, 695).map(::p)
+        val times = wide.indices.map { it * 100L }
+        for ((a, b) in listOf(wide to other, other to wide)) {
+            val plan = requireNotNull(ReplayPlan.create(a, b, times, List(a.size) { 0L }, 8))
+            val replay = plan.strokes()
+            // Each stroke runs at a constant speed. The 15 px pane needs 9 px
+            // of movement before it is safely outside the tap radius.
+            val first = replay.first()
+            assertTrue(first.duration * 9 <= 320 * (other[first.last].x - 680f))
+            assertEquals(1100L, replay.sumOf { it.duration + it.pauseBefore })
+            assertEquals(wide.lastIndex, replay.last().last)
+            assertTrue(replay.zipWithNext().all { (prev, next) -> prev.last == next.first })
+        }
+    }
+
     @Test fun noExtraEndSegmentWhenTheFingerIsMovingOnUp() {
         val g = GestureTracker(p(100), 0, 8)
         g.record(p(160), 120, false)
