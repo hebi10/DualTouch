@@ -174,6 +174,9 @@ class TouchMirrorService : AccessibilityService() {
         private const val MAX_REGION_RECTS = 64
         private const val CONTENT_REFRESH_MS = 32L
         private const val GESTURE_CALLBACK_TIMEOUT_MS = 2_000L
+        // Android updates the input filter asynchronously and can discard its old injector.
+        // Yield once after disabling capture, within the original authorization deadline.
+        private const val INPUT_FILTER_SETTLE_MS = 12L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -1380,13 +1383,14 @@ class TouchMirrorService : AccessibilityService() {
         overlay?.updateThumbState()
         handler.removeCallbacks(contentRefresh)
         if (mode == MirrorMode.THUMB) {
-            // Yield to pending stop/window callbacks once. A stalled display
-            // frame must not consume the first tap's inspection budget.
-            handler.post {
+            // Source taps remain observable during inspection. Drags and single-pane
+            // taps have already released the input filter and can settle now.
+            val settle = if (checkingSourceTap) 0L else INPUT_FILTER_SETTLE_MS
+            handler.postDelayed({
                 if (dispatchGeneration.valid(token) && dispatching) {
                     verifyDirectTap(down, touch, token, budget, excludedAtCapture)
                 }
-            }
+            }, settle)
         } else verifyDirectTap(down, touch, token, budget, excludedAtCapture)
     }
 
@@ -1852,6 +1856,15 @@ class TouchMirrorService : AccessibilityService() {
             }
             checkingSourceTap = false
             if (!setCapture(false)) return
+            // The binder write can finish before the system replaces the filter.
+            // No injection yet. Re-enter the regular stop, window and expiry checks
+            // with the same snapshot. Never resubmit a rejected/cancelled gesture.
+            handler.postDelayed({
+                if (dispatchGeneration.valid(token) && dispatching) {
+                    dispatchPoints(points, snapshot, revalidate, submitted, replicaFocused, result)
+                }
+            }, INPUT_FILTER_SETTLE_MS)
+            return
         }
         if (capturing) {
             result(false)
@@ -1940,7 +1953,10 @@ class TouchMirrorService : AccessibilityService() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
                         if (playback != null) playback.completed(::finish) else finish(true)
                     }
-                    override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        logDispatchBlock(if (drag == null) "tap" else "drag", "ANDROID_CANCELLED")
+                        finish(false)
+                    }
                 },
                 handler,
             )
@@ -1951,6 +1967,7 @@ class TouchMirrorService : AccessibilityService() {
             playback?.started()
             if (tapProgress != null) tapProgress = submitted
         } else {
+            logDispatchBlock(if (drag == null) "tap" else "drag", "ANDROID_REJECTED")
             finish(false)
         }
     }
