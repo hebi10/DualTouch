@@ -1899,14 +1899,14 @@ class OverlayCaptureRunner : Instrumentation() {
         if (dragTrial) {
             stage = "unlimited drag"
             startSession()
-            verifyDragTrial(automation, output, observations, source, ::sendDragRequest)
+            val verifyStoppedTouch = verifyDragTrial(automation, output, observations, source, ::sendDragRequest)
             stage = "manual stop after coordinate input"
             tap(awaitNode("open running menu") { it.isUnlimitedThumb() })
             tap(awaitNode("stop coordinate replay") { it.isNativeAction("중지") })
             waitFor("stopped menu after drag trial") { visibleNodes().hasReadyMenu() }
             observations.put(JSONObject().put("manual_stop_verified", true))
             tap(thumb("대기"))
-            verifyStoppedTouch(automation, observations)
+            verifyStoppedTouch()
             SystemClock.sleep(1000)
             return
         }

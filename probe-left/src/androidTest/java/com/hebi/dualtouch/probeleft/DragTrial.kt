@@ -247,7 +247,7 @@ internal fun verifyDragTrial(
     observations: JSONArray,
     source: String,
     sendDragRequest: (String) -> Unit,
-) {
+): () -> Unit {
     check(output.isDirectory && Build.VERSION.SDK_INT == 36)
     val initial = automation.snapshot()
     val start = SystemClock.uptimeMillis()
@@ -326,13 +326,15 @@ internal fun verifyDragTrial(
         check(automation.snapshot() == now) { "Late or duplicate gesture after rapid contacts" }
         previous = now
     }
-    verifyRouting(automation, observations, source, previous, sendDragRequest)
+    val last = verifyRouting(automation, observations, source, previous, sendDragRequest)
+    // Retain the last probe counters across opening, stopping and closing the menu.
+    return { verifyStoppedTouch(automation, observations, source, last, sendDragRequest) }
 }
 
 /** The receiving pane's button is deliberately shifted away from the first test contact. */
 private fun verifyRouting(
     automation: UiAutomation, observations: JSONArray, source: String, initial: Snapshot, send: (String) -> Unit,
-) {
+): Snapshot {
     val (direct, replica) = initial.panes
     val area = direct.controls.getValue(TAP).bounds
     val shifted = replica.controls.getValue(TAP).bounds
@@ -345,13 +347,20 @@ private fun verifyRouting(
     check(area.contains(x, y) && b.contains(projectedX, projectedY) && !shifted.contains(projectedX, projectedY))
     check(projectedY in shifted.top until shifted.bottom && !initial.thumb.contains(projectedX, projectedY))
 
-    fun tap(case: String, cx: Int, cy: Int): Pair<Long, Snapshot> {
+    fun tap(case: String, cx: Int, cy: Int, secondX: Int? = null): Pair<Long, Snapshot> {
         check(!initial.thumb.contains(cx, cy))
+        val req = JSONObject(initial.request(5, TAP, source)).put("x", cx).put("y", cy).put("routing", case)
+        if (secondX != null) {
+            check(!initial.thumb.contains(secondX, cy))
+            req.put("second_x", secondX)
+        }
         val at = SystemClock.uptimeMillis()
-        send(JSONObject(initial.request(5, TAP, source)).put("x", cx).put("y", cy).put("routing", case).toString())
+        send(req.toString())
         SystemClock.sleep(3000)
         val recorded = automation.snapshot()
-        check(recorded.running && recorded.panes.map { it.id } == initial.panes.map { it.id })
+        check(recorded.running && recorded.panes.map { it.id } == initial.panes.map { it.id }) {
+            "Session or pair changed during $case"
+        }
         SystemClock.sleep(1500)
         check(automation.snapshot() == recorded)
         return at to recorded
@@ -376,6 +385,23 @@ private fun verifyRouting(
     val (lastAt, inner) = tap("inner", area.centerX(), area.centerY())
     inner.panes.zip(margin.panes).forEach { (pane, prior) -> pane.verifyTapCount(prior, 1, lastAt) }
     observations.put(JSONObject().put("routing_verified", "inner"))
+
+    // A second contact can start while the first tap is waiting for a matching UP.
+    check(shifted.contains(shifted.centerX(), y))
+    val (pairAt, mixed) = tap("quick-reverse", area.centerX(), y, shifted.centerX())
+    mixed.panes.first().verifyTapCount(inner.panes.first(), 1, pairAt)
+    mixed.panes.last().verifyTapCount(inner.panes.last(), 2, pairAt)
+    val first = mixed.panes.first().touches
+    val second = mixed.panes.last().touches
+    check(second.priorDown == first.downMs && second.priorUp == first.upMs && second.downMs > first.upMs)
+    observations.put(JSONObject().put("routing_verified", "quick-reverse"))
+
+    val (edgeAt, edge) = tap("quick-margin", area.centerX(), y, a.right - 40)
+    edge.panes.zip(mixed.panes).forEach { (pane, prior) -> pane.verifyTapCount(prior, 1, edgeAt) }
+    check(edge.panes.first().touches.downMs == edge.panes.last().touches.downMs &&
+        edge.panes.first().touches.upMs == edge.panes.last().touches.upMs)
+    observations.put(JSONObject().put("routing_verified", "quick-margin"))
+    return edge
 }
 
 private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long) {
@@ -390,18 +416,23 @@ private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long) {
 }
 
 /** After an explicit stop, a fresh tap must reach only the touched test pane. */
-internal fun verifyStoppedTouch(automation: UiAutomation, observations: JSONArray) {
+private fun verifyStoppedTouch(
+    automation: UiAutomation, observations: JSONArray, source: String, last: Snapshot, send: (String) -> Unit,
+) {
     val before = automation.snapshot()
-    check(!before.running)
+    check(!before.running && before.panes == last.panes) { "Probe input changed during manual stop" }
     val (direct, replica) = before.panes
     val area = direct.controls.getValue(TAP).bounds
     check(direct.bounds.contains(area) && !Rect.intersects(area, before.thumb))
     val requested = SystemClock.uptimeMillis()
-    val output = automation.executeShellCommand("input tap ${area.centerX()} ${area.centerY()}")
-    android.os.ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
-    SystemClock.sleep(1500)
+    // Use the same virtual touchscreen and guest contact counter as when capture was on.
+    send(JSONObject(last.request(5, TAP, source)).put("routing", "stopped").toString())
+    SystemClock.sleep(3000)
     val after = automation.snapshot()
     check(!after.running && after.panes.last() == replica)
     after.panes.first().verifyTapCount(direct, 1, requested)
+    SystemClock.sleep(1500)
+    check(automation.snapshot() == after) { "Late input or capture resumed after manual stop" }
+    observations.put(JSONObject().put("routing_verified", "stopped"))
     observations.put(JSONObject().put("single_after_stop_verified", true))
 }

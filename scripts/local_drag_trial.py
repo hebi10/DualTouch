@@ -104,7 +104,8 @@ def collect_contact_markers(stream, markers):
 
 
 BURST_GAPS = (250, 150, 100)
-ROUTING = ("blank", "reverse", "margin", "inner")
+MIXED_TAPS = ("quick-reverse", "quick-margin")
+ROUTING = ("blank", "reverse", "margin", "inner", *MIXED_TAPS, "stopped")
 
 
 def burst_times(lines, gap_ms):
@@ -137,10 +138,12 @@ def verify_received_bursts(events, bursts):
 
 def drive_burst(request, panel, send, clock=time.monotonic, sleep=time.sleep):
     x, y = request["x"], request["y"]
-    if not (0 < x < panel[1] and 0 < y < panel[0] and request["gap_ms"] in BURST_GAPS):
+    second = request.get("second_x", x)
+    if not (0 < x < panel[1] and 0 < y < panel[0] and request["gap_ms"] in BURST_GAPS
+            and type(second) is int and 0 < second < panel[1]):
         raise RuntimeError("Unexpected burst geometry or cadence")
     start = clock()
-    for delay in (0, request["gap_ms"] / 1000):
+    for delay, x in ((0, x), (request["gap_ms"] / 1000, second)):
         sleep(max(0, start + delay - clock()))
         pressed = clock()
         try:
@@ -279,9 +282,18 @@ def serve_requests(lines, source, panel, contacts, send=send_contact, live_serie
                     if (routing is None or len(bursts) != len(BURST_GAPS) or
                             len(routing) >= len(ROUTING) or case != ROUTING[len(routing)]):
                         raise RuntimeError("Unexpected routing test")
+                    extra = {}
+                    if case in MIXED_TAPS:
+                        second = data.pop("second_x", None)
+                        if type(second) is not int or second == data.get("x") or not 0 < second < panel[1]:
+                            raise RuntimeError("Missing distinct second tap in the test viewport")
+                        extra = dict(second_x=second, gap_ms=150)
                     req = decode_request(b"DRAG_REQUEST:" + json.dumps(data).encode() + b"\n", source, 5)
-                    timing = send(req, panel)
-                    routing.append(dict(case=case, press_us=timing["press_us"], release_us=timing["release_us"]))
+                    timing = send(dict(req, **extra), panel)
+                    row = dict(case=case, press_us=timing["press_us"], release_us=timing["release_us"])
+                    if case in MIXED_TAPS:
+                        row["measured_gap_us"] = timing["measured_gap_us"]
+                    routing.append(row)
                     continue
                 if len(bursts) >= len(BURST_GAPS):
                     raise RuntimeError("Unexpected burst")
