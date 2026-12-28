@@ -77,7 +77,7 @@ private fun UiAutomation.snapshot(): Snapshot {
                     check(thumb == null)
                     thumb = Rect().also(node::getBoundsInScreen)
                     running = description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 시간 제한 없음") &&
-                        node.text?.toString() in setOf("실행 중", "실행 중\n지연")
+                        node.text?.toString() == "실행 중"
                     return
                 }
                 for (index in 0 until node.childCount) {
@@ -287,4 +287,21 @@ internal fun verifyDragTrial(
         }
         previous = current
     }
+}
+
+/** After an explicit stop, a fresh tap must reach only the touched test pane. */
+internal fun verifyStoppedTouch(automation: UiAutomation, observations: JSONArray) {
+    val before = automation.snapshot()
+    check(!before.running)
+    val (direct, replica) = before.panes
+    val area = direct.controls.getValue(TAP).bounds
+    check(direct.bounds.contains(area) && !Rect.intersects(area, before.thumb))
+    val requested = SystemClock.uptimeMillis()
+    val output = automation.executeShellCommand("input tap ${area.centerX()} ${area.centerY()}")
+    android.os.ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+    SystemClock.sleep(1500)
+    val after = automation.snapshot()
+    check(!after.running && after.panes.last() == replica)
+    after.panes.first().verifyChange(direct, TAP, 6, requested)
+    observations.put(JSONObject().put("single_after_stop_verified", true))
 }

@@ -236,6 +236,8 @@ def safe_report(raw):
               "approved_direction", "unlimited_verified", "drag_id", "mode", "both_verified",
               "duplicate_free", "before_release", "controller_button_action_accepted",
               "actual_consent_dialog_tapped", "system_service_enabled_after_confirmation",
+              "declined_without_permission", "disclosure_reopened_and_end_visible",
+              "manual_stop_verified", "single_after_stop_verified", "failed_stage",
               "existing_system_permission_bound", "renewed_disclosure_acknowledged"}
     report = {key: raw[key] for key in metadata if key in raw}
     report["observations"] = [{key: item[key] for key in fields.intersection(item)}
@@ -280,10 +282,12 @@ def instrument(trial, source, panel, out):
     finally:
         split.put(out / "report.json", report)
     if failure or code != 0 or report.get("completed") is not True:
-        raise RuntimeError(failure or "Drag trial did not complete")
+        stage = next((o["failed_stage"] for o in report["observations"] if "failed_stage" in o), "unknown")
+        raise RuntimeError(f"Drag trial failed at {stage}: {failure or 'incomplete evidence'}")
     if report["scenario"] != SCENARIO or report["base_commit"] != source or report["android_api"] != 36:
         raise RuntimeError("Unexpected drag trial report")
     verify_trial(report["observations"], contacts, coordinates=True)
+    return report
 
 
 def run(args):

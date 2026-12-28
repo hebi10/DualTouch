@@ -117,6 +117,7 @@ class OverlayCaptureRunner : Instrumentation() {
             runCapture()
         } catch (failure: Exception) {
             error = "$stage: ${failure.message ?: failure.javaClass.simpleName}"
+            if (dragTrial) observations.put(JSONObject().put("failed_stage", stage))
             if (::automation.isInitialized && !dragTrial) {
                 runCatching {
                     observations.put(JSONObject().put("failed_stage", stage)
@@ -726,6 +727,12 @@ class OverlayCaptureRunner : Instrumentation() {
                 it.pkg == APP && it.text == "동의하고 설정 열기" && !it.enabled
             }
             SystemClock.sleep(3000)
+            if (dragTrial) {
+                // Page through the actual disclosure, leaving time to read every section.
+                repeat(6) {
+                    if (scrollContent(APP)) SystemClock.sleep(2200)
+                }
+            }
             awaitWithScroll(APP, "end of actual disclosure") {
                 it.text.contains("설치된 앱에서 DualTouch를 직접 켜세요.")
             }
@@ -1871,6 +1878,14 @@ class OverlayCaptureRunner : Instrumentation() {
             stage = "unlimited drag"
             startSession()
             verifyDragTrial(automation, output, observations, source, ::sendDragRequest)
+            stage = "manual stop after coordinate input"
+            tap(awaitNode("open running menu") { it.isUnlimitedThumb() })
+            tap(awaitNode("stop coordinate replay") { it.isNativeAction("중지") })
+            waitFor("stopped menu after drag trial") { visibleNodes().hasReadyMenu() }
+            observations.put(JSONObject().put("manual_stop_verified", true))
+            tap(thumb("대기"))
+            verifyStoppedTouch(automation, observations)
+            SystemClock.sleep(1000)
             return
         }
         if (touchTrial) {
