@@ -330,14 +330,54 @@ data class ObservedWindow(
             if (covered.isEmpty()) continue
             val box = covered.envelope()
             if (box.isCompactEdgeHandle(visible, inset)) continue
-            // The system can also expose a single continuous caption across
-            // the top. A gap, a floating menu or a deeper strip is not a caption.
+            // A single continuous caption can occupy the top edge.
             if (box.top == visible.top && box.width == visible.width && box.height <= 2 * inset &&
                 box.isCoveredBy(covered)) continue
+            if (isPairedSplitCaption(target, visible, box, targets, workArea, windows)) continue
             return if (covered.any { it.overlaps(inner) }) WindowControlBlockReason.INTERIOR
                 else WindowControlBlockReason.NOT_EDGE_HANDLE
         }
         return null
+    }
+
+    private fun isPairedSplitCaption(
+        target: ObservedWindow, visible: ScreenRect, box: ScreenRect, targets: List<ObservedWindow>,
+        workArea: SplitWorkArea, windows: List<ObservedWindow>,
+    ): Boolean {
+        // Extra room up to 56dp only for matching, continuous captions at the
+        // shared top of a side-by-side split. The full strips stay excluded.
+        val inset = workArea.tolerancePx
+        val maxDepth = 2 * inset + inset / 3
+        if (box != visible.copy(bottom = box.bottom) || box.height > min(maxDepth, visible.height / 8) ||
+            bounds.left != visible.left || bounds.right != visible.right || bounds.top < workArea.display.top ||
+            bounds.bottom != box.bottom || verifiedTouchableRegion?.let { bounds.isCoveredBy(it) } != true) {
+            return false
+        }
+        val peer = targets.singleOrNull { it !== target && it.displayId == displayId } ?: return false
+        val (left, right) = if (target.bounds.left < peer.bounds.left) {
+            target.bounds to peer.bounds
+        } else {
+            peer.bounds to target.bounds
+        }
+        if (!workArea.supports(left, right, SplitOrientation.HORIZONTAL)) return false
+        val peerVisible = peer.bounds.intersection(workArea.usable) ?: return false
+        if (peerVisible.top != visible.top || box.height > peerVisible.height / 8) return false
+
+        fun hasInteriorBelowCaption(pane: ObservedWindow, area: ScreenRect): Boolean {
+            val inner = area.insetBy(2 * inset)
+            val open = inner.copy(top = max(inner.top, box.bottom))
+            return open.isValid && pane.verifiedTouchableRegion?.any { it.overlaps(open) } == true
+        }
+        if (!hasInteriorBelowCaption(target, visible) || !hasInteriorBelowCaption(peer, peerVisible)) return false
+
+        val covering = windows.filter { it.layer == WindowLayer.WINDOW_CONTROL && it.displayId == displayId &&
+            (it.bounds.overlaps(visible) || it.bounds.overlaps(peerVisible)) }
+        if (covering.size != 2) return false
+        val other = covering.singleOrNull { it !== this } ?: return false
+        return !other.focused && !other.pictureInPicture && other.zOrder > peer.zOrder &&
+            other.windowId >= 0 && windows.count { it.windowId == other.windowId } == 1 &&
+            other.bounds == ScreenRect(peerVisible.left, bounds.top, peerVisible.right, bounds.bottom) &&
+            other.verifiedTouchableRegion?.let { other.bounds.isCoveredBy(it) } == true
     }
 
     private fun ScreenRect.isCompactEdgeHandle(pane: ScreenRect, tolerancePx: Int): Boolean {
