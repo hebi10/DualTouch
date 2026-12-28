@@ -20,7 +20,8 @@ internal class ReplayPlan private constructor(
     val duration = parts.sumOf { it.duration + it.pauseBefore }
 
     // Android may cancel a continued gesture between two frames. Keep adjacent
-    // motion on one Path. Never join across a hold, a turn or a stationary lift.
+    // motion on one Path. Keep holds and turns separate. The final sampling
+    // interval (under 64 ms) belongs to the duration of that same stroke.
     // Paths retain all sampled pixels, in the original order on both panes.
     fun strokes(): List<ReplayPart> {
         val result = mutableListOf<ReplayPart>()
@@ -33,7 +34,12 @@ internal class ReplayPlan private constructor(
                 val c = direct[joint + 1]
                 (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) < 0f
             }
-            if (last != null && last.last == joint && part.pauseBefore == 0L &&
+            if (last != null && joint == direct.lastIndex && last.last == joint &&
+                part.last == joint && part.pauseBefore + part.duration < 64L) {
+                // No new coordinates: lift the same pointer at the same endpoint,
+                // without an extra binder round trip for a sub-sample gap.
+                result[result.lastIndex] = last.copy(duration = last.duration + part.pauseBefore + part.duration)
+            } else if (last != null && last.last == joint && part.pauseBefore == 0L &&
                 part.last > joint && !turns && last.duration + part.duration <= 1_250L) {
                 result[result.lastIndex] = last.copy(last = part.last, duration = last.duration + part.duration)
             } else result.add(part)

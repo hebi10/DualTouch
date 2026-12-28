@@ -65,6 +65,22 @@ class ReplayPlanTest {
         assertEquals(200L, plan.duration)
     }
 
+    @Test fun liftWithinTheFinalSamplingIntervalKeepsTimeEndpointsAndTurn() {
+        for (gap in listOf(1L, 57L, 63L, 64L, 500L)) {
+            val g = GestureTracker(p(100), 0, 8)
+            g.record(p(165), 100, false)
+            g.record(p(115), 200, false)
+            g.record(p(115), 200 + gap, true)
+            val plan = requireNotNull(g.replayPlan(g.path()))
+            val output = plan.strokes()
+            assertEquals(200L + gap, output.sumOf { it.duration + it.pauseBefore })
+            assertEquals(if (gap < 64L) 2 else 3, output.size)
+            assertEquals(1, output.first().last)
+            assertEquals(2, output.last().last)
+            if (gap >= 64L) assertEquals(gap, output.last().duration + output.last().pauseBefore)
+        }
+    }
+
     @Test fun continuousPathAvoidsHandoffsButNeverMergesAPauseOrReversal() {
         val drag = GestureTracker(p(100), 0, 8)
         for (i in 1..12) drag.record(p(100 + i * 12), i * 100L, false)

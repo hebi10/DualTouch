@@ -638,15 +638,22 @@ class OverlayCaptureRunner : Instrumentation() {
         // Touch the real option on every trial, even on a reused AVD. Never set preferences.
         val label = if (dragTrial) "무제한" else "20초"
         tap(awaitWithScroll(APP, "choose $label") { it.isDuration(label) })
-        val selected = awaitNode("checked $label radio button") { it.isDuration(label) && it.checked }
-        check(visibleNodes().none {
-            it.pkg == APP && it.className == "android.widget.RadioButton" && it.text != label && it.checked
-        }) { "More than one duration is selected" }
+        // RadioGroup emits separate accessibility events for clearing the old option
+        // and checking the new one. Require two fresh, exclusive readings after the single tap.
+        var stable = 0
+        waitFor("exactly one checked duration, $label") {
+            automation.clearCache()
+            val checked = visibleNodes().filter {
+                it.pkg == APP && it.className == "android.widget.RadioButton" && it.checked
+            }
+            stable = if (checked.singleOrNull()?.isDuration(label) == true) stable + 1 else 0
+            stable >= 2
+        }
         if (localTrial && scenario == "top-to-bottom") {
             SystemClock.sleep(300)
             screenshot("duration", "duration selection in native appearance settings", false)
         }
-        selectedRunDurationSeconds = if (selected.text == "20초") 20 else 0
+        selectedRunDurationSeconds = if (label == "20초") 20 else 0
         observations.put(JSONObject().put("selected_run_duration_seconds", selectedRunDurationSeconds))
         shell("input keyevent KEYCODE_BACK")
         awaitNode("home after duration selection") { it.pkg == APP && it.text == "현재 상태" }

@@ -959,11 +959,13 @@ class TouchMirrorService : AccessibilityService() {
             val pair = activeWindowPair
             if (mode == MirrorMode.THUMB && !capturing && pair != null && event != null &&
                 (tapProgress == TapProgress.DIRECT_SUBMITTED || tapProgress == TapProgress.DIRECT_COMPLETED ||
-                    (tapProgress == TapProgress.PAIRED_SUBMITTED && pendingDrag == null))) {
+                    tapProgress == TapProgress.PAIRED_SUBMITTED)) {
                 val owner = event.packageName?.toString()
                 if (isPaneFocusUpdate(pair, event.eventType, event.windowChanges, event.windowId,
                         owner, event.isPassword)) return
-                if (tapProgress == TapProgress.PAIRED_SUBMITTED && pendingDrag == null &&
+                // Only focus/layer changes of these two IDs can wait until the next
+                // mandatory path or capture read. Never defer structure or IME changes.
+                if (tapProgress == TapProgress.PAIRED_SUBMITTED &&
                     knownPaneLayerChange(pair, event.eventType, event.windowChanges, event.windowId,
                         owner, event.isPassword)) return
                 if (mayAwaitReplicaInspection(pair, event.eventType, event.windowChanges, event.windowId,
