@@ -16,9 +16,14 @@ internal class TapCapture(
         if (apps.size != 2 || apps.none { it.focused } ||
             current.any { it.id < 0 || it.blocked || (!it.app && it.focused) } ||
             current.distinctBy { it.id }.size != current.size) return null
+        // Both lists are front to back. Exclusions belong to the particular panes
+        // covered during inspection, even when a handle changes only its layer.
+        fun List<CaptureWindow>.covers(id: Int) =
+            takeWhile { it.id != id }.filterNot { it.app }.map { it.id }
         for (pane in listOf(pair.left, pair.right)) {
             val match = apps.singleOrNull { it.id == pane.windowId } ?: return null
             if (pane.displayId != match.display || pane.bounds != match.bounds || match.region.isEmpty()) return null
+            if (current.covers(match.id) != checked.covers(match.id)) return null
         }
         // A focus handoff may swap the two approved apps. No region, owner ID,
         // window type or overlay may be added, removed or moved.

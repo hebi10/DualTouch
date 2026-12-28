@@ -193,7 +193,8 @@ class TouchMirrorService : AccessibilityService() {
     // Only read the pair on this worker. The service thread owns authorization and input.
     private var searchWorker: Handler? = null
     private var pendingApproval: ApprovalRead? = null
-    private var listeningAfterTap = false
+    private var postTapRefreshAt: Long? = null
+    private val listeningAfterTap get() = postTapRefreshAt != null
     private val contentRefresh = Runnable { checkActiveWindows() }
     private val readyTimeout = Runnable { stop("테스트 창 준비 시간이 초과되었습니다.") }
     private val activeTimeout = Runnable {
@@ -926,6 +927,16 @@ class TouchMirrorService : AccessibilityService() {
         }
     }
 
+    private fun expeditePostTapRefresh() {
+        val scheduled = postTapRefreshAt ?: return
+        val earlier = SystemClock.uptimeMillis() + CONTENT_REFRESH_MS
+        // A stream of layout changes must never postpone inspection of the input focus.
+        if (earlier >= scheduled) return
+        postTapRefreshAt = earlier
+        handler.removeCallbacks(contentRefresh)
+        handler.postAtTime(contentRefresh, earlier)
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!armed) return
         val contentChange = event?.takeIf { it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED }
@@ -940,7 +951,13 @@ class TouchMirrorService : AccessibilityService() {
             if (pair != null && (isPaneFocusUpdate(pair, event.eventType, event.windowChanges,
                     event.windowId, event.packageName?.toString(), event.isPassword) ||
                 knownPaneLayerChange(pair, event.eventType, event.windowChanges, event.windowId,
-                    event.packageName?.toString(), event.isPassword))) return
+                    event.packageName?.toString(), event.isPassword))) {
+                if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+                    event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_LAYER != 0) {
+                    expeditePostTapRefresh()
+                }
+                return
+            }
         }
         if (dispatching) {
             // An event can accompany an unreported change to a node's safety properties.
@@ -989,7 +1006,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         if (contentChange != null) {
             if (listeningAfterTap && !isApprovedPanePresentationUpdate(contentChange)) {
-                handler.removeCallbacks(contentRefresh)
+                expeditePostTapRefresh()
             }
             // No pending tap can be submitted without a fresh pair inspection.
             if (dispatching) return
@@ -1329,16 +1346,23 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun trackNextTap(event: MotionEvent, point: TapPoint) {
         val pair = activeWindowPair ?: return stopForInspection(SafetyIssue.PAIR_CHANGED)
-        val direct = pair.source(sourceSide)
-        val other = pair.target(sourceSide)
         val control = overlay?.controlBounds()
         val offset = calibration.offsetFor(pair, sourceSide)
+        var margin: ContactBoundary.Margin? = null
         fun clear(p: TapPoint): Boolean {
-            val mapped = CoordinateMapper.map(direct.bounds, other.bounds, p.x, p.y, safeTapInset, offset)
-                ?: return false
-            return listOf(p, mapped).all {
-                val pixel = it.gesturePixel()
-                !it.onExcludedEdge(captureEdges) && control?.contains(it.x, it.y) != true &&
+            // As with a first DOWN, the opposite pane is a single-pane contact.
+            // Classify every sample, including the rounded destination pixel.
+            val taps = when (val boundary = pair.contactBoundary(p, sourceSide, safeTapInset, offset)) {
+                ContactBoundary.Outside -> return false
+                is ContactBoundary.Accept -> boundary.taps
+                is ContactBoundary.Margin -> {
+                    if (margin == null) margin = boundary
+                    boundary.taps
+                }
+            }
+            return taps.all { (_, pos) ->
+                val pixel = pos.gesturePixel()
+                !pos.onExcludedEdge(captureEdges) && control?.contains(pos.x, pos.y) != true &&
                     control?.contains(pixel.x, pixel.y) != true
             }
         }
@@ -1357,8 +1381,15 @@ class TouchMirrorService : AccessibilityService() {
             else -> false
         }
         if (!valid) {
-            stop("입력이 겹쳐 전송을 중지했습니다. 두 창을 확인한 뒤 다시 연결하세요.")
-        } else if (up) {
+            return stop("입력이 겹쳐 전송을 중지했습니다. 두 창을 확인한 뒤 다시 연결하세요.")
+        }
+        margin?.let {
+            if (!nextTap.skippedMargin) {
+                if (!marginIsClear(it)) return
+                nextTap.skipMargin()
+            }
+        }
+        if (up) {
             // The second physical UP is known. Start the first safety read once,
             // without waiting out the rest of the double-tap window.
             pendingFirstRead?.let {
@@ -1373,17 +1404,27 @@ class TouchMirrorService : AccessibilityService() {
         }
     }
 
-    private fun skipMargin(margin: ContactBoundary.Margin) {
-        indicator.clear()
+    private fun marginIsClear(margin: ContactBoundary.Margin): Boolean {
         val token = dispatchGeneration.current()
         val inspection = inspectWindows(InspectionUse.OTHER)
-        if (!checkCaptureConditions(token)) return
-        activePairIssue(inspection.assessment)?.let { return stopForInspection(it) }
+        if (!checkCaptureConditions(token)) return false
+        activePairIssue(inspection.assessment)?.let {
+            stopForInspection(it)
+            return false
+        }
         if (margin.taps.any { !inspection.clearMargin(it, captureEdges) }) {
             stopForInspection(SafetyIssue.TAP_OBSTRUCTED)
-            return
+            return false
         }
-        // No contact was created, so MOVE and UP cannot dispatch this touch.
+        return true
+    }
+
+    private fun skipMargin(margin: ContactBoundary.Margin) {
+        indicator.clear()
+        if (marginIsClear(margin)) showMarginHint()
+    }
+
+    private fun showMarginHint() {
         overlay?.showInputHint("안쪽 터치", "가장자리 입력을 건너뛰었습니다. 창 안쪽을 눌러 주세요.")
     }
 
@@ -1417,7 +1458,7 @@ class TouchMirrorService : AccessibilityService() {
         // Stop capture just before injection. Never overlap physical and synthetic input.
         val token = dispatchGeneration.current()
         val excludedAtCapture = captureEdges
-        listeningAfterTap = false
+        postTapRefreshAt = null
         if (mode == MirrorMode.THUMB) tapProgress = TapProgress.CHECKING_DIRECT
         checkingSourceTap = mode == MirrorMode.THUMB && pendingDrag == null &&
             activeWindowPair?.source(sourceSide)?.bounds?.contains(down.x, down.y, safeTapInset) == true
@@ -2034,7 +2075,10 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun captureLayout(current: List<AccessibilityWindowInfo>): List<CaptureWindow>? {
         val deadline = SystemClock.uptimeMillis() + 16L
-        return current.map { w ->
+        // Match acceptedPair: a control at the same layer as a pane covers it.
+        val frontFirst = compareByDescending<AccessibilityWindowInfo> { it.layer }
+            .thenBy { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        return current.sortedWith(frontFirst).map { w ->
             val box = Rect().also(w::getBoundsInScreen)
             CaptureWindow(w.id, w.displayId, w.type, ScreenRect(box.left, box.top, box.right, box.bottom),
                 readTouchableRegion(w, deadline) ?: return null,
@@ -2053,9 +2097,10 @@ class TouchMirrorService : AccessibilityService() {
         // The app's UI thread may still be drawing the preceding tap. Only listen.
         // The next UP must pass a full input, identity, obstruction and session check.
         // Without a new input, perform the same refresh once the redraw settles.
-        listeningAfterTap = true
+        val at = SystemClock.uptimeMillis() + 300L
+        postTapRefreshAt = at
         handler.removeCallbacks(contentRefresh)
-        handler.postDelayed(contentRefresh, 300L)
+        handler.postAtTime(contentRefresh, at)
     }
 
     private fun completeDispatch(success: Boolean, token: Long) {
@@ -2066,13 +2111,17 @@ class TouchMirrorService : AccessibilityService() {
             stop("Android에서 터치 전송을 취소했거나 전송할 수 없어 중지했습니다.")
         } else {
             val completed = tapProgress
-            val queued = nextTap.occupied
+            val skipped = nextTap.skippedMargin
+            val queued = nextTap.occupied && !skipped
             val follow = nextTap.take(token, activeWindowPair, SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS)
             val originalEdges = nextTapEdges
             val originalUp = sourceReleasedAt
             clearNextTap()
             tapProgress = null
             if (!listeningAfterTap) refreshCapture(completed = completed)
+            if (skipped && dispatchGeneration.valid(token) && capturing && thumbRunning && !menuPaused) {
+                showMarginHint()
+            }
             if (queued && completed == TapProgress.PAIRED_SUBMITTED && dispatchGeneration.valid(token) &&
                 armed && thumbRunning && !menuPaused && !dispatching && capturing) {
                 if (follow == null || originalEdges != captureEdges) {
@@ -2095,7 +2144,7 @@ class TouchMirrorService : AccessibilityService() {
     ) {
         if (!armed || dispatching) return
         val idleAfterTap = listeningAfterTap && contact == null && tapStart == null
-        listeningAfterTap = false
+        postTapRefreshAt = null
         if (gestureFlight.pending) {
             setCapture(false)
             return
@@ -2640,7 +2689,7 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun setCapture(enabled: Boolean, edges: List<ScreenRect> = emptyList()): Boolean {
         if (captureFaulted) return false
-        if (!enabled) listeningAfterTap = false
+        if (!enabled) postTapRefreshAt = null
         if (enabled && stopNotice != null) clearStopNotice()
         if (enabled && (gestureFlight.pending || !checkCaptureConditions(dispatchGeneration.current()))) return false
         if (enabled && capturing && captureEdges != edges) {

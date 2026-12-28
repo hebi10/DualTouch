@@ -42,6 +42,36 @@ class NextTapTest {
         }
     }
 
+    @Test fun skippedMarginWaitsForTheRealUpButCannotBecomeAnInsideTap() {
+        val edge = TapPoint(23f, 160f)
+        assertTrue(slot.begin(edge, 30, 30, 1, pair))
+        slot.skipMargin()
+        assertTrue(slot.pressed)
+        assertTrue(slot.sample(edge.copy(x = 26f), 30, 54, true, 8))
+        assertFalse(slot.pressed)
+        assertTrue(slot.skippedMargin)
+        assertNull(slot.take(1, pair, 60, 500))
+        assertFalse(slot.skippedMargin)
+
+        val other = TapPoint(830f, 200f)
+        assertTrue(slot.begin(other, 100, 100, 1, pair))
+        assertTrue(slot.sample(other, 100, 135, true, 8))
+        assertEquals(NextTap.Release(other, other, 135), slot.take(1, pair, 150, 500))
+    }
+
+    @Test fun marginAtReleaseOrACancelCannotLeakToTheFollowingContact() {
+        assertTrue(slot.begin(start, 10, 10, 1, pair))
+        assertTrue(slot.sample(start, 10, 45, true, 8))
+        slot.skipMargin()
+        assertNull(slot.take(1, pair, 46, 500))
+        assertTrue(slot.begin(start, 90, 90, 1, pair))
+        slot.skipMargin()
+        slot.clear()
+        assertFalse(slot.occupied)
+        assertFalse(slot.skippedMargin)
+        assertFalse(slot.sample(start, 90, 140, true, 8))
+    }
+
     @Test fun rejectTimeoutCancellationChangeAndStaleSessions() {
         fun offer() {
             assertTrue(slot.begin(start, 10, 10, 1L, pair))

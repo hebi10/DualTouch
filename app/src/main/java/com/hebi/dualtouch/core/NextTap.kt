@@ -26,6 +26,14 @@ internal class NextTap {
     private var release: Release? = null
     val pressed get() = press != null && release == null
     val occupied get() = press != null
+    var skippedMargin = false
+        private set
+
+    // The original tap still has to wait for this finger to lift. Moving back
+    // inside after touching a verified margin cannot turn this contact into a tap.
+    fun skipMargin() {
+        if (occupied) skippedMargin = true
+    }
 
     fun begin(point: TapPoint, down: Long, at: Long, token: Long, pair: WindowPair): Boolean {
         if (occupied || at < down || !point.x.isFinite() || !point.y.isFinite()) return false
@@ -47,7 +55,7 @@ internal class NextTap {
 
     fun take(token: Long, pair: WindowPair?, now: Long, limit: Long): Release? {
         val current = press
-        val result = release
+        val result = release?.takeUnless { skippedMargin }
         clear()
         return result?.takeIf { current != null && token == current.token && pair == current.pair &&
             now >= it.at && now - it.at < limit }
@@ -56,5 +64,6 @@ internal class NextTap {
     fun clear() {
         press = null
         release = null
+        skippedMargin = false
     }
 }

@@ -2,7 +2,9 @@ package com.hebi.dualtouch.core
 
 /** Geometry is not authorization. Even a margin-only rejection requires a fresh safety read. */
 internal sealed class ContactBoundary {
-    class Accept(val origin: WindowTap) : ContactBoundary()
+    class Accept(val taps: List<WindowTap>) : ContactBoundary() {
+        val origin get() = taps.first()
+    }
     class Margin(val taps: List<WindowTap>) : ContactBoundary()
     object Outside : ContactBoundary()
 }
@@ -27,6 +29,6 @@ internal fun WindowPair.contactBoundary(
     return when {
         taps.any { !it.inside(0f) } -> ContactBoundary.Outside
         taps.any { !it.inside(inset) } -> ContactBoundary.Margin(taps)
-        else -> ContactBoundary.Accept(origin)
+        else -> ContactBoundary.Accept(taps)
     }
 }

@@ -56,6 +56,19 @@ class ReplayPlanTest {
         assertNull(ReplayPlan.create(left, right.map { it.copy(y = 30f) }, listOf(0L, 70L, 140L), List(3) { 0L }, 8))
     }
 
+    @Test fun asymmetricDragMustNotHoldOnePaneWithinItsTapRadius() {
+        val wide = listOf(p(120), p(132), p(150))
+        val narrow = listOf(p(680), p(688), p(700))
+        val times = listOf(0L, 80L, 760L)
+        val pauses = listOf(0L, 0L, 600L)
+        assertNull(ReplayPlan.create(wide, narrow, times, pauses, 8))
+        assertNull(ReplayPlan.create(narrow, wide, times, pauses, 8))
+        assertNull(ReplayPlan.create(wide, narrow, listOf(0L, 80L, 241L), List(3) { 0L }, 8))
+        assertNotNull(ReplayPlan.create(wide, narrow, listOf(0L, 80L, 240L), List(3) { 0L }, 8))
+        val safe = requireNotNull(ReplayPlan.create(wide, wide, times, pauses, 8))
+        assertEquals(600L, safe.strokes().last().pauseBefore)
+    }
+
     @Test fun noExtraEndSegmentWhenTheFingerIsMovingOnUp() {
         val g = GestureTracker(p(100), 0, 8)
         g.record(p(160), 120, false)

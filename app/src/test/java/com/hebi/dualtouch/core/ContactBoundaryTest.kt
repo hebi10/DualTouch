@@ -44,6 +44,17 @@ class ContactBoundaryTest {
         }
     }
 
+    @Test fun everySampleIncludesOnlyTheIntendedPanesAndChecksRoundedReplicaPixels() {
+        val wide = left.copy(bounds = ScreenRect(0, 0, 1000, 500))
+        val narrow = right.copy(bounds = ScreenRect(1010, 0, 1610, 500))
+        val layout = WindowPair(wide, narrow)
+        fun hit(x: Float) = layout.contactBoundary(TapPoint(x, 200f), TouchSide.LEFT, 24f,
+            CalibrationOffset.ZERO)
+        assertTrue(hit(959.7f) is ContactBoundary.Margin)
+        assertEquals(listOf(wide, narrow), (hit(958f) as ContactBoundary.Accept).taps.map { it.window })
+        assertEquals(listOf(narrow), (hit(1300f) as ContactBoundary.Accept).taps.map { it.window })
+    }
+
     @Test fun noSilentClampingAcrossWindowsOrIntoDivider() {
         assertTrue(classify(28f, 250f) is ContactBoundary.Margin) // projects to 18.67 px
         assertTrue(classify(28f, 250f, TouchSide.RIGHT) is ContactBoundary.Accept)

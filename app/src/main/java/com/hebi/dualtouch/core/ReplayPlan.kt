@@ -73,6 +73,11 @@ internal class ReplayPlan private constructor(
             val replicaExit = if (b == null) directExit else
                 (1..b.lastIndex).firstOrNull { b.escaped(it) } ?: return null
             val escape = minOf(directExit, replicaExit)
+            // Do not hold either pointer inside its tap radius while the other
+            // waits mid-drag. Short uninterrupted asymmetric turns are still safe.
+            val bothEscaped = maxOf(directExit, replicaExit)
+            if (times[bothEscaped] - times[escape] > 160L ||
+                (escape + 1..bothEscaped).any { pauses[it] > 0L }) return null
             val parts = mutableListOf<ReplayPart>()
             var first = 0
             var elapsed = 0L

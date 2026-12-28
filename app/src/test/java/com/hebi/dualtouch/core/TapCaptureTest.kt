@@ -15,12 +15,20 @@ class TapCaptureTest {
     private val windows = listOf(a, b, thumb)
     private val listen = TapCapture(ok, windows)
 
-    @Test fun onlyFocusAndOrderCanChangeAndEdgeExclusionsAreKept() {
+    @Test fun approvedAppsCanSwapFocusAndOrderWithoutLosingEdgeExclusions() {
         assertEquals(edges, listen.edgesForListening(pair, windows))
-        assertEquals(edges, listen.edgesForListening(pair, listOf(thumb, b.copy(focused = true), a.copy(focused = false))))
+        assertEquals(edges, listen.edgesForListening(pair, listOf(b.copy(focused = true), a.copy(focused = false), thumb)))
         assertNull(listen.edgesForListening(null, windows))
         assertNull(listen.edgesForListening(pair.copy(right = right.copy(packageName = "c")), windows))
         assertNull(TapCapture(ok.copy(issue = SafetyIssue.SENSITIVE_INPUT), windows).edgesForListening(pair, windows))
+    }
+
+    @Test fun unchangedHandleBoundsCannotHideAChangeInWhichPaneItCovers() {
+        assertNull(listen.edgesForListening(pair, listOf(thumb, a, b)))
+        assertNull(listen.edgesForListening(pair, listOf(a, thumb, b)))
+        val between = TapCapture(ok, listOf(a, thumb, b))
+        assertNull(between.edgesForListening(pair, listOf(b, thumb, a)))
+        assertNull(between.edgesForListening(pair, windows))
     }
 
     @Test fun inputMethodOverlayChangedGeometryOrUnstableFocusRequiresFullRead() {
