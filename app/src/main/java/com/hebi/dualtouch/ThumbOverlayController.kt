@@ -221,8 +221,8 @@ internal fun extraAppWindowGuidance(assessment: SafetyAssessment): String? {
         ExtraAppWindowBlockReason.FOCUSED_WINDOW_OUTSIDE_PAIR ->
             "입력을 받는 창이 분할 후보에 포함되지 않습니다. 그 창을 벗어난 뒤 분할 앱 한쪽을 직접 누르고 다시 검색해 주세요."
         ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW ->
-            "분할 후보에 없는 앱의 창이 감지돼 연결을 막았습니다. 창 순서와 관계없이 차단합니다. " +
-                "추가 창이 보이면 닫고, 계속 나타나면 분할 화면을 다시 구성해 주세요."
+            "분할 후보에 없는 앱의 창은 창 순서와 관계없이 차단합니다. " +
+                "표시된 차단 창을 닫고 다시 검색해 주세요. 창이 보이지 않으면 분할 화면을 다시 구성해 주세요."
         ExtraAppWindowBlockReason.AUXILIARY_TOUCH_REGION_UNVERIFIED ->
             "추가 창의 영향을 판단하는 데 필요한 터치 영역 정보가 부족합니다."
         ExtraAppWindowBlockReason.AUXILIARY_NOT_BEHIND_PANES ->
