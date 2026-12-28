@@ -50,6 +50,124 @@ class WindowSafetyPolicyTest {
             "com.hebi.dualtouch", workArea
         )
 
+    private val identifiedPanes = listOf(left(), right()).mapIndexed { index, pane ->
+        pane.copy(windowId = index + 1, zOrder = 4, touchableRegion = listOf(pane.bounds))
+    }
+
+    private fun caption(pane: ScreenRect, id: Int, depth: Int = 56): ObservedWindow {
+        val strip = pane.copy(bottom = pane.top + depth)
+        return ObservedWindow(WindowLayer.WINDOW_CONTROL, null, strip, windowId = id,
+            platformType = 7, zOrder = 8, touchableRegion = listOf(strip))
+    }
+
+    @Test fun matchingTopCaptionsLeaveOnlyTheAppInteriorAvailable() {
+        val a = caption(leftBounds, 21)
+        val b = caption(rightBounds, 22)
+        val windows = identifiedPanes + listOf(a, b)
+        val controller = "com.hebi.dualtouch"
+        val layout = AppPairPolicy.discover(windows, controller, workArea)
+        assertEquals(SafetyIssue.NONE, layout.issue)
+        val pair = requireNotNull(layout.pair)
+        val checked = AppPairPolicy.verify(windows, controller, workArea, AppPairApproval.fromPair(pair))
+        assertTrue(checked.allowed)
+        assertTrue(WindowSafetyPolicy.inspect(windows, controller, workArea).allowed)
+        assertEquals(listOf(a.bounds, b.bounds), checked.excludedEdges)
+        for (pane in listOf(pair.left, pair.right)) {
+            val edge = WindowTap(pane, TapPoint((pane.bounds.left + 60).toFloat(), a.bounds.bottom - 1.4f))
+            val inside = edge.copy(point = edge.point.copy(y = a.bounds.bottom + 12f))
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(edge, windows, 24f))
+            assertEquals(CaptureTarget.OBSTRUCTED, edge.point.captureTarget(checked.excludedEdges, false))
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(edge, identifiedPanes, 24f, checked.excludedEdges))
+            assertTrue(WindowSafetyPolicy.isTapUnobstructed(inside, windows, 24f, checked.excludedEdges))
+        }
+    }
+
+    @Test fun matchedCaptionsCannotExhaustEitherPanesTouchableInterior() {
+        val captions = listOf(caption(leftBounds, 21), caption(rightBounds, 22))
+        for (blockedIndex in identifiedPanes.indices) {
+            val panes = identifiedPanes.mapIndexed { index, pane ->
+                if (index != blockedIndex) pane else pane.copy(touchableRegion = listOf(
+                    captions[index].bounds, pane.bounds.copy(top = pane.bounds.bottom - 1),
+                ))
+            }
+            assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL,
+                AppPairPolicy.discover(panes + captions, "com.hebi.dualtouch", workArea).issue)
+        }
+    }
+
+    @Test fun matchedCaptionsStillBlockFloatingWindowsWithASystemDivider() {
+        val bounds = listOf(ScreenRect(100, 280, 500, 860), ScreenRect(520, 280, 920, 860))
+        val panes = identifiedPanes.zip(bounds) { pane, box ->
+            pane.copy(bounds = box, touchableRegion = listOf(box))
+        }
+        val divider = ObservedWindow(WindowLayer.SPLIT_DIVIDER, null, ScreenRect(505, 44, 515, 1120))
+        val layout = panes + divider
+        assertTrue(AppPairPolicy.discover(layout, "com.hebi.dualtouch", workArea).allowed)
+        val windows = layout + listOf(caption(bounds[0], 21), caption(bounds[1], 22))
+        assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL,
+            AppPairPolicy.discover(windows, "com.hebi.dualtouch", workArea).issue)
+    }
+
+    @Test fun unmatchedAndInteractiveWindowControlsStillBlockConnection() {
+        val a = caption(leftBounds, 21)
+        val b = caption(rightBounds, 22)
+        val hole = b.bounds.left + 50
+        val menu = ScreenRect(650, 130, 900, 310)
+        val controller = "com.hebi.dualtouch"
+        val existing = AppPairPolicy.discover(identifiedPanes, controller, workArea)
+        val approval = AppPairApproval.fromPair(requireNotNull(existing.pair))
+        val unsafe = listOf(
+            listOf(a),
+            listOf(a, caption(rightBounds, 22, 55)),
+            listOf(caption(leftBounds, 21, 57), caption(rightBounds, 22, 57)),
+            listOf(a, b.copy(focused = true)),
+            listOf(a, b.copy(pictureInPicture = true)),
+            listOf(a, b.copy(windowId = a.windowId)),
+            listOf(a, b.copy(zOrder = 4)),
+            listOf(a, b.copy(bounds = b.bounds.copy(bottom = menu.bottom), touchableRegion = listOf(b.bounds, menu))),
+            listOf(a, b.copy(touchableRegion = listOf(b.bounds.copy(right = hole), b.bounds.copy(left = hole + 1)))),
+            listOf(a, b, ObservedWindow(WindowLayer.WINDOW_CONTROL, null, menu, windowId = 23, zOrder = 10,
+                touchableRegion = listOf(menu))),
+        )
+        for (controls in unsafe) {
+            val windows = identifiedPanes + controls
+            assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL, AppPairPolicy.discover(windows, controller, workArea).issue)
+            assertFalse(AppPairPolicy.verify(windows, controller, workArea, approval).allowed)
+        }
+    }
+
+    @Test fun openingAMenuFromAnAllowedCaptionInvalidatesCaptureAndBlocksItsCoordinates() {
+        val a = caption(leftBounds, 21)
+        val b = caption(rightBounds, 22)
+        val controller = "com.hebi.dualtouch"
+        val connected = listOf(a, b) + identifiedPanes
+        val initial = AppPairPolicy.discover(connected, controller, workArea)
+        assertTrue(initial.allowed)
+        val pair = requireNotNull(initial.pair)
+        val approval = AppPairApproval.fromPair(pair)
+
+        fun snapshot(windows: List<ObservedWindow>) = windows.map { window ->
+            val app = window.layer == WindowLayer.APPLICATION
+            CaptureWindow(window.windowId, window.displayId, if (app) 1 else 7,
+                window.bounds, requireNotNull(window.verifiedTouchableRegion), app, window.focused, false)
+        }
+        val capture = TapCapture(initial, snapshot(connected))
+        assertEquals(initial.excludedEdges, capture.edgesForListening(pair, snapshot(connected)))
+
+        // Opening the menu may expand a control without changing its window ID.
+        val menu = ScreenRect(rightBounds.left + 50, b.bounds.bottom - 1, rightBounds.right - 50, 280)
+        val expanded = b.copy(bounds = b.bounds.copy(bottom = menu.bottom), touchableRegion = listOf(b.bounds, menu))
+        val opened = listOf(a, expanded) + identifiedPanes
+        val destination = WindowTap(pair.right, TapPoint(menu.left + 10f, menu.top + 10f))
+        assertTrue(WindowSafetyPolicy.isTapUnobstructed(destination, connected, 24f, initial.excludedEdges))
+        assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL,
+            AppPairPolicy.verifyLayout(opened, controller, workArea, approval).issue)
+        assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL,
+            AppPairPolicy.verify(opened, controller, workArea, approval).issue)
+        assertFalse(WindowSafetyPolicy.isTapUnobstructed(destination, opened, 24f, initial.excludedEdges))
+        assertEquals(null, capture.edgesForListening(pair, snapshot(opened)))
+    }
+
     @Test fun acceptsExactlyTwoFocusedTestApps() {
         assertTrue(assessment().allowed)
         assertEquals(SafetyIssue.NONE, assessment().issue)
