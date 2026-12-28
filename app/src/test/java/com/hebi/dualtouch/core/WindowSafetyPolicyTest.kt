@@ -60,6 +60,78 @@ class WindowSafetyPolicyTest {
             platformType = 7, zOrder = 8, touchableRegion = listOf(strip))
     }
 
+    @Test fun blockedCaptionDiagnosticsDistinguishHeightFromShapeWithoutChangingTheDecision() {
+        val controller = "com.hebi.dualtouch"
+        val right = caption(rightBounds, 22, 57)
+        val left = caption(leftBounds, 21, 57)
+        val narrow = left.bounds.copy(left = 150, right = 350)
+        fun inspect(control: ObservedWindow): BlockedWindowDetail {
+            val result = AppPairPolicy.discover(identifiedPanes + listOf(control, right), controller, workArea)
+            assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL, result.issue)
+            assertFalse(result.allowed)
+            return requireNotNull(result.blockedWindows).windows.single { it.area == BlockedWindowArea.LEFT }
+        }
+        val full = inspect(left)
+        val partial = inspect(left.copy(bounds = narrow, touchableRegion = listOf(narrow)))
+        assertEquals(WindowControlBlockReason.INTERIOR, full.controlReason)
+        assertEquals(full.controlReason, partial.controlReason)
+        assertEquals(CaptionDiagnostic(CaptionMismatch.TOO_TALL, BlockedWindowArea.LEFT, 500, 57, 48, 56), full.caption)
+        assertEquals(CaptionDiagnostic(CaptionMismatch.PARTIAL_WIDTH, BlockedWindowArea.LEFT, 200, 57, 48, 56),
+            partial.caption)
+        assertTrue(full.overlaps.single().atTop)
+        assertFalse(partial.overlaps.single().atLeft)
+        val floating = narrow.copy(top = 301, bottom = 358)
+        assertEquals(CaptionMismatch.NOT_AT_TOP, inspect(
+            left.copy(bounds = floating, touchableRegion = listOf(floating))).caption?.mismatch)
+    }
+
+    @Test fun diagnosticsUseTheSameRejectedPaneAndHeightLimitAsTheConnectionCheck() {
+        val controller = "com.hebi.dualtouch"
+        val panes = identifiedPanes.map { pane ->
+            val box = pane.bounds.copy(bottom = pane.bounds.top + 400)
+            pane.copy(bounds = box, touchableRegion = listOf(box))
+        }
+        val work = workArea.copy(usable = workArea.usable.copy(bottom = 444), display = workArea.display.copy(bottom = 444))
+        val windows = panes + caption(panes[0].bounds, 21, 51) + caption(panes[1].bounds, 22, 51)
+        val approval = AppPairApproval.fromPair(requireNotNull(AppPairPolicy.discover(panes, controller, work).pair))
+        for (stage in ConnectionStage.entries) {
+            val denied = assessConnection(stage, windows, controller, work, approval, 6, false)
+            assertFalse(denied.allowed)
+            assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL, denied.issue)
+            val captions = requireNotNull(denied.blockedWindows).windows.map { requireNotNull(it.caption) }
+            assertEquals(listOf(BlockedWindowArea.LEFT, BlockedWindowArea.RIGHT), captions.map { it.area })
+            assertTrue(captions.all { it.pairedLimitPx == 50 && it.heightPx == 51 })
+        }
+        val recheck = AppPairPolicy.verify(windows, controller, work, approval)
+        assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL, recheck.issue)
+        assertEquals(null, recheck.blockedWindows)
+    }
+
+    @Test fun peerAndFragmentFailuresStayDistinctFromActualFocusAndUnknownRegions() {
+        val a = caption(leftBounds, 21)
+        val b = caption(rightBounds, 22)
+        fun inspect(other: ObservedWindow): List<BlockedWindowDetail> {
+            val result = AppPairPolicy.discover(identifiedPanes + a + other, "com.hebi.dualtouch", workArea)
+            assertFalse(result.allowed)
+            return requireNotNull(result.blockedWindows).windows
+        }
+        val mismatched = inspect(caption(rightBounds, 22, 55))
+        assertTrue(mismatched.all { it.caption?.mismatch == CaptionMismatch.PEER_BOTTOM })
+        val gap = inspect(b.copy(touchableRegion = listOf(b.bounds.copy(right = 700), b.bounds.copy(left = 701))))
+        assertEquals(CaptionMismatch.PEER_NOT_SOLID, gap.first().caption?.mismatch)
+        assertEquals(CaptionMismatch.NOT_SOLID, gap.last().caption?.mismatch)
+        assertFalse(gap.last().overlaps.single().solid)
+        assertEquals(2, gap.last().overlaps.single().parts)
+        val focused = inspect(b.copy(focused = true))
+        assertEquals(CaptionMismatch.PEER_FOCUSED, focused.first().caption?.mismatch)
+        assertEquals(WindowControlBlockReason.FOCUSED, focused.last().controlReason)
+        assertEquals(null, focused.last().caption)
+        val unknown = inspect(b.copy(touchableRegion = null)).last()
+        assertEquals(WindowControlBlockReason.CONTROL_REGION, unknown.controlReason)
+        assertEquals(null, unknown.caption)
+        assertTrue(unknown.overlaps.isEmpty())
+    }
+
     @Test fun matchingTopCaptionsLeaveOnlyTheAppInteriorAvailable() {
         val a = caption(leftBounds, 21)
         val b = caption(rightBounds, 22)
