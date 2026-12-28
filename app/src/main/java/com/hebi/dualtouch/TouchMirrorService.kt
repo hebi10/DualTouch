@@ -155,6 +155,10 @@ internal fun mayAwaitReplicaInspection(
         knownPaneLayerChange(pair, kind, changes, windowId, owner, password)
 }
 
+internal fun mayAwaitFollowingTapInspection(
+    queued: Boolean, pair: WindowPair, kind: Int, changes: Int, windowId: Int, owner: String?, password: Boolean,
+): Boolean = queued && knownPaneLayerChange(pair, kind, changes, windowId, owner, password)
+
 private fun knownPaneLayerChange(
     pair: WindowPair, kind: Int, changes: Int, windowId: Int, owner: String?, password: Boolean,
 ): Boolean {
@@ -231,6 +235,7 @@ class TouchMirrorService : AccessibilityService() {
     private var checkingSourceTap = false
     private var nextTapEdges = emptyList<ScreenRect>()
     private var pendingFirstRead: Runnable? = null
+    private var pendingFollowRead: Runnable? = null
     private var sourceReleasedAt = -1L
     private var afterRelease: (() -> Unit)? = null
     private val releaseTimeout = Runnable {
@@ -240,6 +245,8 @@ class TouchMirrorService : AccessibilityService() {
     private fun clearNextTap() {
         pendingFirstRead?.let(handler::removeCallbacks)
         pendingFirstRead = null
+        pendingFollowRead?.let(handler::removeCallbacks)
+        pendingFollowRead = null
         sourceReleasedAt = -1L
         checkingSourceTap = false
         nextTap.clear()
@@ -974,6 +981,12 @@ class TouchMirrorService : AccessibilityService() {
             // A focus handoff within the approved pair is checked by the mandatory full
             // replica read or capture restoration. It still invalidates a read already in flight.
             val pair = activeWindowPair
+            // After the first UP both panes can report focus changes while drawing.
+            // Keep the second tap's scheduled full read and original deadline. Never
+            // use this path for a focused view, a structural change or an in-flight read.
+            if (pair != null && event != null && mayAwaitFollowingTapInspection(
+                    pendingFollowRead != null, pair, event.eventType, event.windowChanges,
+                    event.windowId, event.packageName?.toString(), event.isPassword)) return
             if (mode == MirrorMode.THUMB && !capturing && pair != null && event != null &&
                 (tapProgress == TapProgress.DIRECT_SUBMITTED || tapProgress == TapProgress.DIRECT_COMPLETED ||
                     tapProgress == TapProgress.PAIRED_SUBMITTED)) {
@@ -1050,7 +1063,8 @@ class TouchMirrorService : AccessibilityService() {
                 queueReplicaRecheck()) return
             // Layout-only inspection is permitted only with capture off.
             val layoutOnly = mode == MirrorMode.THUMB && !capturing
-            val assessment = if (layoutOnly) inspectApprovedLayout(InspectionUse.EVENT_LAYOUT) else inspectWindows().assessment
+            val assessment = if (layoutOnly) inspectApprovedLayout(InspectionUse.EVENT_LAYOUT)
+                else inspectWindows(InspectionUse.EVENT_INPUT).assessment
             if (checkCaptureConditions(token)) activePairIssue(assessment)?.let { issue ->
                 if (layoutOnly && issue.isInconclusiveInspection()) {
                     logDispatchBlock("event", "DEFERRED_" + issue.name)
@@ -1458,6 +1472,7 @@ class TouchMirrorService : AccessibilityService() {
         // Stop capture just before injection. Never overlap physical and synthetic input.
         val token = dispatchGeneration.current()
         val excludedAtCapture = captureEdges
+        val readAt = SystemClock.uptimeMillis() + wait
         postTapRefreshAt = null
         if (mode == MirrorMode.THUMB) tapProgress = TapProgress.CHECKING_DIRECT
         checkingSourceTap = mode == MirrorMode.THUMB && pendingDrag == null &&
@@ -1473,15 +1488,17 @@ class TouchMirrorService : AccessibilityService() {
         if (mode == MirrorMode.THUMB) {
             // Source taps remain observable during inspection. Drags and single-pane
             // taps have already released the input filter and can settle now.
-            val settle = if (checkingSourceTap) wait else INPUT_FILTER_SETTLE_MS
             val read = Runnable {
                 if (dispatchGeneration.valid(token) && dispatching) {
                     pendingFirstRead = null
+                    pendingFollowRead = null
                     verifyDirectTap(down, touch, token, budget, excludedAtCapture)
                 }
             }
-            if (checkingSourceTap && wait > 0L && !following) pendingFirstRead = read
-            handler.postDelayed(read, settle)
+            if (following) pendingFollowRead = read
+            else if (checkingSourceTap && wait > 0L) pendingFirstRead = read
+            if (checkingSourceTap) handler.postAtTime(read, maxOf(readAt, SystemClock.uptimeMillis()))
+            else handler.postDelayed(read, INPUT_FILTER_SETTLE_MS)
         } else verifyDirectTap(down, touch, token, budget, excludedAtCapture)
     }
 
@@ -2274,7 +2291,7 @@ class TouchMirrorService : AccessibilityService() {
 
     private enum class InspectionUse {
         SEARCH, REFRESH, APPROVAL, START, PAIRED, PAIRED_RECHECK, DRAG_PART,
-        DIRECT, DIRECT_RECHECK, REPLICA, REPLICA_RECHECK, CAPTURE_RECHECK, EVENT_LAYOUT, IDLE, OTHER,
+        DIRECT, DIRECT_RECHECK, REPLICA, REPLICA_RECHECK, CAPTURE_RECHECK, EVENT_LAYOUT, EVENT_INPUT, IDLE, OTHER,
     }
 
     private enum class InspectionPhase { WINDOWS, APP_ROOT, OVERLAY_ROOT, TREE, WORK_AREA }

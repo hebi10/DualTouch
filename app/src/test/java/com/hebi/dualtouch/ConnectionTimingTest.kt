@@ -193,6 +193,26 @@ class ConnectionTimingTest {
         assertFalse(generation.valid(fresh, 1300))
     }
 
+    @Test fun onlyAnAlreadyQueuedSecondReadCanAbsorbPaneFocusWithoutDelayingIt() {
+        val focus = AccessibilityEvent.WINDOWS_CHANGE_FOCUSED
+        val layer = AccessibilityEvent.WINDOWS_CHANGE_LAYER
+        fun waits(queued: Boolean = true, id: Int = 11, pkg: String? = "example.top", flags: Int = focus,
+                  password: Boolean = false, kind: Int = AccessibilityEvent.TYPE_WINDOWS_CHANGED) =
+            mayAwaitFollowingTapInspection(queued, pair, kind, flags, id, pkg, password)
+        assertTrue(waits())
+        assertTrue(waits(id = 19, pkg = "example.bottom", flags = layer or focus))
+        assertFalse(waits(queued = false))
+        assertFalse(waits(id = 50))
+        assertFalse(waits(pkg = "example.bottom"))
+        assertFalse(waits(password = true))
+        assertFalse(waits(kind = AccessibilityEvent.TYPE_VIEW_FOCUSED))
+        assertFalse(waits(kind = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED))
+        for (structural in listOf(AccessibilityEvent.WINDOWS_CHANGE_ADDED, AccessibilityEvent.WINDOWS_CHANGE_REMOVED,
+                AccessibilityEvent.WINDOWS_CHANGE_BOUNDS, AccessibilityEvent.WINDOWS_CHANGE_PIP)) {
+            assertFalse(waits(flags = focus or structural))
+        }
+    }
+
     @Test fun replicaCoalescingCannotHideStructuralChangesOrForeignWindows() {
         val active = AccessibilityEvent.WINDOWS_CHANGE_ACTIVE
         fun pending(id: Int = 19, owner: String? = null, change: Int = active,
