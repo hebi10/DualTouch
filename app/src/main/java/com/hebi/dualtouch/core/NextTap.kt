@@ -1,5 +1,23 @@
 package com.hebi.dualtouch.core
 
+/**
+ * A quick tap can be the first half of a double tap. Count the platform interval
+ * from DOWN, so handling latency never starts a new wait. The second real UP can
+ * finish this window early. The original 500 ms dispatch deadline is unchanged.
+ */
+internal fun quickTapWait(
+    down: Long, up: Long, now: Long, tapTimeout: Int, doubleTapTimeout: Int,
+): Long {
+    if (down < 0L || up < down || now < up || up - down > tapTimeout.toLong()) return 0L
+    return (doubleTapTimeout.coerceIn(0, 300).toLong() - (now - down)).coerceAtLeast(0L)
+}
+
+// Keep the user's gap where possible. Reserve time to inspect the second input independently.
+internal fun followingTapWait(firstUp: Long, secondUp: Long, now: Long): Long {
+    if (firstUp < 0L || secondUp <= firstUp || now < secondUp) return 0L
+    return minOf(secondUp - firstUp, (300L - (now - secondUp)).coerceAtLeast(0L))
+}
+
 /** At most one physical tap begun while verifying the preceding tap. Never a retry or a timer. */
 internal class NextTap {
     data class Release(val down: TapPoint, val up: TapPoint, val at: Long)

@@ -76,6 +76,8 @@ import com.hebi.dualtouch.core.mappedPath
 import com.hebi.dualtouch.core.TapProgress
 import com.hebi.dualtouch.core.CaptureWindow
 import com.hebi.dualtouch.core.TapCapture
+import com.hebi.dualtouch.core.quickTapWait
+import com.hebi.dualtouch.core.followingTapWait
 import com.hebi.dualtouch.core.ThumbUiState
 import com.hebi.dualtouch.core.PairCalibration
 import com.hebi.dualtouch.core.ObservedWindow
@@ -227,12 +229,17 @@ class TouchMirrorService : AccessibilityService() {
     private val nextTap = NextTap()
     private var checkingSourceTap = false
     private var nextTapEdges = emptyList<ScreenRect>()
+    private var pendingFirstRead: Runnable? = null
+    private var sourceReleasedAt = -1L
     private var afterRelease: (() -> Unit)? = null
     private val releaseTimeout = Runnable {
         if (afterRelease != null) stopForInspection(SafetyIssue.TAP_DELIVERY_TIMEOUT)
     }
 
     private fun clearNextTap() {
+        pendingFirstRead?.let(handler::removeCallbacks)
+        pendingFirstRead = null
+        sourceReleasedAt = -1L
         checkingSourceTap = false
         nextTap.clear()
         nextTapEdges = emptyList()
@@ -1281,7 +1288,10 @@ class TouchMirrorService : AccessibilityService() {
                         }
                     }
                     preview(point)
-                    handleTap(start.point, point, DispatchBudget(event.eventTime, INSPECTION_BUDGET_MS))
+                    val wait = if (mirrored) quickTapWait(event.downTime, event.eventTime, SystemClock.uptimeMillis(),
+                        ViewConfiguration.getTapTimeout(), ViewConfiguration.getDoubleTapTimeout()) else 0L
+                    handleTap(start.point, point, DispatchBudget(event.eventTime, INSPECTION_BUDGET_MS),
+                        releasedAt = event.eventTime, wait = wait)
                 }
                 Contact.DRAG -> drag(segment, up)
                 Contact.INVALID, Contact.HELD -> discard()
@@ -1347,6 +1357,13 @@ class TouchMirrorService : AccessibilityService() {
         if (!valid) {
             stop("입력이 겹쳐 전송을 중지했습니다. 두 창을 확인한 뒤 다시 연결하세요.")
         } else if (up) {
+            // The second physical UP is known. Start the first safety read once,
+            // without waiting out the rest of the double-tap window.
+            pendingFirstRead?.let {
+                handler.removeCallbacks(it)
+                pendingFirstRead = null
+                handler.post(it)
+            }
             val resume = afterRelease
             afterRelease = null
             handler.removeCallbacks(releaseTimeout)
@@ -1390,7 +1407,10 @@ class TouchMirrorService : AccessibilityService() {
         }
     }
 
-    private fun handleTap(down: TapPoint, touch: TapPoint, budget: DispatchBudget) {
+    private fun handleTap(
+        down: TapPoint, touch: TapPoint, budget: DispatchBudget,
+        releasedAt: Long = -1L, wait: Long = 0L, following: Boolean = false,
+    ) {
         // A second short tap can arrive during a slow cross-process inspection.
         // Stop capture just before injection. Never overlap physical and synthetic input.
         val token = dispatchGeneration.current()
@@ -1399,7 +1419,10 @@ class TouchMirrorService : AccessibilityService() {
         if (mode == MirrorMode.THUMB) tapProgress = TapProgress.CHECKING_DIRECT
         checkingSourceTap = mode == MirrorMode.THUMB && pendingDrag == null &&
             activeWindowPair?.source(sourceSide)?.bounds?.contains(down.x, down.y, safeTapInset) == true
-        if (checkingSourceTap) nextTapEdges = excludedAtCapture
+        if (checkingSourceTap) {
+            nextTapEdges = excludedAtCapture
+            sourceReleasedAt = releasedAt
+        }
         if (!checkingSourceTap && !setCapture(false)) return
         dispatching = true
         overlay?.updateThumbState()
@@ -1407,12 +1430,15 @@ class TouchMirrorService : AccessibilityService() {
         if (mode == MirrorMode.THUMB) {
             // Source taps remain observable during inspection. Drags and single-pane
             // taps have already released the input filter and can settle now.
-            val settle = if (checkingSourceTap) 0L else INPUT_FILTER_SETTLE_MS
-            handler.postDelayed({
+            val settle = if (checkingSourceTap) wait else INPUT_FILTER_SETTLE_MS
+            val read = Runnable {
                 if (dispatchGeneration.valid(token) && dispatching) {
+                    pendingFirstRead = null
                     verifyDirectTap(down, touch, token, budget, excludedAtCapture)
                 }
-            }, settle)
+            }
+            if (checkingSourceTap && wait > 0L && !following) pendingFirstRead = read
+            handler.postDelayed(read, settle)
         } else verifyDirectTap(down, touch, token, budget, excludedAtCapture)
     }
 
@@ -2041,6 +2067,7 @@ class TouchMirrorService : AccessibilityService() {
             val queued = nextTap.occupied
             val follow = nextTap.take(token, activeWindowPair, SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS)
             val originalEdges = nextTapEdges
+            val originalUp = sourceReleasedAt
             clearNextTap()
             tapProgress = null
             if (!listeningAfterTap) refreshCapture(completed = completed)
@@ -2051,7 +2078,9 @@ class TouchMirrorService : AccessibilityService() {
                     return
                 }
                 indicator.begin()
-                handleTap(follow.down, follow.up, DispatchBudget(follow.at, INSPECTION_BUDGET_MS))
+                handleTap(follow.down, follow.up, DispatchBudget(follow.at, INSPECTION_BUDGET_MS),
+                    releasedAt = follow.at, following = true,
+                    wait = followingTapWait(originalUp, follow.at, SystemClock.uptimeMillis()))
             }
             overlay?.updateThumbState()
         }

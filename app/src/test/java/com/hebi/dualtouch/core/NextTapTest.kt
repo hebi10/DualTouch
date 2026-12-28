@@ -9,6 +9,26 @@ class NextTapTest {
     private val pair = WindowPair(WindowSnapshot("a", ScreenRect(0, 0, 600, 500), windowId = 1),
         WindowSnapshot("b", ScreenRect(610, 0, 1010, 500), windowId = 2))
 
+    @Test fun observeOnlyQuickTapsFromTheOriginalPressWithoutRestartingTheInterval() {
+        assertEquals(265L, quickTapWait(100, 135, 135, 100, 300))
+        assertEquals(145L, quickTapWait(100, 135, 255, 100, 300))
+        assertEquals(65L, quickTapWait(100, 135, 255, 100, 220))
+        assertEquals(0L, quickTapWait(100, 135, 400, 100, 300))
+        assertEquals(0L, quickTapWait(100, 201, 201, 100, 300))
+        assertEquals(0L, quickTapWait(100, 99, 110, 100, 300))
+        assertEquals(265L, quickTapWait(100, 135, 135, 100, 1000))
+    }
+
+    @Test fun retainMeasuredSpacingOnlyWithinTheSecondPhysicalTapBudget() {
+        for (gap in listOf(100L, 150L, 250L)) {
+            assertEquals(gap, followingTapWait(100, 100 + gap, 140 + gap))
+            assertEquals(40L, followingTapWait(100, 100 + gap, 360 + gap))
+            assertEquals(0L, followingTapWait(100, 100 + gap, 400 + gap))
+        }
+        assertEquals(0L, followingTapWait(110, 99, 200))
+        assertEquals(0L, followingTapWait(-1, 100, 200))
+    }
+
     @Test fun onlyOnePhysicalReleaseCanBeConsumedOnce() {
         for (interval in listOf(100L, 150L, 250L)) {
             assertTrue(slot.begin(start, interval, interval, 1L, pair))
