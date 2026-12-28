@@ -3,6 +3,8 @@ package com.hebi.dualtouch
 import android.graphics.Region
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.hebi.dualtouch.core.CaptureWindow
+import com.hebi.dualtouch.core.TapCapture
 import com.hebi.dualtouch.core.ObservedWindow
 import com.hebi.dualtouch.core.SafetyAssessment
 import com.hebi.dualtouch.core.ScreenRect
@@ -30,6 +32,9 @@ internal class WindowInspection(
     init {
         require(!assessment.allowed || (safeTapInset.isFinite() && safeTapInset > 0f))
     }
+
+    fun tapCapture(read: (List<AccessibilityWindowInfo>) -> List<CaptureWindow>?): TapCapture? =
+        read(windows.map { it.native })?.let { TapCapture(assessment, it) }
 
     fun windowFor(tap: WindowTap): AccessibilityWindowInfo? = windows.singleOrNull {
         it.metadata.layer == WindowLayer.APPLICATION &&
