@@ -192,10 +192,7 @@ class TouchMirrorService : AccessibilityService() {
     private var searchWorker: Handler? = null
     private var pendingApproval: ApprovalRead? = null
     private var listeningAfterTap = false
-    private val contentRefresh = Runnable {
-        listeningAfterTap = false
-        checkActiveWindows()
-    }
+    private val contentRefresh = Runnable { checkActiveWindows() }
     private val readyTimeout = Runnable { stop("테스트 창 준비 시간이 초과되었습니다.") }
     private val activeTimeout = Runnable {
         if (session !== RunSession.Off && !session.active(SystemClock.uptimeMillis())) expireInputSession()
@@ -959,6 +956,9 @@ class TouchMirrorService : AccessibilityService() {
                 val owner = event.packageName?.toString()
                 if (isPaneFocusUpdate(pair, event.eventType, event.windowChanges, event.windowId,
                         owner, event.isPassword)) return
+                if (tapProgress == TapProgress.PAIRED_SUBMITTED && pendingDrag == null &&
+                    knownPaneLayerChange(pair, event.eventType, event.windowChanges, event.windowId,
+                        owner, event.isPassword)) return
                 if (mayAwaitReplicaInspection(pair, event.eventType, event.windowChanges, event.windowId,
                         owner, event.isPassword, tapProgress)) {
                     if (inspectionDiagnosticsEnabled) {
@@ -981,10 +981,8 @@ class TouchMirrorService : AccessibilityService() {
         if (contentChange != null) {
             if (listeningAfterTap && !isApprovedPanePresentationUpdate(contentChange)) {
                 handler.removeCallbacks(contentRefresh)
-                listeningAfterTap = false
             }
-            // The first-tap callback revalidates before a replica. Completion
-            // revalidates before capture is restored, even for a single tap.
+            // No pending tap can be submitted without a fresh pair inspection.
             if (dispatching) return
             if (!handler.hasCallbacks(contentRefresh)) handler.postDelayed(contentRefresh, CONTENT_REFRESH_MS)
         } else {
@@ -2065,6 +2063,7 @@ class TouchMirrorService : AccessibilityService() {
         completed: TapProgress? = null,
     ) {
         if (!armed || dispatching) return
+        val idleAfterTap = listeningAfterTap && contact == null && tapStart == null
         listeningAfterTap = false
         if (gestureFlight.pending) {
             setCapture(false)
@@ -2083,7 +2082,14 @@ class TouchMirrorService : AccessibilityService() {
         if (!checkCaptureConditions(token)) return
         val pair = assessment.pair
         if (mode == MirrorMode.THUMB) {
-            if (completed.canRecheckCapture(assessment.issue, capturing, thumbRunning && !menuPaused)) {
+            // Apply the same one-read recovery to an idle refresh after paired UP.
+            // Drop capture first. A partial physical contact never crosses this boundary.
+            var step = completed
+            if (idleAfterTap && assessment.issue == SafetyIssue.INPUT_INSPECTION_TIMEOUT) {
+                if (!setCapture(false)) return
+                step = TapProgress.PAIRED_SUBMITTED
+            }
+            if (step.canRecheckCapture(assessment.issue, capturing, thumbRunning && !menuPaused)) {
                 // The apps can be busy redrawing both panes after UP. Keep capture off,
                 // discard the expired read, and drain pending stops before one fresh
                 // check. There is no pending path or authorization to submit a touch.

@@ -358,6 +358,12 @@ internal class DragPadCounts(private val slop: Int) {
         "cancelled=$cancelled taps=$taps reversed=$reversed"
 }
 
+/** Process-local test signal. No target, coordinates or accessibility behavior. */
+object ProbeTapClock {
+    @Volatile var lastDown: Long = 0L
+        internal set
+}
+
 private class TrialButton(context: Context, header: TrialHeader) : Button(context) {
     private var taps = 0
     private var first = 0L
@@ -370,10 +376,15 @@ private class TrialButton(context: Context, header: TrialHeader) : Button(contex
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (taps > 0) canvas.drawCircle(pressedX, pressedY, 3f, witness)
+        if (downs > 0) canvas.drawCircle(pressedX, pressedY, 3f, witness)
     }
 
     init {
+        // Keep the normal Android Button click path. The fixture needs no ripple or elevation.
+        stateListAnimator = null
+        elevation = 0f
+        setBackgroundColor(Color.rgb(222, 224, 228))
+        setTextColor(Color.BLACK)
         text = "탭 0회"
         setOnClickListener {
             if (taps == 0) first = SystemClock.uptimeMillis()
@@ -388,6 +399,8 @@ private class TrialButton(context: Context, header: TrialHeader) : Button(contex
             downs++
             pressedX = event.x
             pressedY = event.y
+            ProbeTapClock.lastDown = event.eventTime
+            invalidate()
         }
         return super.dispatchTouchEvent(event)
     }

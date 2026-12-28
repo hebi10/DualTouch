@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.hebi.dualtouch.probe.ProbeTapClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -163,7 +164,7 @@ private fun Pane.verifyChange(previous: Pane, target: String, step: Int, request
 }
 
 /** Test-only pixels on the two synthetic panes at 320 dpi. Do not store screen coordinates. */
-private fun UiAutomation.checkRing(snapshot: Snapshot, output: File, observations: JSONArray) {
+private fun UiAutomation.checkRing(snapshot: Snapshot, output: File, observations: JSONArray, requested: Long) {
     val (direct, replica) = snapshot.panes
     val area = direct.controls.getValue(TAP).bounds
     val a = direct.bounds
@@ -171,6 +172,9 @@ private fun UiAutomation.checkRing(snapshot: Snapshot, output: File, observation
     val cx = b.left + (area.centerX() - a.left) * b.width() / a.width()
     val cy = b.top + (area.centerY() - a.top) * b.height() / a.height()
     val until = SystemClock.uptimeMillis() + 6_000
+    // The host must first locate the native panel, start getevent, press and release.
+    // Taking full screenshots throughout that interval can stall either receiver.
+    while (ProbeTapClock.lastDown < requested && SystemClock.uptimeMillis() < until) SystemClock.sleep(8)
     var best = 0
     var centerError = Int.MAX_VALUE
     while (SystemClock.uptimeMillis() < until) {
@@ -187,8 +191,8 @@ private fun UiAutomation.checkRing(snapshot: Snapshot, output: File, observation
                 return android.graphics.Color.red(pixel) >= 248 && android.graphics.Color.green(pixel) >= 248 &&
                     android.graphics.Color.blue(pixel) >= 248
             }
-            // Locate the receiver's witness only after its click. Compare actual
-            // received pixels with the display layer, not with the button centre.
+            // Compare the receiver's actual DOWN with the solid display layer.
+            // Both full clicks and their event times are independently required below.
             var witnesses = 0
             var sumX = 0
             var sumY = 0
@@ -263,7 +267,7 @@ internal fun verifyDragTrial(
         val request = previous.request(id, target, source)
         val requested = SystemClock.uptimeMillis()
         sendDragRequest(request)
-        if (target == TAP) automation.checkRing(previous, output, observations)
+        if (target == TAP) automation.checkRing(previous, output, observations, requested)
         // Avoid competing reads during paired gesture delivery.
         SystemClock.sleep(if (target != TAP) 5_000 else 3_000)
         var current = automation.snapshot()
