@@ -199,4 +199,116 @@ class PairedHandleTest {
             }
         }
     }
+
+    // Synthetic touch regions. The observed type -1 blocker did not report its dimensions.
+    private val boosterPackage = "com.samsung.android.game.gametools"
+    private val handle = ScreenRect(1880, 420, 1968, 600)
+    private val raw = ObservedWindow(WindowLayer.OTHER, null, handle, windowId = 35, zOrder = 9,
+        touchableRegion = listOf(handle), platformType = -1)
+
+    private fun resolve(window: ObservedWindow = raw, rootId: Int = window.windowId,
+                        pkg: String? = boosterPackage, unique: Boolean = true, expired: Boolean = false,
+                        describe: Boolean = true) =
+        window.resolveSamsungChrome(panes, area, unique, expired, describe) { rootId to pkg }
+
+    @Test fun gameBoosterBesidePlayStripsLeavesOnlyTheTwoApprovedPanes() {
+        for (stage in ConnectionStage.entries) {
+            val reported = panes + strips
+            val targets = requireNotNull(AppPairPolicy.splitAppWindows(reported, reported + raw, area))
+            assertEquals(panes, targets)
+            val booster = raw.resolveSamsungChrome(targets, area, true, false, true) { 35 to boosterPackage }
+            val windows = listOf(booster) + reported.reversed()
+            val check = assessConnection(stage, windows, controller, area,
+                if (stage.requiresInputCheck) approval else null, 12, false)
+            assertEquals(stage.name, SafetyIssue.NONE, check.issue)
+            assertEquals(pair, check.pair)
+            assertEquals(4, check.diagnostics?.appWindows)
+            assertEquals(1, check.diagnostics?.focusedApps)
+            assertEquals(setOf(handle, strips[0].bounds, strips[1].bounds), check.excludedEdges.toSet())
+            assertEquals(listOf(3, 4, 1, 2), planWindowInspection(windows, controller, area, approval,
+                describeBlockers = false, expired = false).applicationIndices)
+        }
+        val windows = panes + strips + resolve(describe = false)
+        assertTrue(AppPairPolicy.verify(windows, controller, area, approval).allowed)
+        assertFalse(AppPairPolicy.verify(windows, controller, area, null).allowed)
+        assertEquals(SafetyIssue.PAIR_CHANGED, AppPairPolicy.verify(windows, controller, area,
+            approval.copy(rightWindowId = 35)).issue)
+        val sensitive = panes + strips[0] + strips[1].copy(inputInspection = InputInspection.SENSITIVE)
+        assertEquals(SafetyIssue.SENSITIVE_INPUT, AppPairPolicy.verify(sensitive + resolve(), controller,
+            area, approval).issue)
+    }
+
+    @Test fun boosterCannotBecomeAnApprovedAppOrImpersonateTheHandleByName() {
+        assertTrue(AppPairPolicy.isProtectedPackage(boosterPackage, controller))
+        assertEquals(SafetyIssue.PROTECTED_APP, AppPairPolicy.discover(
+            listOf(panes[0], panes[1].copy(packageName = boosterPackage)), controller, area).issue)
+        for (bad in listOf(raw.copy(packageName = boosterPackage), resolve(rootId = 93),
+            resolve(unique = false), resolve(expired = true), resolve(pkg = null),
+            resolve(pkg = "com.samsung.android.game.gametools.fake"), resolve(raw.copy(windowId = -1)),
+            resolve(raw.copy(focused = true)), resolve(raw.copy(displayId = 1)),
+            resolve(raw.copy(pictureInPicture = true)), resolve(raw.copy(platformType = 42)),
+            resolve(raw.copy(touchableRegion = null)), resolve(raw.copy(zOrder = panes[1].zOrder)))) {
+            blocked(panes + bad)
+        }
+    }
+
+    @Test fun boosterPixelsStayExcludedForTheWholeContactEvenAfterTheBarDisappears() {
+        // Include a bar inside the outer band, inset from the display edge.
+        for (box in listOf(handle, ScreenRect(1850, 425, 1920, 575), ScreenRect(1926, 446, 1942, 572))) {
+            val windows = panes + resolve(raw.at(box), describe = false)
+            val checked = AppPairPolicy.verify(windows, controller, area, approval)
+            assertEquals(SafetyIssue.NONE, checked.issue)
+            assertEquals(listOf(box), checked.excludedEdges)
+            val hit = WindowTap(pair.right, TapPoint(box.left - 0.5f, 500f))
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(hit, windows))
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(hit, panes, excludedAtCapture = checked.excludedEdges))
+            assertTrue(WindowSafetyPolicy.isTapUnobstructed(WindowTap(pair.right, TapPoint(1500f, 500f)), windows, 63f))
+        }
+        val edges = AppPairPolicy.verify(panes + resolve(), controller, area, approval).excludedEdges
+        val drag = listOf(TapPoint(1890f, 350f), TapPoint(1890f, 700f))
+        assertFalse(drag.clearSegments(edges) { !it.onExcludedEdge(edges) })
+    }
+
+    @Test fun aChangedOrExpandedBoosterNeverInheritsAnEdgeApproval() {
+        val booster = resolve()
+        val wide = handle.copy(left = 1841)
+        for (box in listOf(wide, handle.copy(bottom = 799), ScreenRect(1200, 420, 1288, 600),
+            ScreenRect(892, 420, 976, 600), ScreenRect(1420, 60, 1968, 1100), display)) {
+            blocked(panes + booster.at(box))
+            blocked(panes + strips + resolve(raw.at(box)))
+        }
+        blocked(panes + booster.copy(touchableRegion = listOf(handle.copy(bottom = 450), handle.copy(top = 570))))
+        blocked(panes + booster.copy(focused = true))
+        blocked(panes + booster.copy(layer = WindowLayer.INPUT_METHOD))
+        blocked(panes + booster + raw.copy(windowId = 88))
+        blocked(listOf(panes[0].copy(touchableRegion = null), panes[1], booster))
+        blocked(listOf(panes[0].copy(packageName = "unrelated.app"), panes[1], booster))
+    }
+
+    @Test fun aRejectedUnclassifiedWindowReportsItsOverlapWithoutTrustingTheLabel() {
+        val other = resolve(pkg = "another.owner").copy(packageName = boosterPackage)
+        val result = AppPairPolicy.discover(panes + strips + other, controller, area)
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, result.issue)
+        val row = requireNotNull(result.blockedWindows).windows.single()
+        assertFalse(row.samsungOwnerVerified)
+        assertEquals(SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED, row.samsungReason)
+        val overlap = row.overlaps.singleOrNull()
+        assertEquals(88, overlap?.widthPx)
+        assertEquals(180, overlap?.heightPx)
+        assertEquals(BlockedWindowLayerRelation.AHEAD, overlap?.relation)
+    }
+
+    @Test fun aFocusedUnclassifiedWindowKeepsThePairBlockedUntilAppFocusReturns() {
+        val unfocused = panes.map { it.copy(focused = false) }
+        val external = raw.copy(focused = true)
+        val windows = unfocused + external
+        val result = assessConnection(ConnectionStage.REFRESH, windows, controller, area, null, 2, false)
+        assertEquals(SafetyIssue.NO_FOCUSED_TARGET, result.issue)
+        assertEquals(0, result.diagnostics?.focusedApps)
+        assertNull(AppPairPolicy.windowWithVerifiedInputFocus(windows, 1, "sample.split", area))
+        blocked(windows)
+        blocked(unfocused + external.copy(packageName = boosterPackage))
+        assertEquals(BlockedWindowArea.RIGHT, result.blockedWindows?.windows?.single()?.overlaps?.singleOrNull()?.area)
+        assertTrue(AppPairPolicy.verify(panes + resolve(), controller, area, approval).allowed)
+    }
 }
