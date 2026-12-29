@@ -502,14 +502,17 @@ class TouchMirrorService : AccessibilityService() {
         val assessment = environment.deniedLayout?.withDiagnostics(
             stage, visible, packageName, elapsed, expired, breakdown,
         ) ?: assessConnection(stage, visible, packageName, environment.workArea, approval, elapsed, expired, breakdown)
-        if (!stage.requiresInputCheck && !expired && assessment.issue == SafetyIssue.UNKNOWN_WINDOW) {
+        val outsideFocus = assessment.issue == SafetyIssue.NO_FOCUSED_TARGET
+        if (!stage.requiresInputCheck && !expired && (assessment.issue == SafetyIssue.UNKNOWN_WINDOW || outsideFocus)) {
             // Candidate discovery already denied connection. These optional reads
             // only enrich the diagnostics shown on request.
             val deadline = SystemClock.uptimeMillis() + BLOCKER_OWNER_READ_BUDGET_MS
             val owners = environment.windows.asSequence()
-                .filter {
-                    it.metadata.layer == WindowLayer.OTHER && it.metadata.windowId >= 0 &&
-                        it.metadata.packageName == null
+                .filter { read ->
+                    val window = read.metadata
+                    window.layer == WindowLayer.OTHER && window.windowId >= 0 && window.packageName == null &&
+                        (!outsideFocus || (window.focused && window.displayId == 0 && window.platformType == -1)) &&
+                        visible.count { it.windowId == window.windowId } == 1
                 }
                 .sortedByDescending { it.metadata.zOrder }
                 .take(MAX_BLOCKER_OWNER_READS)
@@ -1299,7 +1302,8 @@ class TouchMirrorService : AccessibilityService() {
                 )
                 val at = if (current) event.eventTime else event.getHistoricalEventTime(i)
                 kind = tracker.record(p, at, current && up)
-                if (kind == Contact.INVALID || !inside(p, start.window.bounds)) {
+                if (kind == Contact.INVALID || !inside(p, start.window.bounds) ||
+                    (captureEdges.isNotEmpty() && map(p)?.onExcludedEdge(captureEdges) == true)) {
                     discard()
                     if (kind != Contact.INVALID) {
                         val edge = pair.contactBoundary(p, sourceSide, safeTapInset, offset)
@@ -1366,7 +1370,7 @@ class TouchMirrorService : AccessibilityService() {
         fun clear(p: TapPoint): Boolean {
             // As with a first DOWN, the opposite pane is a single-pane contact.
             // Classify every sample, including the rounded destination pixel.
-            val taps = when (val boundary = pair.contactBoundary(p, sourceSide, safeTapInset, offset)) {
+            val taps = when (val boundary = pair.contactBoundary(p, sourceSide, safeTapInset, offset, captureEdges)) {
                 ContactBoundary.Outside -> return false
                 is ContactBoundary.Accept -> boundary.taps
                 is ContactBoundary.Margin -> {
@@ -1376,8 +1380,7 @@ class TouchMirrorService : AccessibilityService() {
             }
             return taps.all { (_, pos) ->
                 val pixel = pos.gesturePixel()
-                !pos.onExcludedEdge(captureEdges) && control?.contains(pos.x, pos.y) != true &&
-                    control?.contains(pixel.x, pixel.y) != true
+                control?.contains(pos.x, pos.y) != true && control?.contains(pixel.x, pixel.y) != true
             }
         }
         val down = event.downTime
@@ -1446,9 +1449,10 @@ class TouchMirrorService : AccessibilityService() {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val pair = activeWindowPair ?: return
-                val start = pair.contactBoundary(point, sourceSide, safeTapInset, calibration.offsetFor(pair, sourceSide))
+                val start = pair.contactBoundary(point, sourceSide, safeTapInset,
+                    calibration.offsetFor(pair, sourceSide), captureEdges)
                 when (start) {
-                    ContactBoundary.Outside -> stop("두 창의 입력 영역을 벗어났습니다. 창과 영점 위치를 확인하세요.")
+                    ContactBoundary.Outside -> stop("터치 위치가 가려졌거나 입력 영역을 벗어났습니다. 창과 영점 위치를 확인하세요.")
                     is ContactBoundary.Margin -> skipMargin(start)
                     is ContactBoundary.Accept -> {
                         indicator.begin()
@@ -1560,12 +1564,17 @@ class TouchMirrorService : AccessibilityService() {
             replayGesture(original, null, snapshot, revalidate)
             return
         }
-        val mapped = CoordinateMapper.map(source.bounds, target.bounds, touch.x, touch.y,
-            inset, calibration.offsetFor(pair, side))
-        val replica = mapped?.let { WindowTap(target, it) }
+        // Check both ends again against the fresh snapshot. A handle may have
+        // moved over the mapped DOWN while the finger drifted into a clear UP.
+        val offset = calibration.offsetFor(pair, side)
+        fun mappedTap(p: TapPoint) = CoordinateMapper.map(source.bounds, target.bounds, p.x, p.y, inset, offset)
+            ?.let { WindowTap(target, it) }
+        val replica = mappedTap(touch)
+        val replicaDown = if (down == touch) replica else mappedTap(down)
         val blockedReason = when {
-            replica == null -> "영점 보정 뒤 자동 터치가 앱의 안전 입력 영역을 벗어났습니다."
+            replica == null || replicaDown == null -> "영점 보정 뒤 자동 터치가 앱의 안전 입력 영역을 벗어났습니다."
             !inspection.canReach(replica, excludedAtCapture) ||
+                (down != touch && !inspection.canReach(replicaDown, excludedAtCapture)) ||
                 pendingDrag?.replica?.let { !inspection.clearTrace(replica, it, excludedAtCapture) } == true ->
                 WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED)
             else -> null

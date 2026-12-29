@@ -321,4 +321,17 @@ class PairFailureFeedbackTest {
         assertEquals(listOf(previous), pairFailureNotices(SafetyAssessment(pair, SafetyIssue.NONE), previous))
         assertTrue(pairFailureNotices(SafetyAssessment(pair, SafetyIssue.NONE), null).isEmpty())
     }
+
+    @Test fun onlyVerifiedBoosterGeometryFailureOffersTheGamePanelSetting() {
+        val item = BlockedWindowDetail(-1, "com.samsung.android.game.gametools", BlockedWindowArea.RIGHT,
+            samsungReason = SamsungWindowBlockReason.NOT_GAME_BOOSTER_HANDLE, samsungOwnerVerified = true)
+        assertTrue(requireNotNull(samsungSplitLayerRecovery(blocked(item))).contains("게임 부스터"))
+        val labelOnly = item.copy(samsungOwnerVerified = false)
+        assertEquals(null, samsungSplitLayerRecovery(blocked(labelOnly)))
+        val focus = blocked(labelOnly.copy(samsungReason = null)).copy(issue = SafetyIssue.NO_FOCUSED_TARGET)
+        assertEquals(null, samsungSplitLayerRecovery(focus))
+        val summary = blockedWindowSummary(focus) { "게임 부스터" }
+        assertTrue(summary.contains("표시용 이름"))
+        assertTrue(summary.contains("입력 포커스"))
+    }
 }
