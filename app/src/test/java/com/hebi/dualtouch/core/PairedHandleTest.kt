@@ -62,6 +62,25 @@ class PairedHandleTest {
         assertFalse(across.clearSegments { !it.onExcludedEdge(read.excludedEdges) })
     }
 
+    @Test fun aDiagonalCannotSlipBetweenPixelsAtTheCornerOfEitherControl() {
+        val captured = AppPairPolicy.verify(panes + controls, controller, area, approval).excludedEdges
+        assertEquals(2, captured.size)
+        for (dx in listOf(0f, 992f)) {
+            fun clear(a: TapPoint, b: TapPoint): Boolean {
+                val path = listOf(a.copy(x = a.x + dx), b.copy(x = b.x + dx))
+                return path.clearSegments { !it.onExcludedEdge(captured) }
+            }
+
+            // Between (612,150) and (613,149) the stroke reaches (612.4,149.4).
+            val a = TapPoint(580f, 171f)
+            val b = TapPoint(634f, 135f)
+            assertFalse(clear(a, b))
+            assertFalse(clear(b, a))
+            assertTrue(clear(a.copy(y = 175f), b.copy(y = 139f)))
+            assertTrue(clear(a, a))
+        }
+    }
+
     @Test fun pairedPlayStripsStayOutsideTheTapAreaAndNeverBecomeTargets() {
         checkConnection(strips)
         val windows = panes + strips
