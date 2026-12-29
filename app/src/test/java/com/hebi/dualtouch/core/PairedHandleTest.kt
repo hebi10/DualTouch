@@ -84,6 +84,23 @@ class PairedHandleTest {
         assertFalse(AppPairPolicy.verify(windows + edge.copy(windowId = 31), controller, area, approval).allowed)
     }
 
+    @Test fun validPanesStillRequireSafeInteriorAndIndependentInputChecks() {
+        val windows = panes + controls + strips
+        val result = AppPairPolicy.verify(windows, controller, area, approval)
+        assertEquals(SafetyIssue.NONE, result.issue)
+        assertEquals(4, result.excludedEdges.size)
+        assertEquals(result, AppPairPolicy.verify(windows.reversed(), controller, area, approval))
+        for (extras in listOf(controls, strips)) {
+            val left = panes.first()
+            val small = left.copy(touchableRegion = listOf(left.bounds.copy(bottom = 8), left.bounds.copy(top = 2180)))
+            blocked(listOf(small, panes.last()) + extras)
+            val sensitive = listOf(left.copy(inputInspection = InputInspection.SENSITIVE), panes.last()) + extras
+            assertEquals(SafetyIssue.SENSITIVE_INPUT, AppPairPolicy.verify(sensitive, controller, area, approval).issue)
+            val replaced = listOf(left.copy(windowId = 81), panes.last()) + extras
+            assertEquals(SafetyIssue.PAIR_CHANGED, AppPairPolicy.verify(replaced, controller, area, approval).issue)
+        }
+    }
+
     private fun blocked(windows: List<ObservedWindow>) {
         assertFalse(AppPairPolicy.discover(windows, controller, area).allowed)
         assertFalse(AppPairPolicy.verifyLayout(windows, controller, area, approval).allowed)
@@ -109,6 +126,20 @@ class PairedHandleTest {
         }
     }
 
+    @Test fun handlesScaleWithDisplayDensityWithoutAssumingEqualPaneWidths() {
+        val bounds = ScreenRect(0, 0, 1020, 1140)
+        val work = SplitWorkArea(bounds, bounds.copy(top = 44, bottom = 1100), 24)
+        val apps = listOf(panes[0].at(bounds.copy(right = 600)), panes[1].at(bounds.copy(left = 620)))
+        val grips = listOf(controls[0].at(ScreenRect(252, 76, 347, 101)),
+            controls[1].at(ScreenRect(772, 76, 867, 101)))
+        val edges = listOf(strips[0].at(ScreenRect(576, 500, 600, 596)),
+            strips[1].at(ScreenRect(996, 280, 1020, 376)))
+        val result = AppPairPolicy.select(apps + grips + edges, controller, work)
+        assertEquals(SafetyIssue.NONE, result.issue)
+        assertEquals(4, result.excludedEdges.size)
+        assertFalse(AppPairPolicy.select(apps + grips + edges, controller, work.copy(tolerancePx = 23)).allowed)
+    }
+
     @Test fun openingAnAdjustmentMenuEvenWithUnchangedIdsStopsDelivery() {
         val (a, b) = controls
         val menu = b.bounds.copy(left = 1120, right = 1820, bottom = 556)
@@ -118,12 +149,17 @@ class PairedHandleTest {
         assertTrue(WindowSafetyPolicy.isTapUnobstructed(point, panes + controls, 63f))
         assertFalse(WindowSafetyPolicy.isTapUnobstructed(point, opened, 63f))
         blocked(panes + controls.map { it.at(it.bounds.copy(bottom = 450)) })
+        blocked(panes + controls.map { it.at(it.bounds.copy(top = 650, bottom = 716)) })
+        blocked(panes + controls.map { it.copy(platformType = null) })
         blocked(panes + a + b.at(b.bounds.copy(top = 300, bottom = 366)))
     }
 
     @Test fun protectedOrUnknownAppWindowsCannotUseTheRightMarginAsABlanketException() {
         val (a, b) = strips
         blocked(panes + strips.map { it.copy(packageName = "sample.other") })
+        blocked(panes + strips.map { it.copy(platformType = null) })
+        blocked(panes + strips + a.copy(layer = WindowLayer.ACCESSIBILITY, windowId = 51))
+        blocked(panes + strips + a.copy(layer = WindowLayer.SPLIT_DIVIDER, windowId = 52))
         blocked(panes + strips.map { it.copy(packageName = "com.google.android.gms") })
         blocked(panes + strips.map { it.at(it.bounds.copy(left = it.bounds.left - 1)) })
         blocked(panes + a + b.copy(packageName = null))

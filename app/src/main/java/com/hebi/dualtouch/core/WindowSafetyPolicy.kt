@@ -38,6 +38,60 @@ internal fun ScreenRect.isCoveredBy(region: List<ScreenRect>): Boolean {
     }
 }
 
+// A matching pair can remove a *layout* obstruction only. Its full touch regions
+// stay in the snapshot, in the input checks and in the exclusions for this contact.
+internal fun SplitWorkArea.hasPairedHandles(
+    panes: List<ObservedWindow>, handles: List<ObservedWindow>, windows: List<ObservedWindow>,
+): Boolean {
+    if (panes.size != 2 || handles.size != 2 || display.intersection(usable) != usable) return false
+    val ordered = panes.sortedBy { it.bounds.left }
+    if (!supports(ordered[0].bounds, ordered[1].bounds, SplitOrientation.HORIZONTAL)) return false
+    val (first, second) = handles
+    if (first.layer != second.layer || first.bounds.width != second.bounds.width ||
+        first.bounds.height != second.bounds.height) return false
+
+    val inset = tolerancePx // 24dp, rounded down just like the existing edge checks
+    val slack = inset / 12 // 2dp
+    return ordered.zip(handles.sortedBy { it.bounds.left }).all { (pane, handle) ->
+        val box = handle.bounds
+        val visible = pane.bounds.intersection(usable) ?: return@all false
+        val app = pane.verifiedTouchableRegion ?: return@all false
+        if (pane.displayId != 0 || handle.displayId != 0 || pane.pictureInPicture ||
+            handle.focused || handle.pictureInPicture || handle.zOrder <= pane.zOrder ||
+            pane.windowId < 0 || handle.windowId < 0 ||
+            windows.count { it.windowId == pane.windowId } != 1 ||
+            windows.count { it.windowId == handle.windowId } != 1 ||
+            handle.verifiedTouchableRegion?.singleOrNull() != box || box.intersection(visible) != box
+        ) return@all false
+
+        val inner = visible.insetBy(2 * inset)
+        if (!inner.isValid) return@all false
+        when (handle.layer) {
+            WindowLayer.WINDOW_CONTROL -> {
+                // Detached, aligned grip (about 95 x 25dp). Never extend the
+                // ordinary edge rule to a lone control, a central menu or a clipped region.
+                val below = inner.copy(top = max(inner.top, box.bottom))
+                handle.platformType == 7 && box.top == first.bounds.top &&
+                    box.width in (4 * inset - slack)..(4 * inset) && box.width <= visible.width / 3 &&
+                    box.height in inset..(inset + slack) &&
+                    box.left > visible.left && box.right < visible.right && box.top > visible.top &&
+                    box.bottom - visible.top <= min(4 * inset, visible.height / 8) &&
+                    below.isValid && app.any { it.overlaps(below) }
+            }
+            WindowLayer.APPLICATION -> {
+                // The two Play strips can slide independently. Every pixel
+                // must already be outside the pane's safe input rectangle.
+                handle.platformType == 1 && handle.packageName == PLAY_STORE_PACKAGE &&
+                    box.right == pane.bounds.right && box.width in (inset - slack)..inset &&
+                    box.height in (4 * inset - slack)..(4 * inset + slack) &&
+                    box.top > visible.top && box.bottom < visible.bottom &&
+                    app.any { it.overlaps(inner) }
+            }
+            else -> false
+        }
+    }
+}
+
 enum class WindowLayer {
     APPLICATION,
     INPUT_METHOD,
@@ -55,6 +109,7 @@ internal fun WindowLayer.requiresPackageIdentity(): Boolean =
 
 // The geometry check rounds down, so it can never exclude more than the actual tap guard.
 internal const val SAFE_TAP_INSET_DP = 24
+internal const val PLAY_STORE_PACKAGE = "com.android.vending"
 internal const val SAMSUNG_GESTURE_PACKAGE = "com.samsung.android.sidegesturepad"
 internal const val SAMSUNG_LAUNCHER_PACKAGE = "com.sec.android.app.launcher"
 
@@ -332,6 +387,9 @@ data class ObservedWindow(
             if (covered.isEmpty()) continue
             val box = covered.envelope()
             if (box.isCompactEdgeHandle(visible, inset)) continue
+            if (box.top > visible.top && workArea.hasPairedHandles(
+                    targets, windows.filter { it.layer == WindowLayer.WINDOW_CONTROL }, windows,
+                )) continue
             // A single continuous caption can occupy the top edge.
             if (box.top == visible.top && box.width == visible.width && box.height <= 2 * inset &&
                 box.isCoveredBy(covered)) continue
@@ -534,13 +592,14 @@ internal fun TapPoint.onExcludedEdge(edges: List<ScreenRect>): Boolean {
 }
 
 object WindowSafetyPolicy {
-    // Pin the verified Home and window-control overlaps. A disappearing edge cannot
+    // Pin verified Home, window-control and auxiliary app overlaps. A disappearing edge cannot
     // turn a covered DOWN into a new app tap when the finger is released.
     internal fun acceptedPair(
         pair: WindowPair, apps: List<ObservedWindow>, windows: List<ObservedWindow>,
     ): SafetyAssessment {
         val edges = windows.filter {
             it.layer == WindowLayer.WINDOW_CONTROL ||
+                (it.layer == WindowLayer.APPLICATION && it !in apps) ||
                 (it.samsungChromeOwner && it.packageName == SAMSUNG_LAUNCHER_PACKAGE)
         }.flatMap { cover ->
             apps.filter { it.displayId == cover.displayId && it.zOrder <= cover.zOrder }.flatMap { pane ->

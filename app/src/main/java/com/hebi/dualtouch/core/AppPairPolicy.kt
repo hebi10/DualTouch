@@ -59,7 +59,7 @@ object AppPairPolicy {
         "com.google.android.permissioncontroller",
         "com.android.permissioncontroller",
         "com.google.android.gms",
-        "com.android.vending",
+        PLAY_STORE_PACKAGE,
         "com.samsung.android.spay",
         SAMSUNG_GESTURE_PACKAGE,
         SAMSUNG_LAUNCHER_PACKAGE,
@@ -309,6 +309,15 @@ object AppPairPolicy {
         }
         val focused = verifiedFocusedApp ?: apps.singleOrNull { it.focused }
             ?: return SplitSelection.Rejected(ExtraAppWindowBlockReason.FOCUS_UNVERIFIED)
+        // Prove both full panes and both unreachable Play strips together before
+        // a strip crossing the divider midpoint can look like a third candidate.
+        // Keep all four windows in the input inspection and obstruction checks.
+        if (apps.size == 4) {
+            val (strips, panes) = apps.partition { it.packageName == PLAY_STORE_PACKAGE }
+            if (panes.size == 2 && panes.any { it === focused } && panes[0].packageName == panes[1].packageName &&
+                workArea.hasPairedHandles(panes, strips, windows)
+            ) return SplitSelection.Selected(panes)
+        }
         val divider = windows.filter { it.layer == WindowLayer.SPLIT_DIVIDER && it.displayId == 0 }
             .singleOrNull()?.bounds
         // A thin background strip can cross the divider midpoint, which alone is enough
