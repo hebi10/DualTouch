@@ -311,4 +311,28 @@ class PairedHandleTest {
         assertEquals(BlockedWindowArea.RIGHT, result.blockedWindows?.windows?.single()?.overlaps?.singleOrNull()?.area)
         assertTrue(AppPairPolicy.verify(panes + resolve(), controller, area, approval).allowed)
     }
+
+    @Test fun adjacentVerifiedBoosterWindowsCannotDivideAnExpandedPanelIntoShortBars() {
+        val first = resolve(raw.at(handle.copy(bottom = 640)))
+        val second = resolve(raw.at(handle.copy(top = 640, bottom = 860)).copy(windowId = 88))
+        val windows = panes + strips
+        assertTrue(first.samsungChromeOwner && second.samsungChromeOwner)
+        assertTrue(AppPairPolicy.discover(windows + first, controller, area).allowed)
+        assertTrue(AppPairPolicy.discover(windows + second, controller, area).allowed)
+        blocked(windows + first + second)
+        blocked(panes + second + first)
+    }
+
+    @Test fun aOnePixelMoveOffTheMirroredHandleCannotTurnAnObstructedDownIntoATap() {
+        val snapshot = AppPairPolicy.verify(panes + resolve(), controller, area, approval)
+        assertEquals(listOf(handle), snapshot.excludedEdges)
+        fun boundary(x: Float, side: TouchSide = TouchSide.LEFT, offset: CalibrationOffset = CalibrationOffset.ZERO) =
+            pair.contactBoundary(TapPoint(x, 500f), side, 63f, offset, snapshot.excludedEdges)
+        assertTrue(boundary(887f) is ContactBoundary.Accept)
+        assertTrue(boundary(888f, TouchSide.RIGHT) is ContactBoundary.Accept)
+        assertTrue(boundary(888f) is ContactBoundary.Outside)
+        assertTrue(boundary(887.6f) is ContactBoundary.Outside)
+        assertTrue(boundary(870f, offset = CalibrationOffset(0.02f, 0f)) is ContactBoundary.Outside)
+        assertTrue(boundary(1880f, TouchSide.RIGHT) is ContactBoundary.Outside)
+    }
 }

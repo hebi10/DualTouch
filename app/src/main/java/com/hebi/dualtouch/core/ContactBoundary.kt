@@ -11,6 +11,7 @@ internal sealed class ContactBoundary {
 
 internal fun WindowPair.contactBoundary(
     point: TapPoint, side: TouchSide, inset: Float, offset: CalibrationOffset,
+    excluded: List<ScreenRect> = emptyList(),
 ): ContactBoundary {
     val selected = listOf(left, right).singleOrNull { it.bounds.contains(point.x, point.y) }
         ?: return ContactBoundary.Outside
