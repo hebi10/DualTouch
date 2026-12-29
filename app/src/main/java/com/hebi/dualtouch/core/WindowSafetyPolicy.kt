@@ -110,6 +110,7 @@ internal fun WindowLayer.requiresPackageIdentity(): Boolean =
 // The geometry check rounds down, so it can never exclude more than the actual tap guard.
 internal const val SAFE_TAP_INSET_DP = 24
 internal const val PLAY_STORE_PACKAGE = "com.android.vending"
+internal const val SAMSUNG_GAME_BOOSTER_PACKAGE = "com.samsung.android.game.gametools"
 internal const val SAMSUNG_GESTURE_PACKAGE = "com.samsung.android.sidegesturepad"
 internal const val SAMSUNG_LAUNCHER_PACKAGE = "com.sec.android.app.launcher"
 
@@ -130,6 +131,7 @@ enum class SamsungWindowBlockReason {
     TARGET_TOUCH_REGION_UNVERIFIED,
     NOT_BEHIND_TARGETS,
     NOT_OUTER_GESTURE_STRIP,
+    NOT_GAME_BOOSTER_HANDLE,
 }
 
 data class ObservedWindow(
@@ -238,7 +240,8 @@ data class ObservedWindow(
         val (id, owner) = readOwner() ?: return rejected(SamsungWindowBlockReason.OWNER_UNAVAILABLE)
         if (id != windowId) return rejected(SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH)
         if (owner.isNullOrBlank()) return rejected(SamsungWindowBlockReason.OWNER_UNAVAILABLE)
-        if (owner != SAMSUNG_GESTURE_PACKAGE && owner != SAMSUNG_LAUNCHER_PACKAGE) {
+        if (owner != SAMSUNG_GESTURE_PACKAGE && owner != SAMSUNG_LAUNCHER_PACKAGE &&
+            owner != SAMSUNG_GAME_BOOSTER_PACKAGE) {
             return rejected(SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED)
         }
         return copy(packageName = owner, samsungChromeOwner = true)
@@ -272,11 +275,38 @@ data class ObservedWindow(
             return SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED
         }
         return when (packageName) {
+            SAMSUNG_GAME_BOOSTER_PACKAGE ->
+                SamsungWindowBlockReason.NOT_GAME_BOOSTER_HANDLE.takeUnless { isGameBoosterHandle(targets, workArea) }
             SAMSUNG_GESTURE_PACKAGE ->
                 SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP.takeUnless { isOuterGestureStrip(workArea) }
             SAMSUNG_LAUNCHER_PACKAGE ->
                 SamsungWindowBlockReason.NOT_BEHIND_TARGETS.takeUnless { launcherLeavesSafeInput(targets, workArea) }
             else -> SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED
+        }
+    }
+
+    // A collapsed side shortcut may sit a few pixels away from the edge.
+    // Its entire hit box must stay in the outer 48dp. Pin it even where it
+    // extends beyond the normal 24dp tap inset.
+    private fun isGameBoosterHandle(targets: List<ObservedWindow>, workArea: SplitWorkArea): Boolean {
+        val inset = workArea.tolerancePx
+        if (!isOuterGestureStrip(workArea) || verifiedTouchableRegion?.singleOrNull() != bounds ||
+            workArea.display.intersection(workArea.usable) != workArea.usable) return false
+        val (left, right) = targets.sortedBy { it.bounds.left }
+        if (!workArea.supports(left.bounds, right.bounds, SplitOrientation.HORIZONTAL) ||
+            left.packageName.isNullOrBlank() || left.packageName != right.packageName ||
+            targets.count { it.focused } != 1) return false
+        val pane = when {
+            bounds.right <= workArea.display.left + 2 * inset -> left
+            bounds.left >= workArea.display.right - 2 * inset -> right
+            else -> return false
+        }
+        if (zOrder <= pane.zOrder || bounds.intersection(pane.bounds) != bounds ||
+            bounds.height > min(6 * inset, pane.bounds.height / 4)) return false
+        return targets.all { app ->
+            val visible = app.bounds.intersection(workArea.usable) ?: return@all false
+            val inner = visible.insetBy(2 * inset)
+            app.windowId != windowId && inner.isValid && app.verifiedTouchableRegion?.any { it.overlaps(inner) } == true
         }
     }
 
@@ -592,7 +622,7 @@ internal fun TapPoint.onExcludedEdge(edges: List<ScreenRect>): Boolean {
 }
 
 object WindowSafetyPolicy {
-    // Pin verified Home, window-control and auxiliary app overlaps. A disappearing edge cannot
+    // Pin verified controls and auxiliary overlaps. A disappearing edge cannot
     // turn a covered DOWN into a new app tap when the finger is released.
     internal fun acceptedPair(
         pair: WindowPair, apps: List<ObservedWindow>, windows: List<ObservedWindow>,
@@ -600,7 +630,8 @@ object WindowSafetyPolicy {
         val edges = windows.filter {
             it.layer == WindowLayer.WINDOW_CONTROL ||
                 (it.layer == WindowLayer.APPLICATION && it !in apps) ||
-                (it.samsungChromeOwner && it.packageName == SAMSUNG_LAUNCHER_PACKAGE)
+                (it.samsungChromeOwner && (it.packageName == SAMSUNG_LAUNCHER_PACKAGE ||
+                    it.packageName == SAMSUNG_GAME_BOOSTER_PACKAGE))
         }.flatMap { cover ->
             apps.filter { it.displayId == cover.displayId && it.zOrder <= cover.zOrder }.flatMap { pane ->
                 cover.verifiedTouchableRegion.orEmpty().mapNotNull { it.intersection(pane.bounds) }

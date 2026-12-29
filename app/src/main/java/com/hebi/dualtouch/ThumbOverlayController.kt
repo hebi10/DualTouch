@@ -162,6 +162,8 @@ internal fun samsungSplitLayerRecovery(assessment: SafetyAssessment): String? {
     val panes = blockers.flatMap { it.samsungPaneLayers }.filter { it.relation != BlockedWindowLayerRelation.BEHIND }
     val reasons = details.windows.mapNotNull { it.samsungReason }
     return when {
+        details.windows.any { it.samsungOwnerVerified && it.samsungReason == SamsungWindowBlockReason.NOT_GAME_BOOSTER_HANDLE } ->
+            "게임 부스터 패널을 닫고 다시 검색해 주세요. 계속되면 게임 부스터 설정에서 ‘인게임 패널 접근 위치’를 ‘알림’으로 바꿔 보세요."
         panes.any { it.reachesInterior == true && it.touchOverlap == true } ->
             "앱 안쪽까지 들어온 창의 터치 영역이 앱과 겹칩니다. 앱 위에 떠 있는 창이 보이면 닫아 주세요."
         panes.any { it.reachesInterior == true } ->
@@ -200,7 +202,7 @@ internal fun shouldRefreshPairSearch(assessment: SafetyAssessment): Boolean {
 internal fun pairFocusGuidance(assessment: SafetyAssessment): String? {
     if (assessment.issue != SafetyIssue.NO_FOCUSED_TARGET) return null
     val recovery = if (assessment.blockedWindows?.windows?.isNotEmpty() == true) {
-        "다른 창에 입력 포커스가 있습니다. 그 창을 벗어난 뒤 분할 앱 한쪽을 직접 누르고 다시 검색해 주세요."
+        "다른 창에 입력 포커스가 있습니다. 캡처 도구나 다른 창이 사라진 뒤 분할 앱 한쪽을 직접 누르고 다시 검색해 주세요."
     } else {
         "분할 앱 한쪽을 직접 누른 뒤 다시 검색해 주세요."
     }
@@ -284,7 +286,8 @@ private fun SamsungWindowBlockReason.message(): String = when (this) {
         "분할 앱과 같은 순서에 있거나 그 앞에 있어 안전한 입력 영역을 확인하지 못했습니다."
     SamsungWindowBlockReason.OWNER_UNAVAILABLE -> "안전 검사에서 이 창의 소속 정보를 받지 못했습니다."
     SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH -> "소속 조회에서 다른 창의 정보가 돌아와 이 창을 확인하지 못했습니다."
-    SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED -> "확인된 소속이 삼성 홈 또는 측면 제스처 창과 일치하지 않습니다."
+    SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED -> "삼성 홈, 측면 제스처 또는 게임 부스터 소속으로 확인되지 않았습니다."
+    SamsungWindowBlockReason.NOT_GAME_BOOSTER_HANDLE -> "게임 부스터 창이 분할 화면 가장자리의 작은 바로가기 바 조건에 맞지 않습니다."
     SamsungWindowBlockReason.TARGET_CONFIGURATION_UNVERIFIED -> "같은 화면에 있는 분할 앱 두 개를 확인하지 못했습니다."
     SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED -> "분할 앱 한쪽 이상에서 실제 터치 가능 영역을 확인하지 못했습니다."
     SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP -> "이 창이 화면 가장자리의 좁은 측면 제스처 영역에 들어오지 않습니다."
@@ -347,8 +350,9 @@ internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (Strin
         return "$type$more · ${windowPositionLabel(first.area)}\n${first.caption?.reasonText() ?: it.message()}"
     }
     val owner = first.packageName?.takeIf(String::isNotBlank)?.let { pkg ->
-        if (first.samsungReason != null && !first.samsungOwnerVerified) "${appLabel(pkg)} · 표시용 이름만 확인"
-        else appLabel(pkg)
+        if ((first.samsungReason != null || first.platformType == -1) && !first.samsungOwnerVerified) {
+            "${appLabel(pkg)} · 표시용 이름만 확인"
+        } else appLabel(pkg)
     } ?: "소속 앱 확인 불가"
     val explanation = first.samsungReason?.message()
         ?: blockedWindowDiagnostic(first, assessment.issue)

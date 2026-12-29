@@ -63,6 +63,7 @@ object AppPairPolicy {
         "com.samsung.android.spay",
         SAMSUNG_GESTURE_PACKAGE,
         SAMSUNG_LAUNCHER_PACKAGE,
+        SAMSUNG_GAME_BOOSTER_PACKAGE,
         "com.google.android.apps.walletnfcrel",
     )
 
@@ -194,7 +195,9 @@ object AppPairPolicy {
         if (apps.none { it.focused }) {
             val outsideFocus = if (describeBlockers) {
                 windows.filter { it.focused && it.displayId == first.displayId }
-                    .takeIf { it.isNotEmpty() }?.let { describeWindows(it, pair, requireVerifiedRegion = true) }
+                    .takeIf { it.isNotEmpty() }?.let {
+                        describeWindows(it, pair, requireVerifiedRegion = true, splitTargets = apps)
+                    }
             } else null
             return SafetyAssessment(null, SafetyIssue.NO_FOCUSED_TARGET, blockedWindows = outsideFocus)
         }
@@ -446,7 +449,8 @@ object AppPairPolicy {
                 val overlaps = when {
                     pair == null -> emptyList()
                     extra -> panes.mapNotNull { window.describeOverlap(it, pair) }
-                    control != null -> splitTargets.mapNotNull { window.describeOverlap(it, pair) }
+                    control != null || window.platformType == -1 ->
+                        splitTargets.mapNotNull { window.describeOverlap(it, pair) }
                     else -> emptyList()
                 }
                 BlockedWindowDetail(

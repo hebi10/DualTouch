@@ -502,14 +502,17 @@ class TouchMirrorService : AccessibilityService() {
         val assessment = environment.deniedLayout?.withDiagnostics(
             stage, visible, packageName, elapsed, expired, breakdown,
         ) ?: assessConnection(stage, visible, packageName, environment.workArea, approval, elapsed, expired, breakdown)
-        if (!stage.requiresInputCheck && !expired && assessment.issue == SafetyIssue.UNKNOWN_WINDOW) {
+        val outsideFocus = assessment.issue == SafetyIssue.NO_FOCUSED_TARGET
+        if (!stage.requiresInputCheck && !expired && (assessment.issue == SafetyIssue.UNKNOWN_WINDOW || outsideFocus)) {
             // Candidate discovery already denied connection. These optional reads
             // only enrich the diagnostics shown on request.
             val deadline = SystemClock.uptimeMillis() + BLOCKER_OWNER_READ_BUDGET_MS
             val owners = environment.windows.asSequence()
-                .filter {
-                    it.metadata.layer == WindowLayer.OTHER && it.metadata.windowId >= 0 &&
-                        it.metadata.packageName == null
+                .filter { read ->
+                    val window = read.metadata
+                    window.layer == WindowLayer.OTHER && window.windowId >= 0 && window.packageName == null &&
+                        (!outsideFocus || (window.focused && window.displayId == 0 && window.platformType == -1)) &&
+                        visible.count { it.windowId == window.windowId } == 1
                 }
                 .sortedByDescending { it.metadata.zOrder }
                 .take(MAX_BLOCKER_OWNER_READS)
