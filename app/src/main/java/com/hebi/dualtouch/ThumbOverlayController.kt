@@ -287,7 +287,7 @@ private fun SamsungWindowBlockReason.message(): String = when (this) {
     SamsungWindowBlockReason.OWNER_UNAVAILABLE -> "안전 검사에서 이 창의 소속 정보를 받지 못했습니다."
     SamsungWindowBlockReason.OWNER_WINDOW_MISMATCH -> "소속 조회에서 다른 창의 정보가 돌아와 이 창을 확인하지 못했습니다."
     SamsungWindowBlockReason.OWNER_NOT_RECOGNIZED -> "삼성 홈, 측면 제스처 또는 게임 부스터 소속으로 확인되지 않았습니다."
-    SamsungWindowBlockReason.NOT_GAME_BOOSTER_HANDLE -> "게임 부스터 창이 분할 화면 가장자리의 작은 바로가기 바 조건에 맞지 않습니다."
+    SamsungWindowBlockReason.NOT_GAME_BOOSTER_HANDLE -> "게임 부스터 창을 가장자리의 작은 바로가기 바 하나로 확인할 수 없습니다."
     SamsungWindowBlockReason.TARGET_CONFIGURATION_UNVERIFIED -> "같은 화면에 있는 분할 앱 두 개를 확인하지 못했습니다."
     SamsungWindowBlockReason.TARGET_TOUCH_REGION_UNVERIFIED -> "분할 앱 한쪽 이상에서 실제 터치 가능 영역을 확인하지 못했습니다."
     SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP -> "이 창이 화면 가장자리의 좁은 측면 제스처 영역에 들어오지 않습니다."
@@ -316,6 +316,13 @@ internal fun blockedWindowDiagnostic(window: BlockedWindowDetail, issue: SafetyI
     window.unrelatedAppWindow && window.atOrAboveSplitPane -> "차단 창 · 분할 후보와 창 순서가 같거나 앞에 있음"
     window.unrelatedAppWindow -> "차단 창 · 다른 앱의 창"
     else -> null
+}
+
+private fun BlockedWindowDetail.ownerLabel(appLabel: (String) -> String): String {
+    val pkg = packageName?.takeIf(String::isNotBlank) ?: return "소속 앱 확인 불가"
+    return if ((samsungReason != null || platformType == -1) && !samsungOwnerVerified) {
+        "${appLabel(pkg)} · 표시용 이름만 확인"
+    } else appLabel(pkg)
 }
 
 internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (String) -> String): String {
@@ -349,11 +356,7 @@ internal fun blockedWindowSummary(assessment: SafetyAssessment, appLabel: (Strin
     first.controlReason?.let {
         return "$type$more · ${windowPositionLabel(first.area)}\n${first.caption?.reasonText() ?: it.message()}"
     }
-    val owner = first.packageName?.takeIf(String::isNotBlank)?.let { pkg ->
-        if ((first.samsungReason != null || first.platformType == -1) && !first.samsungOwnerVerified) {
-            "${appLabel(pkg)} · 표시용 이름만 확인"
-        } else appLabel(pkg)
-    } ?: "소속 앱 확인 불가"
+    val owner = first.ownerLabel(appLabel)
     val explanation = first.samsungReason?.message()
         ?: blockedWindowDiagnostic(first, assessment.issue)
         ?: windowPositionLabel(first.area)
@@ -1042,9 +1045,8 @@ internal class ThumbOverlayController(
         UiKit.add(column, UiKit.text(context, palette, count, 14f, bold = true), topDp = 4, bottomDp = 6)
         details.windows.forEach { window ->
             val info = UiKit.card(context, palette, padding = 10)
-            val application = if (window.controlReason != null) "Android 시스템" else window.packageName?.takeIf(String::isNotBlank)?.let {
-                appDisplayLabel(context, it)
-            } ?: "소속 앱 확인 불가"
+            val application = if (window.controlReason != null) "Android 시스템"
+                else window.ownerLabel { appDisplayLabel(context, it) }
             UiKit.add(info, UiKit.text(context, palette, application, 15f, bold = true))
             UiKit.add(info, UiKit.text(context, palette, blockedWindowType(window), 13f, secondary = true),
                 topDp = 4)

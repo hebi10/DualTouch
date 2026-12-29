@@ -258,12 +258,14 @@ data class ObservedWindow(
         else -> null
     }
 
-    internal fun isBenignSamsungChrome(targets: List<ObservedWindow>, workArea: SplitWorkArea): Boolean =
-        samsungChromeOwner && samsungChromeBlockReason(targets, workArea) == null
+    internal fun isBenignSamsungChrome(
+        targets: List<ObservedWindow>, workArea: SplitWorkArea, windows: List<ObservedWindow>,
+    ): Boolean = samsungChromeOwner && samsungChromeBlockReason(targets, workArea, windows) == null
 
     internal fun samsungChromeBlockReason(
         targets: List<ObservedWindow>,
         workArea: SplitWorkArea,
+        windows: List<ObservedWindow>,
     ): SamsungWindowBlockReason? {
         samsungCandidateBlockReason()?.let { return it }
         samsungCheckFailure?.let { return it }
@@ -276,7 +278,11 @@ data class ObservedWindow(
         }
         return when (packageName) {
             SAMSUNG_GAME_BOOSTER_PACKAGE ->
-                SamsungWindowBlockReason.NOT_GAME_BOOSTER_HANDLE.takeUnless { isGameBoosterHandle(targets, workArea) }
+                SamsungWindowBlockReason.NOT_GAME_BOOSTER_HANDLE.takeUnless {
+                    // An expanded panel can be split across individually narrow windows.
+                    windows.count { it.samsungChromeOwner && it.packageName == SAMSUNG_GAME_BOOSTER_PACKAGE } == 1 &&
+                        isGameBoosterHandle(targets, workArea)
+                }
             SAMSUNG_GESTURE_PACKAGE ->
                 SamsungWindowBlockReason.NOT_OUTER_GESTURE_STRIP.takeUnless { isOuterGestureStrip(workArea) }
             SAMSUNG_LAUNCHER_PACKAGE ->
@@ -705,7 +711,7 @@ object WindowSafetyPolicy {
             return SafetyAssessment(null, SafetyIssue.ACCESSIBILITY_OVERLAY)
         }
         if (windows.any { it.layer == WindowLayer.OTHER && !it.isOutsideOrBehind(applications) &&
-                !it.isBenignSamsungChrome(applications, workArea) }) {
+                !it.isBenignSamsungChrome(applications, workArea, windows) }) {
             return SafetyAssessment(null, SafetyIssue.UNKNOWN_WINDOW)
         }
         if (windows.any { it.blocksSystemInput(applications) }) {

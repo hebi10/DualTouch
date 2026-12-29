@@ -150,7 +150,7 @@ internal fun mayAwaitMenuRemoval(
             WindowLayer.SYSTEM -> if (window.blocksSystemInput(apps)) return false
             WindowLayer.SPLIT_DIVIDER -> Unit
             WindowLayer.OTHER -> if (!window.isOutsideOrBehind(apps) &&
-                !window.isBenignSamsungChrome(apps, workArea)) return false
+                !window.isBenignSamsungChrome(apps, workArea, windows)) return false
             WindowLayer.WINDOW_CONTROL -> if (window.windowControlBlock(apps, workArea, windows) != null) return false
             else -> return false
         }

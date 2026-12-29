@@ -28,7 +28,7 @@ internal fun WindowPair.contactBoundary(
             window.bounds.contains(pixel.x, pixel.y, padding)
     }
     return when {
-        taps.any { !it.inside(0f) } -> ContactBoundary.Outside
+        taps.any { !it.inside(0f) || it.point.onExcludedEdge(excluded) } -> ContactBoundary.Outside
         taps.any { !it.inside(inset) } -> ContactBoundary.Margin(taps)
         else -> ContactBoundary.Accept(taps)
     }

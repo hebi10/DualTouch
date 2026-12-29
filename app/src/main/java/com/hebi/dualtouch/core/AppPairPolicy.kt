@@ -208,7 +208,7 @@ object AppPairPolicy {
                     describeWindows(windows.filter(blocks), pair, splitTargets = apps, workArea = workArea) { window ->
                         if (issue == SafetyIssue.UNKNOWN_WINDOW &&
                             (window.samsungCheckFailure != null || window.samsungChromeOwner)) {
-                            window.samsungChromeBlockReason(apps, workArea)
+                            window.samsungChromeBlockReason(apps, workArea, windows)
                         } else null
                     }
                 } else null,
@@ -219,7 +219,7 @@ object AppPairPolicy {
         }?.let { return it }
         blockingWindows(SafetyIssue.UNKNOWN_WINDOW) {
             it.layer == WindowLayer.OTHER && !it.isOutsideOrBehind(apps) &&
-                !it.isBenignSamsungChrome(apps, workArea)
+                !it.isBenignSamsungChrome(apps, workArea, windows)
         }?.let { return it }
         blockingWindows(SafetyIssue.COVERED_BY_SYSTEM) { it.blocksSystemInput(apps) }?.let { return it }
         val controls = windows.mapNotNull { window ->
