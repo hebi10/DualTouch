@@ -59,7 +59,7 @@ class PairedHandleTest {
         checkConnection(controls)
         val across = listOf(TapPoint(250f, 120f), TapPoint(700f, 120f))
         val read = AppPairPolicy.verify(panes + controls, controller, area, approval)
-        assertFalse(across.clearSegments { !it.onExcludedEdge(read.excludedEdges) })
+        assertFalse(across.clearSegments(read.excludedEdges) { !it.onExcludedEdge(read.excludedEdges) })
     }
 
     @Test fun aDiagonalCannotSlipBetweenPixelsAtTheCornerOfEitherControl() {
@@ -68,7 +68,7 @@ class PairedHandleTest {
         for (dx in listOf(0f, 992f)) {
             fun clear(a: TapPoint, b: TapPoint): Boolean {
                 val path = listOf(a.copy(x = a.x + dx), b.copy(x = b.x + dx))
-                return path.clearSegments { !it.onExcludedEdge(captured) }
+                return path.clearSegments(captured) { !it.onExcludedEdge(captured) }
             }
 
             // Between (612,150) and (613,149) the stroke reaches (612.4,149.4).
@@ -76,6 +76,10 @@ class PairedHandleTest {
             val b = TapPoint(634f, 135f)
             assertFalse(clear(a, b))
             assertFalse(clear(b, a))
+            // Raw positions alone enter the lower left, rounded ones alone enter the upper left.
+            assertFalse(clear(TapPoint(360f, 149f), TapPoint(370f, 151f)))
+            assertFalse(clear(TapPoint(361f, 85f), TapPoint(369f, 81f)))
+            assertTrue(clear(TapPoint(580f, 150f), TapPoint(634f, 150f)))
             assertTrue(clear(a.copy(y = 175f), b.copy(y = 139f)))
             assertTrue(clear(a, a))
         }

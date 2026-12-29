@@ -51,7 +51,9 @@ internal class WindowInspection(
     ): Boolean {
         val control = controlBounds()
         return path.all { canReach(tap.copy(point = it), excluded, control) } &&
-            path.clearSegments { canReach(tap.copy(point = it), excluded, control) }
+            path.clearSegments(excluded + assessment.excludedEdges) {
+                canReach(tap.copy(point = it), excluded, control)
+            }
     }
 
     fun canReach(
