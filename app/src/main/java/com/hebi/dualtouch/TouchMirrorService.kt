@@ -1334,7 +1334,7 @@ class TouchMirrorService : AccessibilityService() {
         private fun drag(segment: List<TapPoint>, up: Boolean) {
             val current = tracker.latest
             val mapped = map(current)
-            if (!segment.clearSegments { inside(it, start.window.bounds) } ||
+            if (!segment.clearSegments(captureEdges) { inside(it, start.window.bounds) } ||
                 (mirrored && (mapped == null || !inside(mapped, target.bounds)))) {
                 discard()
                 val edge = pair.contactBoundary(current, sourceSide, safeTapInset, offset)
