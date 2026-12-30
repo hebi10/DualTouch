@@ -698,9 +698,28 @@ object WindowSafetyPolicy {
         // gestures. An immersive transition must not expose the app under an old DOWN.
         val edgeTapArea = tapArea?.edgeTapArea
         if (tapArea != null) masks.addAll(tapArea.cutoutBounds)
-        if (edgeTapArea != null) {
+        if (tapArea != null && edgeTapArea != null) {
             for (pane in apps) {
                 pane.bounds.forEachGap(listOf(edgeTapArea)) { masks.add(it) }
+                // A gap at DOWN stays unavailable even if a lower system window
+                // disappears. Without region evidence keep the original 24dp inset.
+                val region = pane.verifiedTouchableRegion
+                    ?: listOfNotNull(pane.bounds.insetBy(tapArea.tolerancePx).takeIf { it.isValid })
+                pane.bounds.forEachGap(region) { masks.add(it) }
+            }
+            // The running check above already pins outer strips at every layer.
+            // The first DOWN uses the START snapshot, before any running check.
+            if (runningArea == null) {
+                for (cover in windows) {
+                    if (cover.layer != WindowLayer.OTHER || !cover.isOuterGestureStrip(tapArea)) continue
+                    val region = cover.verifiedTouchableRegion
+                        ?: return SafetyAssessment(null, SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE)
+                    for (pane in apps) {
+                        if (pane.displayId == cover.displayId) {
+                            region.mapNotNullTo(masks) { it.intersection(pane.bounds) }
+                        }
+                    }
+                }
             }
         }
         val edges = windows.filter {
