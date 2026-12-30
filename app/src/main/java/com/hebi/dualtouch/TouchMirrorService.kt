@@ -62,6 +62,8 @@ import com.hebi.dualtouch.core.tapDuration
 import com.hebi.dualtouch.core.PostPairRefresh
 import com.hebi.dualtouch.core.canRecheckCapture
 import com.hebi.dualtouch.core.canSkipBlockedContact
+import com.hebi.dualtouch.core.checkContactStart
+import com.hebi.dualtouch.core.ContactStart
 import com.hebi.dualtouch.core.ReplicaStep
 import com.hebi.dualtouch.core.DispatchPermission
 import com.hebi.dualtouch.core.DispatchSnapshot
@@ -1221,10 +1223,16 @@ class TouchMirrorService : AccessibilityService() {
             return
         }
         val down = event.actionMasked == MotionEvent.ACTION_DOWN
-        if (down) postPairRefresh.clear()
-        if (down && (tapStart != null || contact != null || event.downTime < captureStartedAt || event.eventTime < event.downTime)) {
-            stop("이전 입력과 겹치는 터치로 중지했습니다. 다시 실행해 주세요.")
-            return
+        if (down) {
+            postPairRefresh.clear()
+            val start = checkContactStart(event.downTime, event.eventTime, captureStartedAt,
+                overlapping = tapStart != null || contact != null,
+                idleThumb = mode == MirrorMode.THUMB && !dispatching)
+            when (start) {
+                ContactStart.STOP -> return stop("이전 입력과 겹치는 터치로 중지했습니다. 다시 실행해 주세요.")
+                ContactStart.SKIP_STALE -> return skipBlockedContact()
+                ContactStart.ACCEPT -> Unit
+            }
         }
         // Once a contact is rejected, ignore its remaining samples until a new DOWN.
         if (mode == MirrorMode.THUMB && !down && !dispatching && contact == null) return
@@ -1498,7 +1506,7 @@ class TouchMirrorService : AccessibilityService() {
         val token = dispatchGeneration.current()
         refreshCapture(refreshLayout = true)
         if (dispatchGeneration.valid(token) && capturing && thumbRunning && !menuPaused) {
-            overlay?.showInputHint(ThumbStatus.MOVE_INWARD, "가려진 위치의 터치를 건너뛰었습니다. 양쪽 창에서 가려지지 않은 곳을 눌러 주세요.")
+            overlay?.showInputHint(ThumbStatus.MOVE_INWARD, "이번 터치를 건너뛰었습니다. 양쪽 창에서 가려지지 않은 곳을 눌러 주세요.")
         }
     }
 

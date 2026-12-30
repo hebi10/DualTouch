@@ -6,6 +6,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TouchInputGuardTest {
+    @Test fun onlyAnIdleStaleDownCanBeDiscardedAfterTheEdgeMasksChange() {
+        // The second touch started while the edge masks were being refreshed.
+        fun checkDown(at: Long, sampledAt: Long = at, busy: Boolean = false, idleThumb: Boolean = true) =
+            checkContactStart(at, sampledAt, captureStartedAt = 1500L, overlapping = busy, idleThumb = idleThumb)
+        assertEquals(ContactStart.SKIP_STALE, checkDown(1498L))
+        assertEquals(ContactStart.SKIP_STALE, checkDown(1498L, 1501L))
+        assertEquals(ContactStart.ACCEPT, checkDown(1500L))
+        assertEquals(ContactStart.ACCEPT, checkDown(1501L, idleThumb = false))
+        assertEquals(ContactStart.STOP, checkDown(1498L, idleThumb = false))
+        assertEquals(ContactStart.STOP, checkDown(1498L, busy = true))
+        assertEquals(ContactStart.STOP, checkDown(1501L, busy = true))
+        assertEquals(ContactStart.STOP, checkDown(1498L, 1497L))
+        assertEquals(ContactStart.STOP, checkDown(-1L))
+    }
+
     @Test fun onlyAPhysicalOrUnsentContactCanBeDroppedWithoutEndingTheRun() {
         assertTrue(null.canSkipBlockedContact(dispatching = false, gesturePending = false))
         assertTrue(TapProgress.CHECKING_DIRECT.canSkipBlockedContact(dispatching = true, gesturePending = false))
