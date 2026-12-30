@@ -1,10 +1,12 @@
 package com.hebi.dualtouch.core
 
+internal const val MAX_CONTACT_EXCLUSIONS = 128
+
 // Keep every covered pixel until the contact and any queued tap finish.
 // Excessive churn must never drop an old exclusion to make room for a new one.
 internal fun List<ScreenRect>.includingExclusions(latest: List<ScreenRect>): List<ScreenRect>? {
     val union = if (latest.isEmpty() || this == latest) this else (this + latest).distinct()
-    return union.takeIf { it.size <= 128 }
+    return union.takeIf { it.size <= MAX_CONTACT_EXCLUSIONS }
 }
 
 /** Geometry is not authorization. Even a margin-only rejection requires a fresh safety read. */

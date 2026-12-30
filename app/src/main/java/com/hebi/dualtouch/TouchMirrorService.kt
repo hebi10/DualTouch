@@ -1444,7 +1444,10 @@ class TouchMirrorService : AccessibilityService() {
             stopForInspection(it)
             return false
         }
-        if (margin.taps.any { !inspection.clearMargin(it, captureEdges) }) {
+        // A skipped second contact must not erase a cover seen over the pending first tap.
+        if (dispatching && !pinEdges(inspection.assessment.excludedEdges)) return false
+        val previous = if (dispatching) pendingEdges else captureEdges
+        if (margin.taps.any { !inspection.clearMargin(it, previous) }) {
             stopForInspection(SafetyIssue.TAP_OBSTRUCTED)
             return false
         }
@@ -1614,6 +1617,7 @@ class TouchMirrorService : AccessibilityService() {
                     stopForInspection(SafetyIssue.TAP_DELIVERY_TIMEOUT)
                 } else stop("양쪽 노드 클릭을 완료할 수 없어 중지했습니다.")
             } else {
+                pendingEdges = emptyList()
                 dispatching = false
                 refreshCapture()
             }
@@ -2749,13 +2753,10 @@ class TouchMirrorService : AccessibilityService() {
                 stop(WindowSafetyPolicy.message(SafetyIssue.TAP_OBSTRUCTED))
                 return false
             }
-            if (contact != null) {
-                // Recheck the complete direct and mapped paths against old and new masks at UP.
-                if (!pinEdges(edges)) return false
-            } else {
-                // A queued DOWN from the preceding layout cannot start a new contact.
-                captureStartedAt = SystemClock.uptimeMillis()
-            }
+            // The current contact keeps its masks through UP. Even after CANCEL,
+            // a queued DOWN from the previous layout cannot start a new contact.
+            if (contact != null && !pinEdges(edges)) return false
+            captureStartedAt = SystemClock.uptimeMillis()
         }
         captureEdges = if (enabled) edges else emptyList()
         if (capturing == enabled) return true
