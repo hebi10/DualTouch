@@ -42,6 +42,29 @@ class NextTapTest {
         }
     }
 
+    @Test fun queuedOuterTapThatTurnsIntoADragWaitsForReleaseWithoutSendingThatContact() {
+        val edge = TapPoint(20f, 160f)
+        val hit = pair.shortTapBoundary(edge, TouchSide.RIGHT, 24f,
+            CalibrationOffset.ZERO) as ContactBoundary.Accept
+        assertTrue(slot.begin(edge, 150, 150, 1, pair))
+        slot.noteEdge(hit)
+        assertTrue(slot.sample(edge.copy(x = 38f), 150, 182, false, 8))
+        assertTrue(slot.pressed)
+        assertEquals(hit.taps, slot.skippedEdge?.taps)
+        assertTrue(slot.sample(edge, 150, 205, true, 8))
+        assertFalse(slot.pressed)
+        assertNull(slot.take(1, pair, 220, 500))
+        assertNull(slot.skippedEdge)
+
+        assertTrue(slot.begin(edge, 250, 250, 1, pair))
+        slot.noteEdge(hit)
+        assertTrue(slot.sample(edge, 250, 280, true, 8))
+        assertFalse(slot.skippedMargin)
+        assertEquals(edge, slot.take(1, pair, 285, 500)?.up)
+        assertTrue(slot.begin(start, 300, 300, 1, pair))
+        assertFalse(slot.sample(start.copy(x = 200f), 300, 344, true, 8))
+    }
+
     @Test fun skippedMarginWaitsForTheRealUpButCannotBecomeAnInsideTap() {
         val edge = TapPoint(23f, 160f)
         assertTrue(slot.begin(edge, 30, 30, 1, pair))

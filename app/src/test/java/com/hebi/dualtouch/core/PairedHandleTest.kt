@@ -89,6 +89,40 @@ class PairedHandleTest {
         }
     }
 
+    @Test fun oneGripCanReachTheTopWhileTheOtherIsStillDetached() {
+        val (left, right) = controls
+        val flush = right.at(right.bounds.copy(top = 0, bottom = 66))
+        val windows = panes + strips + left + flush
+        val result = running(windows)
+        assertEquals(SafetyIssue.NONE, result.issue)
+        assertEquals((strips + left + flush).map { it.bounds }.toSet(), result.excludedEdges.toSet())
+        blocked(panes + left + flush)
+        blocked(panes + strips + left + flush.at(flush.bounds.copy(bottom = 560)))
+    }
+
+    @Test fun startAndRunningChecksPinSystemWindowsAndInsetsAcrossAnImmersiveTransition() {
+        val bars = area.copy(edgeTapArea = display.copy(top = 60, bottom = 2124))
+        val box = ScreenRect(0, 360, 60, 600)
+        val control = ObservedWindow(WindowLayer.SYSTEM, null, box, windowId = 45,
+            zOrder = 10, touchableRegion = listOf(box))
+        val windows = panes + control
+        val start = assessConnection(ConnectionStage.START, windows, controller, bars, approval, 8, false)
+        val changed = AppPairPolicy.verifyRunning(windows, controller, bars, approval, layoutOnly = true)
+        val fresh = AppPairPolicy.verifyRunning(panes, controller, area.copy(edgeTapArea = display),
+            approval, layoutOnly = false)
+        assertTrue(fresh.allowed)
+        for (read in listOf(start, changed, AppPairPolicy.verifyRunning(windows, controller, bars, approval, false))) {
+            assertTrue(read.allowed)
+            val pinned = requireNotNull(read.excludedEdges.includingExclusions(fresh.excludedEdges))
+            for (p in listOf(TapPoint(74f, 40f), TapPoint(1066f, 40f), TapPoint(40f, 450f), TapPoint(1400f, 2150f))) {
+                assertTrue(pair.shortTapBoundary(p, TouchSide.RIGHT, 63f, CalibrationOffset.ZERO) is ContactBoundary.Accept)
+                assertNull(pair.checkedShortTap(p, p, TouchSide.RIGHT, 63f, CalibrationOffset.ZERO, pinned) { true })
+            }
+            val clear = TapPoint(40f, 750f)
+            assertNotNull(pair.checkedShortTap(clear, clear, TouchSide.RIGHT, 63f, CalibrationOffset.ZERO, pinned) { true })
+        }
+    }
+
     @Test fun gameStripsCannotAuthorizeAnExpandedMenuOrUnverifiedControl() {
         val base = panes + strips
         val a = controls.first()

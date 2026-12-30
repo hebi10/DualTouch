@@ -24,6 +24,13 @@ internal class NextTap {
     private data class Press(val start: TapStart, val token: Long, val pair: WindowPair, var lastAt: Long)
     private var press: Press? = null
     private var release: Release? = null
+    private var dragMargin: ContactBoundary.Margin? = null
+    val skippedEdge get() = dragMargin.takeIf { skippedMargin }
+
+    fun noteEdge(sample: ContactBoundary.Accept) {
+        if (sample.edgeTap && dragMargin == null) dragMargin = ContactBoundary.Margin(sample.taps)
+    }
+
     val pressed get() = press != null && release == null
     val occupied get() = press != null
     var skippedMargin = false
@@ -72,6 +79,7 @@ internal class NextTap {
     fun clear() {
         press = null
         release = null
+        dragMargin = null
         skippedMargin = false
     }
 }
