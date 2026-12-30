@@ -15,6 +15,7 @@ import com.hebi.dualtouch.core.WindowTap
 import com.hebi.dualtouch.core.clearSegments
 import com.hebi.dualtouch.core.gesturePixel
 import com.hebi.dualtouch.core.onExcludedEdge
+import com.hebi.dualtouch.core.shortTapInset
 
 internal data class ReadWindow(
     val native: AccessibilityWindowInfo,
@@ -29,6 +30,7 @@ internal class WindowInspection(
     private val safeTapInset: Float = Float.POSITIVE_INFINITY,
     private val controlBounds: () -> ScreenRect? = { null },
     val verifiedReplicaLayout: Boolean = false,
+    private val edgeTapArea: ScreenRect? = null,
 ) {
     init {
         require(!assessment.allowed || (safeTapInset.isFinite() && safeTapInset > 0f))
@@ -61,6 +63,11 @@ internal class WindowInspection(
         tap: WindowTap, excludedAtCapture: List<ScreenRect> = emptyList(),
         control: ScreenRect? = controlBounds(),
     ) = unobstructed(tap, excludedAtCapture, control, safeTapInset)
+
+    fun canReachShortTap(tap: WindowTap, excludedAtCapture: List<ScreenRect>): Boolean {
+        val inset = tap.shortTapInset(safeTapInset, edgeTapArea, metadata) ?: return false
+        return unobstructed(tap, excludedAtCapture, controlBounds(), inset)
+    }
 
     // Used only to decide whether to stay connected after rejecting the whole contact.
     fun clearMargin(tap: WindowTap, previous: List<ScreenRect>) =

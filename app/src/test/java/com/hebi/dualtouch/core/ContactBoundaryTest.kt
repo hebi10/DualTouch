@@ -56,6 +56,47 @@ class ContactBoundaryTest {
             CalibrationOffset.ZERO) is ContactBoundary.Margin)
     }
 
+    @Test fun edgeReplayRequiresFreshCoverageForBothEndsOfEachIntendedPane() {
+        val a = left.copy(bounds = ScreenRect(0, 0, 500, 500))
+        val b = right.copy(bounds = ScreenRect(510, 0, 1010, 500))
+        val layout = WindowPair(a, b)
+        val visible = ScreenRect(0, 0, 1010, 500)
+        val apps = listOf(a, b).map {
+            ObservedWindow(WindowLayer.APPLICATION, it.packageName, it.bounds, windowId = it.windowId,
+                touchableRegion = listOf(it.bounds))
+        }
+        fun route(start: TapPoint, end: TapPoint, area: ScreenRect? = visible,
+                  windows: List<ObservedWindow> = apps, excluded: List<ScreenRect> = emptyList()) =
+            layout.checkedShortTap(start, end, TouchSide.RIGHT, 24f, CalibrationOffset.ZERO, excluded) {
+                val inset = it.shortTapInset(24f, area, windows)
+                inset != null && WindowSafetyPolicy.isTapUnobstructed(it, windows, inset, excluded)
+            }
+        val down = TapPoint(611f, 18f)
+        val up = TapPoint(612f, 25f)
+        assertEquals(2, requireNotNull(route(down, up)).taps.size)
+        assertEquals(2, requireNotNull(route(up, down)).taps.size)
+        assertNull(route(down, up, null))
+        assertNull(route(down, up, visible.copy(top = 20)))
+        assertNull(route(up, down, visible.copy(top = 20)))
+        assertNull(route(TapPoint(100f, 18f), up))
+        assertNull(route(down, up, windows = listOf(apps[0].copy(touchableRegion = null), apps[1])))
+        assertNull(route(down, up, windows = listOf(apps[0], apps[1].copy(touchableRegion = null))))
+        val gap = apps[0].copy(touchableRegion = listOf(a.bounds.copy(bottom = 17), a.bounds.copy(top = 20)))
+        assertNull(route(down, up, windows = listOf(gap, apps[1])))
+        for (x in listOf(101, 611)) {
+            val block = ScreenRect(x, 17, x + 1, 20)
+            val overlay = ObservedWindow(WindowLayer.SYSTEM, null, block, windowId = 77, zOrder = 10)
+            assertNull(route(down, up, windows = apps + overlay))
+            assertNull(route(up, down, windows = apps + overlay))
+            assertNull(route(down, up, excluded = listOf(block)))
+        }
+        val rounded = TapPoint(611f, 479.7f)
+        assertNull(route(rounded, rounded, visible.copy(bottom = 480)))
+        assertTrue(layout.contactBoundary(down, TouchSide.RIGHT, 24f, CalibrationOffset.ZERO) is ContactBoundary.Margin)
+        assertTrue(layout.shortTapBoundary(down, TouchSide.RIGHT, 24f, CalibrationOffset(-0.17f, 0f))
+            is ContactBoundary.Margin)
+    }
+
     @Test fun checksRealPixelAndRawPointOnEachEdge() {
         for (point in listOf(TapPoint(20f, 250f), TapPoint(580f, 250f),
             TapPoint(100f, 20f), TapPoint(100f, 480f), TapPoint(100f, 475.8f))) {

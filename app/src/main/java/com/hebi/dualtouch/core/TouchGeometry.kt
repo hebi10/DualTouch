@@ -76,6 +76,7 @@ data class SplitWorkArea(
     val display: ScreenRect,
     val usable: ScreenRect,
     val tolerancePx: Int,
+    val edgeTapArea: ScreenRect = usable,
 ) {
     private fun nearEdge(position: Int, outer: Int, inner: Int): Boolean =
         position in min(outer, inner) - tolerancePx..max(outer, inner) + tolerancePx

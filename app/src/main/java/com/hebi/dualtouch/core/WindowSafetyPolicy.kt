@@ -43,21 +43,27 @@ private inline fun ScreenRect.forEachGap(region: List<ScreenRect>, visit: (Scree
     }
 }
 
-// A matching pair can remove a *layout* obstruction only. Its full touch regions
-// stay in the snapshot, in the input checks and in the exclusions for this contact.
-internal fun SplitWorkArea.hasPairedHandles(
+// This can only remove a layout obstruction. The full regions remain excluded from input.
+internal fun SplitWorkArea.matchesSplitHandles(
     panes: List<ObservedWindow>, handles: List<ObservedWindow>, windows: List<ObservedWindow>,
+    pairedPlayStrips: Boolean = false,
 ): Boolean {
-    if (panes.size != 2 || handles.size != 2 || display.intersection(usable) != usable) return false
+    if (panes.size != 2 || handles.size !in 1..2 || display.intersection(usable) != usable) return false
     val ordered = panes.sortedBy { it.bounds.left }
     if (!supports(ordered[0].bounds, ordered[1].bounds, SplitOrientation.HORIZONTAL)) return false
-    val (first, second) = handles
-    if (first.layer != second.layer || first.bounds.width != second.bounds.width ||
-        first.bounds.height != second.bounds.height) return false
+    // A focus handoff can leave one grip or vertically stagger the two. Only
+    // the independently proven pair of Play strips in THIS read permits that.
+    val first = handles.first()
+    val handoff = pairedPlayStrips && first.layer == WindowLayer.WINDOW_CONTROL
+    if (handles.size == 1 && !handoff) return false
+    if (handles.any { it.layer != first.layer || it.bounds.width != first.bounds.width ||
+            it.bounds.height != first.bounds.height }) return false
+    val coveredPanes = if (handles.size == 2) ordered else ordered.filter { it.bounds.overlaps(first.bounds) }
+    if (coveredPanes.size != handles.size) return false
 
     val inset = tolerancePx // 24dp, rounded down just like the existing edge checks
     val slack = inset / 12 // 2dp
-    return ordered.zip(handles.sortedBy { it.bounds.left }).all { (pane, handle) ->
+    return coveredPanes.zip(handles.sortedBy { it.bounds.left }).all { (pane, handle) ->
         val box = handle.bounds
         val visible = pane.bounds.intersection(usable) ?: return@all false
         val app = pane.verifiedTouchableRegion ?: return@all false
@@ -73,10 +79,9 @@ internal fun SplitWorkArea.hasPairedHandles(
         if (!inner.isValid) return@all false
         when (handle.layer) {
             WindowLayer.WINDOW_CONTROL -> {
-                // Detached, aligned grip (about 95 x 25dp). Never extend the
-                // ordinary edge rule to a lone control, a central menu or a clipped region.
+                // Detached grip (about 95 x 25dp), at most one per pane.
                 val below = inner.copy(top = max(inner.top, box.bottom))
-                handle.platformType == 7 && box.top == first.bounds.top &&
+                handle.platformType == 7 && (handoff || box.top == first.bounds.top) &&
                     box.width in (4 * inset - slack)..(4 * inset) && box.width <= visible.width / 3 &&
                     box.height in inset..(inset + slack) &&
                     box.left > visible.left && box.right < visible.right && box.top > visible.top &&
@@ -395,7 +400,7 @@ data class ObservedWindow(
 
     internal fun windowControlBlock(
         targets: List<ObservedWindow>, workArea: SplitWorkArea, windows: List<ObservedWindow>,
-        diagnosticPair: WindowPair? = null,
+        diagnosticPair: WindowPair? = null, pairedPlayStrips: Boolean = false,
     ): WindowControlBlock? {
         val region = verifiedTouchableRegion ?: return WindowControlBlock(WindowControlBlockReason.CONTROL_REGION)
         if (focused) return WindowControlBlock(WindowControlBlockReason.FOCUSED)
@@ -428,8 +433,8 @@ data class ObservedWindow(
             if (covered.isEmpty()) continue
             val box = covered.envelope()
             if (box.isCompactEdgeHandle(visible, inset)) continue
-            if (box.top > visible.top && workArea.hasPairedHandles(
-                    targets, windows.filter { it.layer == WindowLayer.WINDOW_CONTROL }, windows,
+            if (box.top > visible.top && workArea.matchesSplitHandles(
+                    targets, windows.filter { it.layer == WindowLayer.WINDOW_CONTROL }, windows, pairedPlayStrips,
                 )) continue
             // A single continuous caption can occupy the top edge.
             if (box.top == visible.top && box.width == visible.width && box.height <= 2 * inset &&

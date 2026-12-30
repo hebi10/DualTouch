@@ -403,7 +403,25 @@ private fun verifyRouting(
     check(edge.panes.first().touches.downMs == edge.panes.last().touches.downMs &&
         edge.panes.first().touches.upMs == edge.panes.last().touches.upMs)
     observations.put(JSONObject().put("routing_verified", "quick-margin"))
-    return edge
+
+    // Same 20dp distance as the skipped divider tap, this time on the outer edge.
+    // Only one pane has a button there. Both must receive one simultaneous contact.
+    val outerX = a.left + 40
+    val peerX = b.left + (outerX - a.left) * b.width() / a.width()
+    check(area.contains(outerX, y) != shifted.contains(peerX, projectedY))
+    check(b.contains(peerX, projectedY) && !initial.thumb.contains(peerX, projectedY))
+    val (outerAt, outer) = tap("outer", outerX, y)
+    val button = if (area.contains(outerX, y)) 0 else 1
+    outer.panes[button].verifyTapCount(edge.panes[button], 1, outerAt)
+    val other = outer.panes[1 - button]
+    val prior = edge.panes[1 - button]
+    check(other.copy(touches = prior.touches) == prior)
+    check(other.touches.downs == prior.touches.downs + 1 && other.touches.ups == prior.touches.ups + 1 &&
+        other.touches.invalid == 0L)
+    val tapped = outer.panes[button].touches
+    check(tapped.downMs == other.touches.downMs && tapped.upMs == other.touches.upMs)
+    observations.put(JSONObject().put("routing_verified", "outer"))
+    return outer
 }
 
 private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long) {
