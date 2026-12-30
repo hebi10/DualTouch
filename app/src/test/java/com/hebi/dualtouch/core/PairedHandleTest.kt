@@ -414,6 +414,53 @@ class PairedHandleTest {
         }
     }
 
+    @Test fun firstTouchKeepsTheSamsungGestureStripEvenIfItVanishesBeforeRelease() {
+        val strip = ScreenRect(1905, 300, 1968, 900)
+        for (z in listOf(1, 9)) {
+            val gesture = resolve(raw.at(strip).copy(zOrder = z), pkg = SAMSUNG_GESTURE_PACKAGE)
+            assertTrue(gesture.samsungChromeOwner)
+            checkDisappearingEdge(panes + gesture)
+        }
+    }
+
+    @Test fun anExposedSystemStripCannotTurnIntoAMenuTapWhenTheAppRegionExpands() {
+        val gap = ScreenRect(1905, 300, 1968, 900)
+        val pane = panes.last()
+        val box = pane.bounds
+        val clipped = pane.copy(touchableRegion = listOf(
+            box.copy(bottom = gap.top), box.copy(top = gap.bottom),
+            ScreenRect(box.left, gap.top, gap.left, gap.bottom),
+        ))
+        val system = ObservedWindow(WindowLayer.SYSTEM, null, gap, windowId = 72,
+            zOrder = 1, touchableRegion = listOf(gap))
+        checkDisappearingEdge(listOf(panes.first(), clipped, system))
+    }
+
+    @Test fun missingInitialTouchableRegionDoesNotGrantTheNarrowerMarginOnRelease() {
+        val unknown = panes.last().copy(touchableRegion = null)
+        checkDisappearingEdge(listOf(panes.first(), unknown), adjacentX = 1800f)
+    }
+
+    private fun checkDisappearingEdge(windows: List<ObservedWindow>, adjacentX: Float = 1928f) {
+        val work = area.copy(edgeTapArea = display)
+        val start = assessConnection(ConnectionStage.START, windows, controller, work, approval, 8, false)
+        val layout = AppPairPolicy.verifyRunning(windows, controller, work, approval, layoutOnly = true)
+        val fresh = AppPairPolicy.verifyRunning(panes, controller, work, approval, layoutOnly = false)
+        assertTrue(fresh.allowed)
+        fun reachable(p: TapPoint, masks: List<ScreenRect>) =
+            pair.checkedShortTap(p, p, TouchSide.RIGHT, 63f, CalibrationOffset.ZERO, masks) {
+                it.shortTapInset(63f, work.edgeTapArea, panes) != null
+            }
+        val covered = TapPoint(1928f, 500f)
+        assertNotNull(reachable(covered, fresh.excludedEdges))
+        for (initial in listOf(start, layout)) {
+            assertEquals(SafetyIssue.NONE, initial.issue)
+            val pinned = requireNotNull(initial.excludedEdges.includingExclusions(fresh.excludedEdges))
+            assertNull(reachable(covered, pinned))
+            assertNotNull(reachable(TapPoint(adjacentX, 1100f), pinned))
+        }
+    }
+
     @Test fun theExposedPartOfALowerWindowCannotBecomeAnAppTapWhenTheGapCloses() {
         val pane = panes.first()
         val box = pane.bounds
