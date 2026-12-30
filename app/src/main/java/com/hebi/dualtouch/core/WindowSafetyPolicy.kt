@@ -19,22 +19,27 @@ internal fun List<ScreenRect>.envelope() = ScreenRect(
 internal fun SplitWorkArea.launcherInterior() = usable.insetBy(2 * tolerancePx)
 
 internal fun ScreenRect.isCoveredBy(region: List<ScreenRect>): Boolean {
+    forEachGap(region) { return false }
+    return true
+}
+
+// Between consecutive rectangle edges, the contributing rectangles never change.
+// Report just the exposed pieces, even when a single lower window spans both panes.
+private inline fun ScreenRect.forEachGap(region: List<ScreenRect>, visit: (ScreenRect) -> Unit) {
     val fragments = region.mapNotNull { intersection(it) }
-    if (this in fragments) return true
-    if (fragments.isEmpty()) return false
-    // Between consecutive rectangle edges, the contributing rectangles never change.
+    if (this in fragments) return
+    if (fragments.isEmpty()) return visit(this)
     val edges = (fragments.flatMap { listOf(it.left, it.right) } + left + right).distinct().sorted()
     val byTop = fragments.sortedBy { it.top }
-    return edges.zipWithNext().all { (start, end) ->
+    for ((start, end) in edges.zipWithNext()) {
         var coveredTo = top
         for (fragment in byTop) {
-            if (fragment.top > coveredTo) break
-            if (fragment.left <= start && fragment.right >= end) {
-                coveredTo = max(coveredTo, fragment.bottom)
-            }
+            if (fragment.left > start || fragment.right < end) continue
+            if (fragment.top > coveredTo) visit(ScreenRect(start, coveredTo, end, fragment.top))
+            coveredTo = max(coveredTo, fragment.bottom)
             if (coveredTo == bottom) break
         }
-        coveredTo == bottom
+        if (coveredTo < bottom) visit(ScreenRect(start, coveredTo, end, bottom))
     }
 }
 
@@ -632,13 +637,56 @@ object WindowSafetyPolicy {
     // turn a covered DOWN into a new app tap when the finger is released.
     internal fun acceptedPair(
         pair: WindowPair, apps: List<ObservedWindow>, windows: List<ObservedWindow>,
+        runningArea: SplitWorkArea? = null,
     ): SafetyAssessment {
+        // Only after approval. Keep the actual regions in the snapshot for hit testing,
+        // and pin their intersections for the contact even if an overlay disappears.
+        val masks = mutableListOf<ScreenRect>()
+        if (runningArea != null) {
+            val covers = windows.filter { it.layer == WindowLayer.OTHER }
+            if (covers.any { it.focused }) return SafetyAssessment(null, SafetyIssue.NO_FOCUSED_TARGET)
+            if (covers.any { it.pictureInPicture }) return SafetyAssessment(null, SafetyIssue.PICTURE_IN_PICTURE)
+            if (covers.any { it.displayId != pair.left.displayId }) {
+                return SafetyAssessment(null, SafetyIssue.DIFFERENT_DISPLAY)
+            }
+            if (covers.any { it.windowId == pair.left.windowId || it.windowId == pair.right.windowId }) {
+                return SafetyAssessment(null, SafetyIssue.PAIR_CHANGED)
+            }
+            if (covers.isNotEmpty() && (covers.any { it.verifiedTouchableRegion == null } ||
+                    apps.any { it.verifiedTouchableRegion == null })) {
+                // Do not defer an unknown hit region like a slow focus read during handoff.
+                return SafetyAssessment(null, SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE)
+            }
+            for (pane in apps) {
+                // Apply the system popup limit to all exposed fragments together.
+                val first = masks.size
+                for (cover in covers) {
+                    // A side gesture strip can intercept input even below the app layer.
+                    val coveredBy = if (cover.zOrder < pane.zOrder && !cover.isOuterGestureStrip(runningArea)) {
+                        requireNotNull(pane.verifiedTouchableRegion)
+                    } else emptyList()
+                    for (part in requireNotNull(cover.verifiedTouchableRegion)) {
+                        val overlap = part.intersection(pane.bounds) ?: continue
+                        overlap.forEachGap(coveredBy) { gap ->
+                            masks.add(gap)
+                            if (masks.size > MAX_CONTACT_EXCLUSIONS) {
+                                return SafetyAssessment(null, SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE)
+                            }
+                        }
+                    }
+                }
+                val area = masks.subList(first, masks.size).sumOf { it.width.toLong() * it.height }
+                if (area >= pane.bounds.width.toLong() * pane.bounds.height / 5) {
+                    return SafetyAssessment(null, SafetyIssue.TAP_OBSTRUCTED)
+                }
+            }
+        }
         val edges = windows.filter {
             it.layer == WindowLayer.WINDOW_CONTROL ||
                 (it.layer == WindowLayer.APPLICATION && it !in apps) ||
-                (it.samsungChromeOwner && (it.packageName == SAMSUNG_LAUNCHER_PACKAGE ||
+                (runningArea == null && it.samsungChromeOwner && (it.packageName == SAMSUNG_LAUNCHER_PACKAGE ||
                     it.packageName == SAMSUNG_GAME_BOOSTER_PACKAGE))
-        }.flatMap { cover ->
+        }.flatMapTo(masks) { cover ->
             apps.filter { it.displayId == cover.displayId && it.zOrder <= cover.zOrder }.flatMap { pane ->
                 cover.verifiedTouchableRegion.orEmpty().mapNotNull { it.intersection(pane.bounds) }
             }
