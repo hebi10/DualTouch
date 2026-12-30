@@ -522,6 +522,16 @@ object AppPairPolicy {
     ): SafetyAssessment = verify(windows, controllerPackage, workArea, approval, requireInputTree = false,
         describeBlockers = describeBlockers)
 
+    // The service checks layout on a window event and input before sending either stroke.
+    internal fun verifyRunning(
+        windows: List<ObservedWindow>,
+        controllerPackage: String,
+        workArea: SplitWorkArea,
+        approval: AppPairApproval?,
+        layoutOnly: Boolean,
+    ): SafetyAssessment = verify(windows, controllerPackage, workArea, approval,
+        requireInputTree = !layoutOnly, describeBlockers = false)
+
     private fun verify(
         windows: List<ObservedWindow>,
         controllerPackage: String,

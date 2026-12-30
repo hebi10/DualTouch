@@ -211,6 +211,62 @@ class PairedHandleTest {
                         describe: Boolean = true) =
         window.resolveSamsungChrome(panes, area, unique, expired, describe) { rootId to pkg }
 
+    private fun running(windows: List<ObservedWindow>, layoutOnly: Boolean = false,
+                        approved: AppPairApproval? = approval) =
+        AppPairPolicy.verifyRunning(windows, controller, area, approved, layoutOnly)
+
+    @Test fun runningPairDoesNotNeedAnOwnerForADisjointHandleDuringHandoff() {
+        val windows = panes + strips + raw
+        assertEquals(SafetyIssue.UNKNOWN_WINDOW, AppPairPolicy.discover(windows, controller, area).issue)
+        for (layoutOnly in listOf(true, false)) {
+            val result = running(windows, layoutOnly)
+            assertEquals(SafetyIssue.NONE, result.issue)
+            assertEquals(pair, result.pair)
+            assertEquals(setOf(handle, strips[0].bounds, strips[1].bounds), result.excludedEdges.toSet())
+            val clear = WindowTap(pair.right, TapPoint(1400f, 500f))
+            assertTrue(WindowSafetyPolicy.isTapUnobstructed(clear, windows, 63f, result.excludedEdges))
+            val hit = clear.copy(point = TapPoint(1879.6f, 500f))
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(hit, panes, 63f, result.excludedEdges))
+            assertTrue(pair.contactBoundary(TapPoint(888f, 500f), TouchSide.LEFT, 63f,
+                CalibrationOffset.ZERO, result.excludedEdges) is ContactBoundary.Outside)
+        }
+    }
+
+    @Test fun runningPairPinsFragmentsOnBothPanesEvenAfterTheyDisappear() {
+        val a = ScreenRect(200, 400, 300, 480)
+        val b = ScreenRect(1300, 420, 1380, 510)
+        val frame = raw.copy(bounds = ScreenRect(200, 400, 1380, 510), touchableRegion = listOf(a, b))
+        val checked = running(panes + frame)
+        assertEquals(SafetyIssue.NONE, checked.issue)
+        assertEquals(listOf(a, b), checked.excludedEdges)
+        for (x in listOf(250f, 1350f)) {
+            val crossing = listOf(TapPoint(x, 300f), TapPoint(x, 600f))
+            assertFalse(crossing.clearSegments(checked.excludedEdges) { true })
+        }
+        val clear = listOf(TapPoint(400f, 450f), TapPoint(720f, 450f))
+        assertTrue(clear.clearSegments(checked.excludedEdges) { true })
+    }
+
+    @Test fun coordinatesNeverApproveANewPaneOrAnUnverifiedTarget() {
+        val windows = panes + raw
+        assertFalse(running(windows, approved = null).allowed)
+        assertFalse(running(windows, approved = approval.copy(rightWindowId = 36)).allowed)
+        assertFalse(running(windows, approved = approval.copy(leftPackage = "other.app")).allowed)
+        assertFalse(running(windows, approved = approval.copy(leftBounds = display)).allowed)
+        assertFalse(running(panes.drop(1) + raw).allowed)
+        for (bad in listOf(raw.copy(focused = true), raw.copy(pictureInPicture = true),
+            raw.copy(displayId = 1), raw.copy(touchableRegion = null), raw.at(display),
+            raw.copy(touchableRegion = listOf(handle.copy(top = 421))),
+            raw.copy(layer = WindowLayer.ACCESSIBILITY), raw.copy(layer = WindowLayer.INPUT_METHOD))) {
+            assertFalse(running(panes + bad, layoutOnly = true).allowed)
+            assertFalse(running(panes + bad).allowed)
+        }
+        assertFalse(running(panes + raw + strips.first()).allowed)
+        assertFalse(running(panes.map { it.copy(focused = false) } + raw).allowed)
+        val sensitive = panes.first().copy(inputInspection = InputInspection.SENSITIVE)
+        assertEquals(SafetyIssue.SENSITIVE_INPUT, running(listOf(sensitive, panes.last(), raw)).issue)
+    }
+
     @Test fun gameBoosterBesidePlayStripsLeavesOnlyTheTwoApprovedPanes() {
         for (stage in ConnectionStage.entries) {
             val reported = panes + strips
