@@ -27,6 +27,23 @@ class PairedGestureTest {
         assertEquals(75L, tapDuration(paired = false))
     }
 
+    @Test fun onlyTheFirstIdleReadAfterRestoringAPairCanRecoverFromASlowRedraw() {
+        val refresh = PostPairRefresh()
+        for (step in TapProgress.entries) {
+            refresh.restored(step, 1000L)
+            // A passive read began 287ms after the completed list drag.
+            assertEquals(step == TapProgress.PAIRED_SUBMITTED, refresh.take(1287L, 500L))
+            assertFalse(refresh.take(1290L, 500L))
+        }
+        refresh.restored(TapProgress.PAIRED_SUBMITTED, 1000L)
+        refresh.clear() // new contact or capture disabled
+        assertFalse(refresh.take(1001L, 500L))
+        refresh.restored(TapProgress.PAIRED_SUBMITTED, 1000L)
+        assertFalse(refresh.take(1500L, 500L))
+        refresh.restored(null, 1500L) // a fresh check never grants another one
+        assertFalse(refresh.take(1501L, 500L))
+    }
+
     @Test fun onlyACompletedPairCanRequestOneFreshCaptureCheckAfterTimeout() {
         val timeout = SafetyIssue.INPUT_INSPECTION_TIMEOUT
         val submitted = TapProgress.PAIRED_SUBMITTED

@@ -162,6 +162,24 @@ internal enum class TapProgress(val interruptionNotice: String) {
     REPLICA_SUBMITTED("직접 탭 전송은 끝났습니다. 자동 탭 결과는 상대 앱에서 확인해 주세요."),
 }
 
+// A paired drag can complete and restore capture before the apps finish redrawing.
+// Keep the first idle check eligible for the same one-time timeout handling as a tap.
+internal class PostPairRefresh {
+    private var restoredAt: Long? = null
+
+    fun restored(step: TapProgress?, now: Long) {
+        restoredAt = now.takeIf { step == TapProgress.PAIRED_SUBMITTED }
+    }
+
+    fun clear() { restoredAt = null }
+
+    fun take(now: Long, budget: Long): Boolean {
+        val start = restoredAt ?: return false
+        clear()
+        return now >= start && now - start < budget
+    }
+}
+
 // Only the success callback has a completed step. A new capture check receives
 // no step, so another timeout always suspends input. Never retry a gesture.
 internal fun TapProgress?.canRecheckCapture(issue: SafetyIssue, capturing: Boolean, running: Boolean) =

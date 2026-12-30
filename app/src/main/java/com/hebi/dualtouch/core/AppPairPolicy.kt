@@ -288,7 +288,7 @@ object AppPairPolicy {
         }
     }
 
-    private sealed interface SplitSelection {
+    internal sealed interface SplitSelection {
         data class Selected(val apps: List<ObservedWindow>, val pairedPlayStrips: Boolean = false) : SplitSelection
         data class Rejected(
             val reason: ExtraAppWindowBlockReason,
@@ -300,8 +300,11 @@ object AppPairPolicy {
         reportedApps: List<ObservedWindow>,
         windows: List<ObservedWindow>,
         workArea: SplitWorkArea,
-    ): List<ObservedWindow>? =
-        (resolveSplitAppWindows(reportedApps, windows, workArea) as? SplitSelection.Selected)?.apps
+    ): List<ObservedWindow>? = selectedSplit(reportedApps, windows, workArea)?.apps
+
+    internal fun selectedSplit(
+        reportedApps: List<ObservedWindow>, windows: List<ObservedWindow>, workArea: SplitWorkArea,
+    ): SplitSelection.Selected? = resolveSplitAppWindows(reportedApps, windows, workArea) as? SplitSelection.Selected
 
     // Resolve a unique split before treating any same-owner app window as auxiliary.
     // Focus or a higher layer alone cannot prove which window is the split app.

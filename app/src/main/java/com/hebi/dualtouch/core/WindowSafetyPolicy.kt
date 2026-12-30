@@ -72,8 +72,16 @@ internal fun SplitWorkArea.matchesSplitHandles(
             pane.windowId < 0 || handle.windowId < 0 ||
             windows.count { it.windowId == pane.windowId } != 1 ||
             windows.count { it.windowId == handle.windowId } != 1 ||
-            handle.verifiedTouchableRegion?.singleOrNull() != box || box.intersection(visible) != box
+            handle.verifiedTouchableRegion?.singleOrNull() != box
         ) return@all false
+        if (box.intersection(visible) != box) {
+            // A right-side camera must not hide a separately verified Play strip
+            // above or below it. Neither the strip nor the cutout can receive input.
+            if (handle.layer != WindowLayer.APPLICATION || box.right <= usable.right ||
+                box.intersection(pane.bounds) != box || edgeTapArea?.intersection(box) != box ||
+                cutoutBounds.none { it.right == display.right } || cutoutBounds.any { it.overlaps(box) }
+            ) return@all false
+        }
 
         val inner = visible.insetBy(2 * inset)
         if (!inner.isValid) return@all false

@@ -100,6 +100,42 @@ class PairedHandleTest {
         blocked(panes + strips + left + flush.at(flush.bounds.copy(bottom = 560)))
     }
 
+    @Test fun pairedPlayStripsBesideASideCutoutStillProveTheGameLayout() {
+        val windows = panes + strips + controls.first()
+        val camera = ScreenRect(1888, 1000, 1968, 1080)
+        val side = area.copy(usable = display.copy(right = camera.left))
+        val work = side.withTapArea(display, listOf(camera))
+        val expected = (strips + controls.first()).map { it.bounds }.toSet() + camera
+        val start = assessConnection(ConnectionStage.START, windows, controller, work, approval, 8, false)
+        val active = AppPairPolicy.verifyRunning(windows, controller, work, approval, layoutOnly = true)
+        for (read in listOf(start, active)) {
+            assertEquals(SafetyIssue.NONE, read.issue)
+            assertEquals(pair, read.pair)
+            assertEquals(expected, read.excludedEdges.toSet())
+        }
+        for (invalid in listOf(side.withTapArea(display, emptyList()),
+                side.withTapArea(display.copy(right = 1940), listOf(camera)),
+                side.withTapArea(display, listOf(camera.copy(top = 600, bottom = 680))))) {
+            assertFalse(AppPairPolicy.select(windows, controller, invalid).allowed)
+        }
+    }
+
+    @Test fun menuRemovalMayWaitWithOneVerifiedGripButStillRequiresAFreshStartCheck() {
+        val grip = controls.first()
+        val split = panes + strips + grip
+        val menu = ObservedWindow(WindowLayer.ACCESSIBILITY, null, ScreenRect(1300, 500, 1650, 1200),
+            windowId = 33, zOrder = 10)
+        fun canWait(windows: List<ObservedWindow>) = mayAwaitMenuRemoval(windows, controller, approval, area)
+        assertTrue(canWait(split + menu))
+        assertFalse(canWait(split + menu.copy(packageName = "foreign")))
+        assertFalse(canWait(panes + grip + menu))
+        assertFalse(canWait(panes + strips + grip.at(grip.bounds.copy(bottom = 560)) + menu))
+        assertFalse(canWait(split))
+        assertEquals(SafetyIssue.ACCESSIBILITY_OVERLAY,
+            assessConnection(ConnectionStage.START, split + menu, controller, area, approval, 8, false).issue)
+        assertTrue(assessConnection(ConnectionStage.START, split, controller, area, approval, 8, false).allowed)
+    }
+
     @Test fun onlyTheActualCameraHoleBlocksTheTopRowInImmersiveMode() {
         val camera = ScreenRect(1450, 0, 1520, 80)
         val cutout = area.copy(usable = display.copy(top = 80))

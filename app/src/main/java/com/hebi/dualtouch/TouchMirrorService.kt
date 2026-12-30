@@ -59,6 +59,7 @@ import com.hebi.dualtouch.core.RunSession
 import com.hebi.dualtouch.core.ReplayPlan
 import com.hebi.dualtouch.core.focusFirst
 import com.hebi.dualtouch.core.tapDuration
+import com.hebi.dualtouch.core.PostPairRefresh
 import com.hebi.dualtouch.core.canRecheckCapture
 import com.hebi.dualtouch.core.ReplicaStep
 import com.hebi.dualtouch.core.DispatchPermission
@@ -202,6 +203,7 @@ class TouchMirrorService : AccessibilityService() {
     // Only read the pair on this worker. The service thread owns authorization and input.
     private var searchWorker: Handler? = null
     private var pendingApproval: ApprovalRead? = null
+    private val postPairRefresh = PostPairRefresh()
     private var postTapRefreshAt: Long? = null
     private val listeningAfterTap get() = postTapRefreshAt != null
     private val contentRefresh = Runnable { checkActiveWindows() }
@@ -1219,6 +1221,7 @@ class TouchMirrorService : AccessibilityService() {
             return
         }
         val down = event.actionMasked == MotionEvent.ACTION_DOWN
+        if (down) postPairRefresh.clear()
         if (down && (tapStart != null || contact != null || event.downTime < captureStartedAt || event.eventTime < event.downTime)) {
             stop("이전 입력과 겹치는 터치로 중지했습니다. 다시 실행해 주세요.")
             return
@@ -2136,7 +2139,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         if (accepted) {
             playback?.started()
-            if (submitted == TapProgress.PAIRED_SUBMITTED && drag == null) sourceSubmittedAt = now
+            if (submitted == TapProgress.PAIRED_SUBMITTED && drag == null) sourceSubmittedAt = submitAt
             if (tapProgress != null) tapProgress = submitted
         } else {
             logDispatchBlock(if (drag == null) "tap" else "drag", "ANDROID_REJECTED")
@@ -2221,7 +2224,9 @@ class TouchMirrorService : AccessibilityService() {
         completed: TapProgress? = null,
     ) {
         if (!armed || dispatching) return
-        val idleAfterTap = listeningAfterTap && contact == null && tapStart == null
+        val afterRestore = postPairRefresh.take(SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS)
+        val idleAfterPair = (listeningAfterTap || (afterRestore && capturing && !refreshLayout)) &&
+            contact == null && tapStart == null && !nextTap.occupied && pendingDrag == null
         postTapRefreshAt = null
         if (gestureFlight.pending) {
             setCapture(false)
@@ -2243,7 +2248,7 @@ class TouchMirrorService : AccessibilityService() {
             // Apply the same one-read recovery to an idle refresh after paired UP.
             // Drop capture first. A partial physical contact never crosses this boundary.
             var step = completed
-            if (idleAfterTap && assessment.issue == SafetyIssue.INPUT_INSPECTION_TIMEOUT) {
+            if (idleAfterPair && assessment.issue == SafetyIssue.INPUT_INSPECTION_TIMEOUT) {
                 if (!setCapture(false)) return
                 step = TapProgress.PAIRED_SUBMITTED
             }
@@ -2284,6 +2289,7 @@ class TouchMirrorService : AccessibilityService() {
             calibration.setPair(pair)
             val capture = thumbRunning && !menuPaused && overlay?.isCalibrating != true
             if (!setCapture(capture, assessment.excludedEdges)) return
+            if (capture) postPairRefresh.restored(completed, SystemClock.uptimeMillis())
             statusText = when {
                 overlay?.isCalibrating == true ->
                     "영점 편집 중 · 직접 기준점과 자동 기준점 정렬"
@@ -2785,7 +2791,10 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun setCapture(enabled: Boolean, edges: List<ScreenRect> = emptyList()): Boolean {
         if (captureFaulted) return false
-        if (!enabled) postTapRefreshAt = null
+        if (!enabled) {
+            postTapRefreshAt = null
+            postPairRefresh.clear()
+        }
         if (enabled && stopNotice != null) clearStopNotice()
         if (enabled && (gestureFlight.pending || !checkCaptureConditions(dispatchGeneration.current()))) return false
         if (enabled && capturing && captureEdges != edges) {
