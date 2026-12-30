@@ -383,6 +383,24 @@ class PairedHandleTest {
         assertEquals(2, route(1928f, 2144f)?.taps?.size)
         assertEquals(2, route(1928f, 40f)?.taps?.size)
         assertEquals(1, route(40f, 40f)?.taps?.size)
+        // Fold dimensions at the outermost pixels, including a handle on only the mapped pane.
+        assertEquals(listOf(TapPoint(1967f, 2183f), TapPoint(975f, 2183f)),
+            route(1967f, 2183f)?.taps?.map { it.point.gesturePixel() })
+        // Sample the resource and menu rows across the right pane, including the + and More corners.
+        for (x in listOf(1000f, 1100f, 1330f, 1500f, 1730f, 1936f)) {
+            for (y in listOf(10f, 32f, 2150f, 2180f)) {
+                assertEquals(listOf(TapPoint(x, y), TapPoint(x - 992f, y)),
+                    route(x, y)?.taps?.map { it.point.gesturePixel() })
+            }
+        }
+        assertNull(route(1470f, 104f)) // actual split control
+        assertEquals(2, route(1964f, 4f)?.taps?.size)
+        assertEquals(2, route(996f, 4f)?.taps?.size)
+        assertNull(route(1964f, 600f))
+        assertNull(route(1964f, 840f))
+        assertNull(route(1964f, 947f, 955f))
+        assertEquals(2, route(1964f, 955f)?.taps?.size)
+        assertEquals(1, route(4f, 4f)?.taps?.size)
     }
 
     @Test fun aFullRecheckAfterACoveredPointMustRejectRealWindowOrInputChanges() {
