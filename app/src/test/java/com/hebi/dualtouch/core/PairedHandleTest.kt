@@ -55,6 +55,154 @@ class PairedHandleTest {
         assertFalse(AppPairPolicy.verify(windows, controller, area, null).allowed)
     }
 
+    @Test fun gameSplitCanChangeFocusWithOnlyOneDetachedGripOrTwoAtDifferentHeights() {
+        val (left, right) = controls
+        val shifted = right.at(right.bounds.copy(top = 104, bottom = 170))
+        for (grips in listOf(listOf(left), listOf(right), listOf(left, shifted))) {
+            for (focus in 0..1) {
+                val apps = panes.mapIndexed { i, pane -> pane.copy(focused = i == focus) }
+                val windows = (apps + strips + grips).reversed()
+                val exclusions = (grips + strips).map { it.bounds }.toSet()
+                for (stage in ConnectionStage.entries) {
+                    val result = assessConnection(stage, windows, controller, area,
+                        if (stage.requiresInputCheck) approval else null, 8, false)
+                    assertEquals(stage.name, SafetyIssue.NONE, result.issue)
+                    assertEquals(pair, result.pair)
+                    assertEquals(exclusions, result.excludedEdges.toSet())
+                }
+                for (layoutOnly in listOf(true, false)) {
+                    val result = running(windows, layoutOnly)
+                    assertEquals(SafetyIssue.NONE, result.issue)
+                    assertEquals(pair, result.pair)
+                    assertEquals(exclusions, result.excludedEdges.toSet())
+                }
+                val captured = running(windows).excludedEdges
+                fun routed(x: Float) = pair.contactBoundary(TapPoint(x, 400f), TouchSide.RIGHT,
+                    63f, CalibrationOffset.ZERO, captured) as ContactBoundary.Accept
+                assertEquals(listOf(pair.right, pair.left), routed(1400f).taps.map { it.window })
+                assertEquals(listOf(pair.left), routed(408f).taps.map { it.window })
+                val hit = WindowTap(if (grips.first() == left) pair.left else pair.right,
+                    TapPoint(grips.first().bounds.left - 0.4f, 120f))
+                assertFalse(WindowSafetyPolicy.isTapUnobstructed(hit, windows, 63f))
+                assertFalse(WindowSafetyPolicy.isTapUnobstructed(hit, apps, 63f, captured))
+            }
+        }
+    }
+
+    @Test fun oneGripCanReachTheTopWhileTheOtherIsStillDetached() {
+        val (left, right) = controls
+        val flush = right.at(right.bounds.copy(top = 0, bottom = 66))
+        val windows = panes + strips + left + flush
+        val result = running(windows)
+        assertEquals(SafetyIssue.NONE, result.issue)
+        assertEquals((strips + left + flush).map { it.bounds }.toSet(), result.excludedEdges.toSet())
+        blocked(panes + left + flush)
+        blocked(panes + strips + left + flush.at(flush.bounds.copy(bottom = 560)))
+    }
+
+    @Test fun pairedPlayStripsBesideASideCutoutStillProveTheGameLayout() {
+        val windows = panes + strips + controls.first()
+        val camera = ScreenRect(1888, 1000, 1968, 1080)
+        val side = area.copy(usable = display.copy(right = camera.left))
+        val work = side.withTapArea(display, listOf(camera))
+        val expected = (strips + controls.first()).map { it.bounds }.toSet() + camera
+        val start = assessConnection(ConnectionStage.START, windows, controller, work, approval, 8, false)
+        val active = AppPairPolicy.verifyRunning(windows, controller, work, approval, layoutOnly = true)
+        for (read in listOf(start, active)) {
+            assertEquals(SafetyIssue.NONE, read.issue)
+            assertEquals(pair, read.pair)
+            assertEquals(expected, read.excludedEdges.toSet())
+        }
+        for (invalid in listOf(side.withTapArea(display, emptyList()),
+                side.withTapArea(display.copy(right = 1940), listOf(camera)),
+                side.withTapArea(display, listOf(camera.copy(top = 600, bottom = 680))))) {
+            assertFalse(AppPairPolicy.select(windows, controller, invalid).allowed)
+        }
+    }
+
+    @Test fun menuRemovalMayWaitWithOneVerifiedGripButStillRequiresAFreshStartCheck() {
+        val grip = controls.first()
+        val split = panes + strips + grip
+        val menu = ObservedWindow(WindowLayer.ACCESSIBILITY, null, ScreenRect(1300, 500, 1650, 1200),
+            windowId = 33, zOrder = 10)
+        fun canWait(windows: List<ObservedWindow>) = mayAwaitMenuRemoval(windows, controller, approval, area)
+        assertTrue(canWait(split + menu))
+        assertFalse(canWait(split + menu.copy(packageName = "foreign")))
+        assertFalse(canWait(panes + grip + menu))
+        assertFalse(canWait(panes + strips + grip.at(grip.bounds.copy(bottom = 560)) + menu))
+        assertFalse(canWait(split))
+        assertEquals(SafetyIssue.ACCESSIBILITY_OVERLAY,
+            assessConnection(ConnectionStage.START, split + menu, controller, area, approval, 8, false).issue)
+        assertTrue(assessConnection(ConnectionStage.START, split, controller, area, approval, 8, false).allowed)
+    }
+
+    @Test fun onlyTheActualCameraHoleBlocksTheTopRowInImmersiveMode() {
+        val camera = ScreenRect(1450, 0, 1520, 80)
+        val cutout = area.copy(usable = display.copy(top = 80))
+        val immersive = cutout.withTapArea(display, listOf(camera))
+        val top = TapPoint(1066f, 40f)
+        val hole = TapPoint(1480f, 40f)
+        fun canTap(work: SplitWorkArea, p: TapPoint): Boolean {
+            val start = assessConnection(ConnectionStage.START, panes, controller, work, approval, 8, false)
+            val active = AppPairPolicy.verifyRunning(panes, controller, work, approval, layoutOnly = true)
+            assertTrue(start.allowed && active.allowed)
+            assertEquals(start.excludedEdges, active.excludedEdges)
+            return pair.checkedShortTap(p, p, TouchSide.RIGHT, 63f, CalibrationOffset.ZERO, active.excludedEdges) {
+                it.shortTapInset(63f, work.edgeTapArea, panes) != null
+            } != null
+        }
+        assertTrue(canTap(immersive, top))
+        assertFalse(canTap(immersive, hole))
+        val peerCamera = ScreenRect(458, 0, 528, 80)
+        assertFalse(canTap(cutout.withTapArea(display, listOf(peerCamera)), hole))
+        assertFalse(canTap(cutout.withTapArea(display.copy(top = 60), listOf(camera)), top))
+        assertFalse(canTap(cutout.withTapArea(display, emptyList()), top))
+        assertFalse(canTap(cutout.withTapArea(display, listOf(camera.copy(top = 10))), top))
+    }
+
+    @Test fun startAndRunningChecksPinSystemWindowsAndInsetsAcrossAnImmersiveTransition() {
+        val bars = area.copy(edgeTapArea = display.copy(top = 60, bottom = 2124))
+        val box = ScreenRect(0, 360, 60, 600)
+        val control = ObservedWindow(WindowLayer.SYSTEM, null, box, windowId = 45,
+            zOrder = 10, touchableRegion = listOf(box))
+        val windows = panes + control
+        val start = assessConnection(ConnectionStage.START, windows, controller, bars, approval, 8, false)
+        val changed = AppPairPolicy.verifyRunning(windows, controller, bars, approval, layoutOnly = true)
+        val fresh = AppPairPolicy.verifyRunning(panes, controller, area.copy(edgeTapArea = display),
+            approval, layoutOnly = false)
+        assertTrue(fresh.allowed)
+        for (read in listOf(start, changed, AppPairPolicy.verifyRunning(windows, controller, bars, approval, false))) {
+            assertTrue(read.allowed)
+            val pinned = requireNotNull(read.excludedEdges.includingExclusions(fresh.excludedEdges))
+            for (p in listOf(TapPoint(74f, 40f), TapPoint(1066f, 40f), TapPoint(40f, 450f), TapPoint(1400f, 2150f))) {
+                assertTrue(pair.shortTapBoundary(p, TouchSide.RIGHT, 63f, CalibrationOffset.ZERO) is ContactBoundary.Accept)
+                assertNull(pair.checkedShortTap(p, p, TouchSide.RIGHT, 63f, CalibrationOffset.ZERO, pinned) { true })
+            }
+            val clear = TapPoint(40f, 750f)
+            assertNotNull(pair.checkedShortTap(clear, clear, TouchSide.RIGHT, 63f, CalibrationOffset.ZERO, pinned) { true })
+        }
+    }
+
+    @Test fun gameStripsCannotAuthorizeAnExpandedMenuOrUnverifiedControl() {
+        val base = panes + strips
+        val a = controls.first()
+        for (unsafe in listOf(a.copy(focused = true), a.copy(platformType = -1),
+            a.copy(windowId = strips.first().windowId), a.copy(touchableRegion = null),
+            a.copy(zOrder = panes.first().zOrder), a.copy(pictureInPicture = true),
+            a.at(a.bounds.copy(top = 500, bottom = 566)), a.at(a.bounds.copy(bottom = 550)),
+            a.at(a.bounds.copy(left = 25, right = 950)))) {
+            blocked(base + unsafe)
+            assertFalse(running(base + unsafe).allowed)
+        }
+        blocked(base + a + a.copy(windowId = 42))
+        blocked(panes + strips.first() + a)
+        blocked(panes + strips.map { it.copy(packageName = "other.app") } + a)
+        assertEquals(SafetyIssue.SENSITIVE_INPUT, running(base.map {
+            if (it == panes.first()) it.copy(inputInspection = InputInspection.SENSITIVE) else it
+        } + a).issue)
+        assertEquals(SafetyIssue.PAIR_CHANGED, running(base + a, approved = approval.copy(leftWindowId = 87)).issue)
+    }
+
     @Test fun matchingDetachedControlsExcludeTheirPixelsButLeaveBothPanesUsable() {
         checkConnection(controls)
         val across = listOf(TapPoint(250f, 120f), TapPoint(700f, 120f))
@@ -263,6 +411,53 @@ class PairedHandleTest {
             assertEquals(listOf(handle), result.excludedEdges)
             assertFalse(WindowSafetyPolicy.isTapUnobstructed(
                 WindowTap(pair.right, TapPoint(1885f, 500f)), panes + edge, 63f, result.excludedEdges))
+        }
+    }
+
+    @Test fun firstTouchKeepsTheSamsungGestureStripEvenIfItVanishesBeforeRelease() {
+        val strip = ScreenRect(1905, 300, 1968, 900)
+        for (z in listOf(1, 9)) {
+            val gesture = resolve(raw.at(strip).copy(zOrder = z), pkg = SAMSUNG_GESTURE_PACKAGE)
+            assertTrue(gesture.samsungChromeOwner)
+            checkDisappearingEdge(panes + gesture)
+        }
+    }
+
+    @Test fun anExposedSystemStripCannotTurnIntoAMenuTapWhenTheAppRegionExpands() {
+        val gap = ScreenRect(1905, 300, 1968, 900)
+        val pane = panes.last()
+        val box = pane.bounds
+        val clipped = pane.copy(touchableRegion = listOf(
+            box.copy(bottom = gap.top), box.copy(top = gap.bottom),
+            ScreenRect(box.left, gap.top, gap.left, gap.bottom),
+        ))
+        val system = ObservedWindow(WindowLayer.SYSTEM, null, gap, windowId = 72,
+            zOrder = 1, touchableRegion = listOf(gap))
+        checkDisappearingEdge(listOf(panes.first(), clipped, system))
+    }
+
+    @Test fun missingInitialTouchableRegionDoesNotGrantTheNarrowerMarginOnRelease() {
+        val unknown = panes.last().copy(touchableRegion = null)
+        checkDisappearingEdge(listOf(panes.first(), unknown), adjacentX = 1800f)
+    }
+
+    private fun checkDisappearingEdge(windows: List<ObservedWindow>, adjacentX: Float = 1928f) {
+        val work = area.copy(edgeTapArea = display)
+        val start = assessConnection(ConnectionStage.START, windows, controller, work, approval, 8, false)
+        val layout = AppPairPolicy.verifyRunning(windows, controller, work, approval, layoutOnly = true)
+        val fresh = AppPairPolicy.verifyRunning(panes, controller, work, approval, layoutOnly = false)
+        assertTrue(fresh.allowed)
+        fun reachable(p: TapPoint, masks: List<ScreenRect>) =
+            pair.checkedShortTap(p, p, TouchSide.RIGHT, 63f, CalibrationOffset.ZERO, masks) {
+                it.shortTapInset(63f, work.edgeTapArea, panes) != null
+            }
+        val covered = TapPoint(1928f, 500f)
+        assertNotNull(reachable(covered, fresh.excludedEdges))
+        for (initial in listOf(start, layout)) {
+            assertEquals(SafetyIssue.NONE, initial.issue)
+            val pinned = requireNotNull(initial.excludedEdges.includingExclusions(fresh.excludedEdges))
+            assertNull(reachable(covered, pinned))
+            assertNotNull(reachable(TapPoint(adjacentX, 1100f), pinned))
         }
     }
 

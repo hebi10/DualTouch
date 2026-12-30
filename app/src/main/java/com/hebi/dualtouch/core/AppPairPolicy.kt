@@ -104,8 +104,8 @@ object AppPairPolicy {
     ): SafetyAssessment {
         val reportedApps = windows.filter { it.layer == WindowLayer.APPLICATION }
         if (reportedApps.any { it.pictureInPicture }) return SafetyAssessment(null, SafetyIssue.PICTURE_IN_PICTURE)
-        val apps = when (val selection = resolveSplitAppWindows(reportedApps, windows, workArea)) {
-            is SplitSelection.Selected -> selection.apps
+        val selected = when (val selection = resolveSplitAppWindows(reportedApps, windows, workArea)) {
+            is SplitSelection.Selected -> selection
             is SplitSelection.Rejected -> {
                 val knownPackages = reportedApps.mapNotNull { it.packageName?.takeIf(String::isNotBlank) }
                 return SafetyAssessment(
@@ -129,6 +129,7 @@ object AppPairPolicy {
                 )
             }
         }
+        val apps = selected.apps
         if (apps.size != 2) return SafetyAssessment(null, SafetyIssue.MISSING_PAIR)
         if (windows.any { it.layer == WindowLayer.INPUT_METHOD }) {
             return SafetyAssessment(null, SafetyIssue.KEYBOARD)
@@ -227,7 +228,8 @@ object AppPairPolicy {
         blockingWindows(SafetyIssue.COVERED_BY_SYSTEM) { it.blocksSystemInput(apps) }?.let { return it }
         val controls = windows.mapNotNull { window ->
             if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != first.displayId) return@mapNotNull null
-            window.windowControlBlock(apps, workArea, windows, if (describeBlockers) pair else null)?.let { window to it }
+            window.windowControlBlock(apps, workArea, windows, if (describeBlockers) pair else null,
+                pairedPlayStrips = selected.pairedPlayStrips)?.let { window to it }
         }
         if (controls.isNotEmpty()) {
             return SafetyAssessment(null, controls.first().second.reason.issue, blockedWindows = if (describeBlockers) {
@@ -235,7 +237,8 @@ object AppPairPolicy {
                     splitTargets = apps, controlBlocks = controls.toMap())
             } else null)
         }
-        return WindowSafetyPolicy.acceptedPair(pair, apps, windows, runningArea = workArea.takeIf { running })
+        return WindowSafetyPolicy.acceptedPair(pair, apps, windows, runningArea = workArea.takeIf { running },
+            tapArea = workArea)
     }
 
     private fun missingIdentityIssue(
@@ -285,8 +288,8 @@ object AppPairPolicy {
         }
     }
 
-    private sealed interface SplitSelection {
-        data class Selected(val apps: List<ObservedWindow>) : SplitSelection
+    internal sealed interface SplitSelection {
+        data class Selected(val apps: List<ObservedWindow>, val pairedPlayStrips: Boolean = false) : SplitSelection
         data class Rejected(
             val reason: ExtraAppWindowBlockReason,
             val candidatePair: WindowPair? = null,
@@ -297,8 +300,11 @@ object AppPairPolicy {
         reportedApps: List<ObservedWindow>,
         windows: List<ObservedWindow>,
         workArea: SplitWorkArea,
-    ): List<ObservedWindow>? =
-        (resolveSplitAppWindows(reportedApps, windows, workArea) as? SplitSelection.Selected)?.apps
+    ): List<ObservedWindow>? = selectedSplit(reportedApps, windows, workArea)?.apps
+
+    internal fun selectedSplit(
+        reportedApps: List<ObservedWindow>, windows: List<ObservedWindow>, workArea: SplitWorkArea,
+    ): SplitSelection.Selected? = resolveSplitAppWindows(reportedApps, windows, workArea) as? SplitSelection.Selected
 
     // Resolve a unique split before treating any same-owner app window as auxiliary.
     // Focus or a higher layer alone cannot prove which window is the split app.
@@ -321,8 +327,8 @@ object AppPairPolicy {
         if (apps.size == 4) {
             val (strips, panes) = apps.partition { it.packageName == PLAY_STORE_PACKAGE }
             if (panes.size == 2 && panes.any { it === focused } && panes[0].packageName == panes[1].packageName &&
-                workArea.hasPairedHandles(panes, strips, windows)
-            ) return SplitSelection.Selected(panes)
+                workArea.matchesSplitHandles(panes, strips, windows)
+            ) return SplitSelection.Selected(panes, pairedPlayStrips = true)
         }
         val divider = windows.filter { it.layer == WindowLayer.SPLIT_DIVIDER && it.displayId == 0 }
             .singleOrNull()?.bounds

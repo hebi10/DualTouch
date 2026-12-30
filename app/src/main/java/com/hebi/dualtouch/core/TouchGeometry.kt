@@ -76,7 +76,25 @@ data class SplitWorkArea(
     val display: ScreenRect,
     val usable: ScreenRect,
     val tolerancePx: Int,
+    // Absent on probes without system inset evidence. Never allow the smaller inset there.
+    val edgeTapArea: ScreenRect? = null,
+    val cutoutBounds: List<ScreenRect> = emptyList(),
 ) {
+    // Keep the conservative split bounds. Only narrow a cutout inset to its real
+    // footprint if the display supplies matching geometry for every reopened edge.
+    internal fun withTapArea(safe: ScreenRect, holes: List<ScreenRect>): SplitWorkArea {
+        val precise = holes.all { it.isValid && it.intersection(display) == it } &&
+            (safe.left >= usable.left || holes.any { it.left == display.left && it.right >= usable.left }) &&
+            (safe.top >= usable.top || holes.any { it.top == display.top && it.bottom >= usable.top }) &&
+            (safe.right <= usable.right || holes.any { it.right == display.right && it.left <= usable.right }) &&
+            (safe.bottom <= usable.bottom || holes.any { it.bottom == display.bottom && it.top <= usable.bottom })
+        val taps = if (precise) safe else safe.intersection(usable)
+        if (taps == null || !taps.isValid || taps.intersection(display) != taps) {
+            return copy(edgeTapArea = null, cutoutBounds = listOf(display))
+        }
+        return copy(edgeTapArea = taps, cutoutBounds = holes)
+    }
+
     private fun nearEdge(position: Int, outer: Int, inner: Int): Boolean =
         position in min(outer, inner) - tolerancePx..max(outer, inner) + tolerancePx
 

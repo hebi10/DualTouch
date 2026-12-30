@@ -130,7 +130,8 @@ internal fun mayAwaitMenuRemoval(
 ): Boolean {
     val reported = windows.filter { it.layer == WindowLayer.APPLICATION }
     if (reported.any { it.pictureInPicture || it.inputInspection == InputInspection.SENSITIVE }) return false
-    val apps = AppPairPolicy.splitAppWindows(reported, windows, workArea) ?: return false
+    val selected = AppPairPolicy.selectedSplit(reported, windows, workArea) ?: return false
+    val apps = selected.apps
     if (apps.size != 2) return false
     fun matches(id: Int, pkg: String, bounds: ScreenRect) = apps.singleOrNull { it.windowId == id }?.let {
         it.displayId == approval.displayId && it.packageName == pkg && it.bounds == bounds
@@ -151,7 +152,9 @@ internal fun mayAwaitMenuRemoval(
             WindowLayer.SPLIT_DIVIDER -> Unit
             WindowLayer.OTHER -> if (!window.isOutsideOrBehind(apps) &&
                 !window.isBenignSamsungChrome(apps, workArea, windows)) return false
-            WindowLayer.WINDOW_CONTROL -> if (window.windowControlBlock(apps, workArea, windows) != null) return false
+            WindowLayer.WINDOW_CONTROL -> if (window.windowControlBlock(
+                    apps, workArea, windows, pairedPlayStrips = selected.pairedPlayStrips,
+                ) != null) return false
             else -> return false
         }
     }

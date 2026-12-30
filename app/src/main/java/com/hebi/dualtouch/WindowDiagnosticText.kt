@@ -16,7 +16,7 @@ internal fun BlockedWindowArea.appLabel() = when (this) {
 }
 
 internal fun CaptionDiagnostic.reasonText(): String = when (mismatch) {
-    CaptionMismatch.NOT_AT_TOP -> "조절 영역이 검사 범위 상단에서 떨어져 있습니다."
+    CaptionMismatch.NOT_AT_TOP -> "조절 영역(${widthPx}×${heightPx}px)이 검사 범위 상단에서 떨어져 있습니다."
     CaptionMismatch.PARTIAL_WIDTH -> "조절 영역이 검사 범위 상단의 일부만 덮습니다."
     CaptionMismatch.TOO_TALL -> "조절 영역 높이 ${heightPx}px가 한도 ${pairedLimitPx}px를 넘습니다."
     CaptionMismatch.SIDE_BOUNDS -> "조절창이 앱의 좌우 경계를 벗어납니다."

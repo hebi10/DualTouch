@@ -13,9 +13,10 @@ internal fun quickTapWait(
 }
 
 // Keep the user's gap where possible. Reserve time to inspect the second input independently.
-internal fun followingTapWait(firstUp: Long, secondUp: Long, now: Long): Long {
+internal fun followingTapWait(firstUp: Long, secondUp: Long, now: Long, firstSubmittedAt: Long = now): Long {
     if (firstUp < 0L || secondUp <= firstUp || now < secondUp) return 0L
-    return minOf(secondUp - firstUp, (300L - (now - secondUp)).coerceAtLeast(0L))
+    val elapsed = if (firstSubmittedAt in firstUp..now) now - firstSubmittedAt else 0L
+    return minOf(secondUp - firstUp - elapsed, 300L - (now - secondUp)).coerceAtLeast(0L)
 }
 
 /** At most one physical tap begun while verifying the preceding tap. Never a retry or a timer. */
@@ -24,6 +25,13 @@ internal class NextTap {
     private data class Press(val start: TapStart, val token: Long, val pair: WindowPair, var lastAt: Long)
     private var press: Press? = null
     private var release: Release? = null
+    private var dragMargin: ContactBoundary.Margin? = null
+    val skippedEdge get() = dragMargin.takeIf { skippedMargin }
+
+    fun noteEdge(sample: ContactBoundary.Accept) {
+        if (sample.edgeTap && dragMargin == null) dragMargin = ContactBoundary.Margin(sample.taps)
+    }
+
     val pressed get() = press != null && release == null
     val occupied get() = press != null
     var skippedMargin = false
@@ -46,7 +54,8 @@ internal class NextTap {
         val reason = current.start.rejection(point, down, at, slop, 500)
         // A discarded contact can move, but only in the original pane and
         // within the same time budget. No coordinate from it will be sent.
-        val discardedMove = skippedMargin && reason == TapRejection.SCROLL && at - down <= 500L &&
+        val discardedMove = (skippedMargin || dragMargin != null) &&
+            reason == TapRejection.SCROLL && at - down <= 500L &&
             listOf(current.pair.left, current.pair.right).any { pane ->
                 pane.bounds.contains(current.start.point.x, current.start.point.y) &&
                     pane.bounds.contains(point.x, point.y)
@@ -56,6 +65,9 @@ internal class NextTap {
             clear()
             return false
         }
+        // An edge tap is provisional until UP. Moving beyond slop forfeits only
+        // this second contact. The first still requires a fresh safety check.
+        if (discardedMove) skipMargin()
         current.lastAt = at
         if (up) release = Release(current.start.point, point, at)
         return true
@@ -72,6 +84,7 @@ internal class NextTap {
     fun clear() {
         press = null
         release = null
+        dragMargin = null
         skippedMargin = false
     }
 }

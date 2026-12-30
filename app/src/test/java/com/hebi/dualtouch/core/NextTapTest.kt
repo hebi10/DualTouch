@@ -19,6 +19,13 @@ class NextTapTest {
         assertEquals(265L, quickTapWait(100, 135, 135, 100, 1000))
     }
 
+    @Test fun slowFirstCallbackDoesNotRestartThePhysicalGapOrExtendTheDeadline() {
+        assertEquals(10L, followingTapWait(100, 250, 400, firstSubmittedAt = 260))
+        assertEquals(0L, followingTapWait(100, 250, 420, firstSubmittedAt = 260))
+        assertEquals(20L, followingTapWait(100, 250, 530, firstSubmittedAt = 520))
+        assertEquals(0L, followingTapWait(100, 250, 551, firstSubmittedAt = 520))
+    }
+
     @Test fun retainMeasuredSpacingOnlyWithinTheSecondPhysicalTapBudget() {
         for (gap in listOf(100L, 150L, 250L)) {
             assertEquals(gap, followingTapWait(100, 100 + gap, 140 + gap))
@@ -40,6 +47,29 @@ class NextTapTest {
             assertEquals(start, slot.take(1, pair, interval + 75, 500)?.up)
             assertNull(slot.take(1, pair, interval + 80, 500))
         }
+    }
+
+    @Test fun queuedOuterTapThatTurnsIntoADragWaitsForReleaseWithoutSendingThatContact() {
+        val edge = TapPoint(20f, 160f)
+        val hit = pair.shortTapBoundary(edge, TouchSide.RIGHT, 24f,
+            CalibrationOffset.ZERO) as ContactBoundary.Accept
+        assertTrue(slot.begin(edge, 150, 150, 1, pair))
+        slot.noteEdge(hit)
+        assertTrue(slot.sample(edge.copy(x = 38f), 150, 182, false, 8))
+        assertTrue(slot.pressed)
+        assertEquals(hit.taps, slot.skippedEdge?.taps)
+        assertTrue(slot.sample(edge, 150, 205, true, 8))
+        assertFalse(slot.pressed)
+        assertNull(slot.take(1, pair, 220, 500))
+        assertNull(slot.skippedEdge)
+
+        assertTrue(slot.begin(edge, 250, 250, 1, pair))
+        slot.noteEdge(hit)
+        assertTrue(slot.sample(edge, 250, 280, true, 8))
+        assertFalse(slot.skippedMargin)
+        assertEquals(edge, slot.take(1, pair, 285, 500)?.up)
+        assertTrue(slot.begin(start, 300, 300, 1, pair))
+        assertFalse(slot.sample(start.copy(x = 200f), 300, 344, true, 8))
     }
 
     @Test fun skippedMarginWaitsForTheRealUpButCannotBecomeAnInsideTap() {

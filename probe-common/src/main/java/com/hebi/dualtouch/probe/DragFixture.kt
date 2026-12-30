@@ -66,7 +66,9 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
         orientation = VERTICAL
         setBackgroundColor(Color.WHITE)
         setOnApplyWindowInsetsListener { view, insets ->
-            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            // Let the bottom button reach the outer edge away from the camera.
+            // A landscape cutout must not pad every row across the full height.
+            val bars = insets.getInsets(WindowInsets.Type.systemBars())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
