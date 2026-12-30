@@ -18,6 +18,11 @@ internal sealed class ContactBoundary {
     object Outside : ContactBoundary()
 }
 
+internal fun WindowPair.shortTapBoundary(
+    point: TapPoint, side: TouchSide, inset: Float, offset: CalibrationOffset,
+    excluded: List<ScreenRect> = emptyList(),
+): ContactBoundary = contactBoundary(point, side, inset, offset, excluded)
+
 internal fun WindowPair.contactBoundary(
     point: TapPoint, side: TouchSide, inset: Float, offset: CalibrationOffset,
     excluded: List<ScreenRect> = emptyList(),

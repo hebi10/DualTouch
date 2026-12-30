@@ -11,6 +11,51 @@ class ContactBoundaryTest {
                          offset: CalibrationOffset = CalibrationOffset.ZERO) =
         pair.contactBoundary(TapPoint(x, y), side, 24f, offset)
 
+    @Test fun shortMenuTapsReachBothPanesButReverseTapsStayOnTheTouchedSide() {
+        val split = WindowPair(left.copy(bounds = ScreenRect(0, 0, 976, 2184)),
+            right.copy(bounds = ScreenRect(992, 0, 1968, 2184)))
+        fun hit(x: Float, y: Float, excluded: List<ScreenRect> = emptyList()) =
+            split.shortTapBoundary(TapPoint(x, y), TouchSide.RIGHT, 63f, CalibrationOffset.ZERO, excluded)
+        val back = hit(1066f, 40f)
+        assertTrue(back is ContactBoundary.Accept)
+        val taps = (back as ContactBoundary.Accept).taps
+        assertEquals(listOf(split.right, split.left), taps.map { it.window })
+        assertEquals(TapPoint(74f, 40f), taps.last().point.gesturePixel())
+        assertEquals(listOf(split.left), (hit(74f, 40f) as ContactBoundary.Accept).taps.map { it.window })
+        assertTrue(hit(40f, 800f) is ContactBoundary.Accept)
+        assertTrue(hit(1928f, 800f) is ContactBoundary.Accept)
+        assertTrue(hit(1400f, 2144f) is ContactBoundary.Accept)
+        assertTrue(hit(1066f, 40f, listOf(ScreenRect(74, 40, 100, 70))) is ContactBoundary.Outside)
+        assertTrue(hit(1930f, 600f, listOf(ScreenRect(1905, 540, 1968, 792))) is ContactBoundary.Outside)
+        assertTrue(hit(1928f, 800f, listOf(ScreenRect(910, 710, 976, 850))) is ContactBoundary.Outside)
+    }
+
+    @Test fun shortTapsKeepTheDividerMarginOuterGuardAndRoundedPixelChecks() {
+        for (axis in SplitOrientation.entries) {
+            val b = if (axis == SplitOrientation.HORIZONTAL) ScreenRect(610, 0, 1210, 500)
+                else ScreenRect(0, 510, 600, 1010)
+            val layout = WindowPair(left, right.copy(bounds = b), axis)
+            fun check(x: Float, y: Float, side: TouchSide = TouchSide.LEFT) =
+                layout.shortTapBoundary(TapPoint(x, y), side, 24f, CalibrationOffset.ZERO)
+            assertTrue(check(8f, 8f) is ContactBoundary.Accept)
+            assertTrue(check(7.9f, 90f) is ContactBoundary.Margin)
+            assertTrue(check(90f, 7.9f) is ContactBoundary.Margin)
+            assertTrue(check(591.6f, 491.6f, TouchSide.RIGHT) is ContactBoundary.Margin)
+            if (axis == SplitOrientation.HORIZONTAL) {
+                assertTrue(check(580f, 12f) is ContactBoundary.Margin)
+                assertTrue(check(630f, 200f, TouchSide.RIGHT) is ContactBoundary.Margin)
+                assertTrue(check(605f, 200f) is ContactBoundary.Outside)
+            } else {
+                assertTrue(check(12f, 480f) is ContactBoundary.Margin)
+                assertTrue(check(200f, 530f, TouchSide.RIGHT) is ContactBoundary.Margin)
+                assertTrue(check(200f, 505f) is ContactBoundary.Outside)
+            }
+        }
+        // Interior taps must not gain a new route into an edge due to different pane widths.
+        assertTrue(pair.shortTapBoundary(TapPoint(28f, 200f), TouchSide.LEFT, 24f,
+            CalibrationOffset.ZERO) is ContactBoundary.Margin)
+    }
+
     @Test fun checksRealPixelAndRawPointOnEachEdge() {
         for (point in listOf(TapPoint(20f, 250f), TapPoint(580f, 250f),
             TapPoint(100f, 20f), TapPoint(100f, 480f), TapPoint(100f, 475.8f))) {

@@ -55,6 +55,60 @@ class PairedHandleTest {
         assertFalse(AppPairPolicy.verify(windows, controller, area, null).allowed)
     }
 
+    @Test fun gameSplitCanChangeFocusWithOnlyOneDetachedGripOrTwoAtDifferentHeights() {
+        val (left, right) = controls
+        val shifted = right.at(right.bounds.copy(top = 104, bottom = 170))
+        for (grips in listOf(listOf(left), listOf(right), listOf(left, shifted))) {
+            for (focus in 0..1) {
+                val apps = panes.mapIndexed { i, pane -> pane.copy(focused = i == focus) }
+                val windows = (apps + strips + grips).reversed()
+                val exclusions = (grips + strips).map { it.bounds }.toSet()
+                for (stage in ConnectionStage.entries) {
+                    val result = assessConnection(stage, windows, controller, area,
+                        if (stage.requiresInputCheck) approval else null, 8, false)
+                    assertEquals(stage.name, SafetyIssue.NONE, result.issue)
+                    assertEquals(pair, result.pair)
+                    assertEquals(exclusions, result.excludedEdges.toSet())
+                }
+                for (layoutOnly in listOf(true, false)) {
+                    val result = running(windows, layoutOnly)
+                    assertEquals(SafetyIssue.NONE, result.issue)
+                    assertEquals(pair, result.pair)
+                    assertEquals(exclusions, result.excludedEdges.toSet())
+                }
+                val captured = running(windows).excludedEdges
+                fun routed(x: Float) = pair.contactBoundary(TapPoint(x, 400f), TouchSide.RIGHT,
+                    63f, CalibrationOffset.ZERO, captured) as ContactBoundary.Accept
+                assertEquals(listOf(pair.right, pair.left), routed(1400f).taps.map { it.window })
+                assertEquals(listOf(pair.left), routed(408f).taps.map { it.window })
+                val hit = WindowTap(if (grips.first() == left) pair.left else pair.right,
+                    TapPoint(grips.first().bounds.left - 0.4f, 120f))
+                assertFalse(WindowSafetyPolicy.isTapUnobstructed(hit, windows, 63f))
+                assertFalse(WindowSafetyPolicy.isTapUnobstructed(hit, apps, 63f, captured))
+            }
+        }
+    }
+
+    @Test fun gameStripsCannotAuthorizeAnExpandedMenuOrUnverifiedControl() {
+        val base = panes + strips
+        val a = controls.first()
+        for (unsafe in listOf(a.copy(focused = true), a.copy(platformType = -1),
+            a.copy(windowId = strips.first().windowId), a.copy(touchableRegion = null),
+            a.copy(zOrder = panes.first().zOrder), a.copy(pictureInPicture = true),
+            a.at(a.bounds.copy(top = 500, bottom = 566)), a.at(a.bounds.copy(bottom = 550)),
+            a.at(a.bounds.copy(left = 25, right = 950)))) {
+            blocked(base + unsafe)
+            assertFalse(running(base + unsafe).allowed)
+        }
+        blocked(base + a + a.copy(windowId = 42))
+        blocked(panes + strips.first() + a)
+        blocked(panes + strips.map { it.copy(packageName = "other.app") } + a)
+        assertEquals(SafetyIssue.SENSITIVE_INPUT, running(base.map {
+            if (it == panes.first()) it.copy(inputInspection = InputInspection.SENSITIVE) else it
+        } + a).issue)
+        assertEquals(SafetyIssue.PAIR_CHANGED, running(base + a, approved = approval.copy(leftWindowId = 87)).issue)
+    }
+
     @Test fun matchingDetachedControlsExcludeTheirPixelsButLeaveBothPanesUsable() {
         checkConnection(controls)
         val across = listOf(TapPoint(250f, 120f), TapPoint(700f, 120f))
