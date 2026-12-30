@@ -82,7 +82,6 @@ import com.hebi.dualtouch.core.TapProgress
 import com.hebi.dualtouch.core.CaptureWindow
 import com.hebi.dualtouch.core.TapCapture
 import com.hebi.dualtouch.core.quickTapWait
-import com.hebi.dualtouch.core.followingTapWait
 import com.hebi.dualtouch.core.ThumbStatus
 import com.hebi.dualtouch.core.ThumbUiState
 import com.hebi.dualtouch.core.PairCalibration
@@ -1520,16 +1519,16 @@ class TouchMirrorService : AccessibilityService() {
         val readAt = SystemClock.uptimeMillis() + wait
         postTapRefreshAt = null
         if (mode == MirrorMode.THUMB) tapProgress = TapProgress.CHECKING_DIRECT
-        checkingSourceTap = mode == MirrorMode.THUMB && pendingDrag == null &&
+        checkingSourceTap = !following && mode == MirrorMode.THUMB && pendingDrag == null &&
             activeWindowPair?.source(sourceSide)?.bounds?.contains(down.x, down.y, edgeTapInset(safeTapInset)) == true
         if (checkingSourceTap) sourceReleasedAt = releasedAt
-        if (!checkingSourceTap && !setCapture(false)) return
+        if (!following && !checkingSourceTap && !setCapture(false)) return
         dispatching = true
         overlay?.updateThumbState()
         handler.removeCallbacks(contentRefresh)
         if (mode == MirrorMode.THUMB) {
-            // Source taps remain observable during inspection. Drags and single-pane
-            // taps have already released the input filter and can settle now.
+            // A queued UP already has the filter off. Drain stop/window callbacks
+            // before its fresh read, without an extra filter transition or settle.
             val read = Runnable {
                 if (dispatchGeneration.valid(token) && dispatching) {
                     pendingFirstRead = null
@@ -1539,7 +1538,7 @@ class TouchMirrorService : AccessibilityService() {
             }
             if (following) pendingFollowRead = read
             else if (checkingSourceTap && wait > 0L) pendingFirstRead = read
-            if (checkingSourceTap) handler.postAtTime(read, maxOf(readAt, SystemClock.uptimeMillis()))
+            if (checkingSourceTap || following) handler.postAtTime(read, maxOf(readAt, SystemClock.uptimeMillis()))
             else handler.postDelayed(read, INPUT_FILTER_SETTLE_MS)
         } else verifyDirectTap(down, touch, token, budget)
     }
@@ -1719,14 +1718,13 @@ class TouchMirrorService : AccessibilityService() {
             val progress = if (mode == MirrorMode.THUMB) TapProgress.PAIRED_SUBMITTED else null
             queueVerifiedGesture(listOf(direct.point, replica.point), snapshot, revalidate, progress,
                 replicaFocused = replicaFocused) { success ->
-                if (success && listen != null) resumeListeningAfterTap(listen, token)
                 if (progress != null) {
                     if (success && dispatchGeneration.valid(token) && session.active(SystemClock.uptimeMillis())) {
                         val end = pendingDrag?.replica?.lastOrNull() ?: replica.point
                         indicator.show(end, confirmed = true, finished = true)
                     } else indicator.clear()
                 }
-                completeDispatch(success, token)
+                completeDispatch(success, token, listen)
             }
         } else {
             queueVerifiedGesture(listOf(direct.point), snapshot, revalidate, TapProgress.DIRECT_SUBMITTED) { success ->
@@ -2182,39 +2180,46 @@ class TouchMirrorService : AccessibilityService() {
         handler.postAtTime(contentRefresh, at)
     }
 
-    private fun completeDispatch(success: Boolean, token: Long) {
+    private fun completeDispatch(success: Boolean, token: Long, listen: TapCapture? = null) {
         if (!dispatchGeneration.valid(token)) return
+        val completed = tapProgress
+        val pairedTap = completed == TapProgress.PAIRED_SUBMITTED && pendingDrag == null
         pendingDrag = null
         dispatching = false
         if (!success) {
             stop("Android에서 터치 전송을 취소했거나 전송할 수 없어 중지했습니다.")
-        } else {
-            val completed = tapProgress
-            val skipped = nextTap.skippedMargin
-            val queued = nextTap.occupied && !skipped
-            val follow = nextTap.take(token, activeWindowPair, SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS)
-            val originalEdges = pendingEdges
-            val originalUp = sourceReleasedAt
-            val firstSubmittedAt = sourceSubmittedAt
-            clearNextTap()
-            tapProgress = null
-            if (!listeningAfterTap) refreshCapture(completed = completed)
-            if (skipped && dispatchGeneration.valid(token) && capturing && thumbRunning && !menuPaused) {
-                showMarginHint()
-            }
-            if (queued && completed == TapProgress.PAIRED_SUBMITTED && dispatchGeneration.valid(token) &&
-                armed && thumbRunning && !menuPaused && !dispatching && capturing) {
-                if (follow == null) {
-                    stopForInspection(SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
-                    return
-                }
+            return
+        }
+        val skipped = nextTap.skippedMargin
+        val now = SystemClock.uptimeMillis()
+        val step = if (pairedTap) nextTap.afterPair(token, activeWindowPair, now,
+            INSPECTION_BUDGET_MS, sourceReleasedAt, sourceSubmittedAt) else NextTap.Restore
+        val originalEdges = pendingEdges
+        clearNextTap()
+        when (step) {
+            NextTap.Reject -> return stopForInspection(SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
+            is NextTap.Inspect -> {
+                // Keep the filter off between two completed contacts. Restoring
+                // it here can consume the second UP's entire dispatch budget.
+                if (capturing || mode != MirrorMode.THUMB || approvedAppPair == null ||
+                    overlay?.isCalibrating != false) return stopForInspection(SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
+                if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
                 pendingEdges = originalEdges
                 indicator.begin()
-                handleTap(follow.down, follow.up, DispatchBudget(follow.at, INSPECTION_BUDGET_MS),
-                    releasedAt = follow.at, following = true,
-                    wait = followingTapWait(originalUp, follow.at, SystemClock.uptimeMillis(), firstSubmittedAt))
+                val tap = step.tap
+                handleTap(tap.down, tap.up, DispatchBudget(tap.at, INSPECTION_BUDGET_MS),
+                    wait = (now + step.waitMs - SystemClock.uptimeMillis()).coerceAtLeast(0L), following = true)
+                return
             }
-            overlay?.updateThumbState()
+            NextTap.Restore -> {
+                if (listen != null) resumeListeningAfterTap(listen, token)
+                tapProgress = null
+                if (!listeningAfterTap) refreshCapture(completed = completed)
+                if (skipped && dispatchGeneration.valid(token) && capturing && thumbRunning && !menuPaused) {
+                    showMarginHint()
+                }
+                overlay?.updateThumbState()
+            }
         }
     }
 

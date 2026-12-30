@@ -81,6 +81,26 @@ internal class NextTap {
             now >= it.at && now - it.at < limit }
     }
 
+    sealed interface AfterPair
+    object Restore : AfterPair
+    object Reject : AfterPair
+    data class Inspect(val tap: Release, val waitMs: Long) : AfterPair
+
+    // Consume a second physical UP only after the first gesture has completed.
+    // This selects the next inspection, never grants permission to dispatch.
+    fun afterPair(
+        token: Long, pair: WindowPair?, now: Long, limit: Long, firstUp: Long, submittedAt: Long,
+    ): AfterPair {
+        val expected = occupied && !skippedMargin
+        val tap = take(token, pair, now, limit)
+        if (!expected) return Restore
+        if (tap == null || firstUp < 0 || tap.at <= firstUp || submittedAt !in tap.at..now) return Reject
+        // While capture stays off, allow at most 40 ms from the first submission
+        // for separation. Time spent in Android's callback already counts.
+        val remaining = (40L - (now - submittedAt)).coerceAtLeast(0L)
+        return Inspect(tap, minOf(remaining, followingTapWait(firstUp, tap.at, now, submittedAt)))
+    }
+
     fun clear() {
         press = null
         release = null
