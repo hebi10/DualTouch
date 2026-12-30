@@ -76,7 +76,8 @@ data class SplitWorkArea(
     val display: ScreenRect,
     val usable: ScreenRect,
     val tolerancePx: Int,
-    val edgeTapArea: ScreenRect = usable,
+    // Absent on probes without system inset evidence. Never allow the smaller inset there.
+    val edgeTapArea: ScreenRect? = null,
 ) {
     private fun nearEdge(position: Int, outer: Int, inner: Int): Boolean =
         position in min(outer, inner) - tolerancePx..max(outer, inner) + tolerancePx

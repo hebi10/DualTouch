@@ -1395,13 +1395,17 @@ class TouchMirrorService : AccessibilityService() {
         val pair = activeWindowPair ?: return stopForInspection(SafetyIssue.PAIR_CHANGED)
         val control = overlay?.controlBounds()
         val offset = calibration.offsetFor(pair, sourceSide)
+        val alreadySkipped = nextTap.skippedMargin
         var margin: ContactBoundary.Margin? = null
         fun clear(p: TapPoint): Boolean {
             // As with a first DOWN, the opposite pane is a single-pane contact.
             // Classify every sample, including the rounded destination pixel.
             val taps = when (val boundary = pair.shortTapBoundary(p, sourceSide, safeTapInset, offset, captureEdges)) {
                 ContactBoundary.Outside -> return false
-                is ContactBoundary.Accept -> boundary.taps
+                is ContactBoundary.Accept -> {
+                    nextTap.noteEdge(boundary)
+                    boundary.taps
+                }
                 is ContactBoundary.Margin -> {
                     if (margin == null) margin = boundary
                     boundary.taps
@@ -1429,11 +1433,9 @@ class TouchMirrorService : AccessibilityService() {
         if (!valid) {
             return stop("입력이 겹쳐 전송을 중지했습니다. 두 창을 확인한 뒤 다시 연결하세요.")
         }
-        margin?.let {
-            if (!nextTap.skippedMargin) {
-                if (!marginIsClear(it)) return
-                nextTap.skipMargin()
-            }
+        if (!alreadySkipped) (margin ?: nextTap.skippedEdge)?.let {
+            if (!marginIsClear(it)) return
+            nextTap.skipMargin()
         }
         if (up) {
             // The second physical UP is known. Start the first safety read once,

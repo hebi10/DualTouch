@@ -237,7 +237,8 @@ object AppPairPolicy {
                     splitTargets = apps, controlBlocks = controls.toMap())
             } else null)
         }
-        return WindowSafetyPolicy.acceptedPair(pair, apps, windows, runningArea = workArea.takeIf { running })
+        return WindowSafetyPolicy.acceptedPair(pair, apps, windows, runningArea = workArea.takeIf { running },
+            edgeTapArea = workArea.edgeTapArea)
     }
 
     private fun missingIdentityIssue(

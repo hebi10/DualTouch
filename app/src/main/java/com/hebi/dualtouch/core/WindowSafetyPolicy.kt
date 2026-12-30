@@ -84,7 +84,7 @@ internal fun SplitWorkArea.matchesSplitHandles(
                 handle.platformType == 7 && (handoff || box.top == first.bounds.top) &&
                     box.width in (4 * inset - slack)..(4 * inset) && box.width <= visible.width / 3 &&
                     box.height in inset..(inset + slack) &&
-                    box.left > visible.left && box.right < visible.right && box.top > visible.top &&
+                    box.left > visible.left && box.right < visible.right && (handoff || box.top > visible.top) &&
                     box.bottom - visible.top <= min(4 * inset, visible.height / 8) &&
                     below.isValid && app.any { it.overlaps(below) }
             }
@@ -642,7 +642,7 @@ object WindowSafetyPolicy {
     // turn a covered DOWN into a new app tap when the finger is released.
     internal fun acceptedPair(
         pair: WindowPair, apps: List<ObservedWindow>, windows: List<ObservedWindow>,
-        runningArea: SplitWorkArea? = null,
+        runningArea: SplitWorkArea? = null, edgeTapArea: ScreenRect? = null,
     ): SafetyAssessment {
         // Only after approval. Keep the actual regions in the snapshot for hit testing,
         // and pin their intersections for the contact even if an overlay disappears.
@@ -686,16 +686,31 @@ object WindowSafetyPolicy {
                 }
             }
         }
+        // START and subsequent reads must pin even transient bars and mandatory
+        // gestures. An immersive transition must not expose the app under an old DOWN.
+        if (edgeTapArea != null) {
+            for (pane in apps) {
+                pane.bounds.forEachGap(listOf(edgeTapArea)) { masks.add(it) }
+            }
+        }
         val edges = windows.filter {
             it.layer == WindowLayer.WINDOW_CONTROL ||
+                (edgeTapArea != null && (it.layer == WindowLayer.SYSTEM || it.layer == WindowLayer.SPLIT_DIVIDER)) ||
                 (it.layer == WindowLayer.APPLICATION && it !in apps) ||
                 (runningArea == null && it.samsungChromeOwner && (it.packageName == SAMSUNG_LAUNCHER_PACKAGE ||
                     it.packageName == SAMSUNG_GAME_BOOSTER_PACKAGE))
         }.flatMapTo(masks) { cover ->
             apps.filter { it.displayId == cover.displayId && it.zOrder <= cover.zOrder }.flatMap { pane ->
-                cover.verifiedTouchableRegion.orEmpty().mapNotNull { it.intersection(pane.bounds) }
+                val region = cover.verifiedTouchableRegion ?: when (cover.layer) {
+                    WindowLayer.SYSTEM, WindowLayer.SPLIT_DIVIDER -> listOf(cover.bounds)
+                    else -> emptyList()
+                }
+                region.mapNotNull { it.intersection(pane.bounds) }
             }
         }.distinct().sortedWith(compareBy({ it.top }, { it.left }, { it.bottom }, { it.right }))
+        if (edges.size > MAX_CONTACT_EXCLUSIONS) {
+            return SafetyAssessment(null, SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE)
+        }
         return SafetyAssessment(pair, SafetyIssue.NONE, excludedEdges = edges)
     }
 
