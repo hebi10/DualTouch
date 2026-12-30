@@ -74,7 +74,6 @@ import com.hebi.dualtouch.core.Contact
 import com.hebi.dualtouch.core.ContactBoundary
 import com.hebi.dualtouch.core.checkedShortTap
 import com.hebi.dualtouch.core.contactBoundary
-import com.hebi.dualtouch.core.edgeTapInset
 import com.hebi.dualtouch.core.shortTapBoundary
 import com.hebi.dualtouch.core.includingExclusions
 import com.hebi.dualtouch.core.GestureTracker
@@ -1556,7 +1555,7 @@ class TouchMirrorService : AccessibilityService() {
         postTapRefreshAt = null
         if (mode == MirrorMode.THUMB) tapProgress = TapProgress.CHECKING_DIRECT
         checkingSourceTap = !following && mode == MirrorMode.THUMB && pendingDrag == null &&
-            activeWindowPair?.source(sourceSide)?.bounds?.contains(down.x, down.y, edgeTapInset(safeTapInset)) == true
+            activeWindowPair?.source(sourceSide)?.bounds?.contains(down.x, down.y) == true
         if (checkingSourceTap) sourceReleasedAt = releasedAt
         if (!following && !checkingSourceTap && !setCapture(false)) return
         dispatching = true

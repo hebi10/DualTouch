@@ -19,7 +19,9 @@ private const val LIST = "DT_SCROLL"
 private const val PAD = "DT_PAD"
 private const val TAP = "DT_TAP"
 private const val EDGE = "DT_EDGE"
-private val TARGETS = setOf(SLIDER, LIST, PAD, TAP, EDGE)
+private const val TOP = "DT_TOP"
+private const val MORE = "DT_MORE"
+private val TARGETS = setOf(SLIDER, LIST, PAD, TAP, EDGE, TOP, MORE)
 
 private data class Widget(val bounds: Rect, val counts: Map<String, Long>, val changes: List<Long>) {
     fun firstAfter(before: Widget, target: String): Long {
@@ -444,26 +446,56 @@ private fun verifyRouting(
         empty.touches.invalid == 0L && empty.touches.downMs == corner.panes[button].touches.downMs &&
         empty.touches.upMs == corner.panes[button].touches.upMs)
     observations.put(JSONObject().put("routing_verified", "corner"))
-    // Submit a real touch 4dp from the outside edge, then 4dp from both edges.
-    // A DOWN in each pane is insufficient: both menu buttons must actually click once.
-    val menu = direct.controls.getValue(EDGE).bounds
-    val otherMenu = replica.controls.getValue(EDGE).bounds
-    val edgeX = a.left + 8
-    val mappedX = b.left + (edgeX - a.left) * b.width() / a.width()
-    fun pressMenu(case: String, cy: Int, before: Snapshot): Snapshot {
-        val mappedY = b.top + (cy - a.top) * b.height() / a.height()
-        check(menu.contains(edgeX, cy) && otherMenu.contains(mappedX, mappedY))
-        check(!initial.thumb.contains(mappedX, mappedY))
-        val (requested, after) = tap(case, edgeX, cy)
-        after.panes.zip(before.panes).forEach { (pane, old) -> pane.verifyTapCount(old, 1, requested, EDGE) }
-        val (firstPane, secondPane) = after.panes
-        check(firstPane.touches.downMs == secondPane.touches.downMs &&
-            firstPane.touches.upMs == secondPane.touches.upMs)
+    return verifyMenuTaps(automation, observations, source, corner, send, fromRight = false)
+}
+
+/** Both actual menu buttons must click once per short contact, even at 4dp from the edges. */
+private fun verifyMenuTaps(
+    automation: UiAutomation, observations: JSONArray, source: String, initial: Snapshot, send: (String) -> Unit,
+    fromRight: Boolean,
+): Snapshot {
+    val (direct, replica) = if (fromRight) initial.panes.asReversed() else initial.panes
+    val a = direct.bounds
+    val b = replica.bounds
+    val cases = if (fromRight) listOf("right-top" to TOP, "right-bottom" to MORE)
+        else listOf("menu-edge" to EDGE, "menu-corner" to EDGE)
+    var previous = initial
+    for ((case, key) in cases) {
+        val button = direct.controls.getValue(key).bounds
+        val x = if (fromRight) button.right - 8 else a.left + 8
+        val y = when (case) {
+            "menu-edge" -> button.centerY()
+            "right-top" -> button.top + 8
+            else -> button.bottom - 8
+        }
+        val mappedX = b.left + (x - a.left) * b.width() / a.width()
+        val mappedY = b.top + (y - a.top) * b.height() / a.height()
+        check(a.contains(x, y) && b.contains(mappedX, mappedY) && button.contains(x, y))
+        check(replica.controls.getValue(key).bounds.contains(mappedX, mappedY))
+        check(!previous.thumb.contains(x, y) && !previous.thumb.contains(mappedX, mappedY))
+        val request = JSONObject(previous.request(5, TAP, source)).put("x", x).put("y", y).put("routing", case)
+        val requested = SystemClock.uptimeMillis()
+        send(request.toString())
+        SystemClock.sleep(3000)
+        val after = automation.snapshot()
+        check(after.running) { "Session stopped during $case" }
+        after.panes.zip(previous.panes).forEach { (pane, old) -> pane.verifyTapCount(old, 1, requested, key) }
+        val (first, second) = after.panes
+        check(first.touches.downMs == second.touches.downMs && first.touches.upMs == second.touches.upMs)
+        SystemClock.sleep(1500)
+        check(automation.snapshot() == after) { "Late input during $case" }
         observations.put(JSONObject().put("routing_verified", case))
-        return after
+        previous = after
     }
-    val edgeMenu = pressMenu("menu-edge", menu.centerY(), corner)
-    return pressMenu("menu-corner", menu.bottom - 8, edgeMenu)
+    return previous
+}
+
+internal fun verifyRightMenuTaps(
+    automation: UiAutomation, observations: JSONArray, source: String, send: (String) -> Unit,
+) {
+    val initial = automation.snapshot()
+    check(initial.running)
+    verifyMenuTaps(automation, observations, source, initial, send, fromRight = true)
 }
 
 private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long, key: String = TAP) {

@@ -1885,6 +1885,33 @@ class OverlayCaptureRunner : Instrumentation() {
         sendStatus(1, Bundle().apply { putString("stream", "DRAG_REQUEST:$json\n") })
     }
 
+    private fun stopCoordinateSession() {
+        tap(awaitNode("open running menu") { it.isUnlimitedThumb() })
+        tap(awaitNode("stop coordinate replay") { it.isNativeAction("중지") })
+        waitFor("stopped menu after drag trial") { visibleNodes().hasReadyMenu() }
+        closeReadyMenu()
+    }
+
+    private fun verifyRightMenuSession() {
+        stage = "explicit right-to-left menu approval"
+        val original = exactProbeWindows()
+        val direction = LOCAL_DIRECTIONS.getValue("right-to-left")
+        tap(thumb("대기"))
+        tap(awaitNode("change approved direction") { it.isNativeAction("변경") })
+        val approval = awaitNode("right-to-left approval") { it.isNativeAction(direction) }
+        automation.waitForIdle(350L, 5_000L)
+        automation.clearCache()
+        val current = awaitNode("stable reversed direction") { it.isNativeAction(direction) }
+        check(original == exactProbeWindows() && current.bounds == approval.bounds)
+        tap(current)
+        awaitReadyMenu(direction)
+        stage = "right-to-left edge menus"
+        startSession()
+        check(original == exactProbeWindows())
+        verifyRightMenuTaps(automation, observations, source, ::sendDragRequest)
+        stopCoordinateSession()
+    }
+
     private fun runCapture() {
         // Each scenario runs in its own disposable emulator. A failed
         // emergency stop never permits another session in the same emulator.
@@ -1906,12 +1933,10 @@ class OverlayCaptureRunner : Instrumentation() {
             startSession()
             val verifyStoppedTouch = verifyDragTrial(automation, output, observations, source, ::sendDragRequest)
             stage = "manual stop after coordinate input"
-            tap(awaitNode("open running menu") { it.isUnlimitedThumb() })
-            tap(awaitNode("stop coordinate replay") { it.isNativeAction("중지") })
-            waitFor("stopped menu after drag trial") { visibleNodes().hasReadyMenu() }
+            stopCoordinateSession()
             observations.put(JSONObject().put("manual_stop_verified", true))
-            tap(thumb("대기"))
             verifyStoppedTouch()
+            verifyRightMenuSession()
             SystemClock.sleep(1000)
             return
         }

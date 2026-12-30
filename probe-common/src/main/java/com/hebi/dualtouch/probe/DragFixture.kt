@@ -72,7 +72,15 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(36)))
+        fun menuButton(key: String) = TrialButton(context, header, key).apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            isSaveEnabled = false
+        }
+        addView(LinearLayout(context).apply {
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            addView(header, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            addView(menuButton("DT_TOP"), LayoutParams(context.dp(48), LayoutParams.MATCH_PARENT))
+        }, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(36)))
         for (control in listOf(
             TrialSlider(context, header), TrialList(context, header),
             TrialPad(context, header), TrialButton(context, header),
@@ -94,11 +102,13 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
             } else control
             addView(slot, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        // Unlike the staggered row, this real menu button covers the same corner in both panes.
-        addView(TrialButton(context, header, "DT_EDGE").apply {
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-            isSaveEnabled = false
-        }, LayoutParams(context.dp(48), context.dp(48)).apply { gravity = Gravity.LEFT })
+        // These menu buttons occupy matching corners in both panes, unlike the staggered row.
+        addView(LinearLayout(context).apply {
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            addView(menuButton("DT_EDGE"), LayoutParams(context.dp(48), LayoutParams.MATCH_PARENT))
+            addView(View(context), LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            addView(menuButton("DT_MORE"), LayoutParams(context.dp(48), LayoutParams.MATCH_PARENT))
+        }, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(48)))
     }
 }
 
