@@ -632,13 +632,42 @@ object WindowSafetyPolicy {
     // turn a covered DOWN into a new app tap when the finger is released.
     internal fun acceptedPair(
         pair: WindowPair, apps: List<ObservedWindow>, windows: List<ObservedWindow>,
+        runningArea: SplitWorkArea? = null,
     ): SafetyAssessment {
+        // Only after approval. Keep the actual regions in the snapshot for hit testing,
+        // and pin their intersections for the contact even if an overlay disappears.
+        val masks = mutableListOf<ScreenRect>()
+        if (runningArea != null) {
+            val covers = windows.filter { it.layer == WindowLayer.OTHER }
+            if (covers.any { it.focused }) return SafetyAssessment(null, SafetyIssue.NO_FOCUSED_TARGET)
+            if (covers.any { it.pictureInPicture }) return SafetyAssessment(null, SafetyIssue.PICTURE_IN_PICTURE)
+            if (covers.any { it.displayId != pair.left.displayId ||
+                    it.verifiedTouchableRegion == null || it.windowId == pair.left.windowId ||
+                    it.windowId == pair.right.windowId } ||
+                (covers.isNotEmpty() && apps.any { it.verifiedTouchableRegion == null })
+            ) return SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE)
+
+            for (pane in apps) {
+                // Apply the system popup limit to all fragments together. Treat a
+                // side gesture strip as obstructed even when One UI lowers its layer.
+                var remaining = pane.bounds.width.toLong() * pane.bounds.height / 5
+                for (cover in covers) {
+                    if (cover.zOrder < pane.zOrder && !cover.isOuterGestureStrip(runningArea)) continue
+                    for (part in requireNotNull(cover.verifiedTouchableRegion)) {
+                        val overlap = part.intersection(pane.bounds) ?: continue
+                        remaining -= overlap.width.toLong() * overlap.height
+                        if (remaining <= 0L) return SafetyAssessment(null, SafetyIssue.TAP_OBSTRUCTED)
+                        masks.add(overlap)
+                    }
+                }
+            }
+        }
         val edges = windows.filter {
             it.layer == WindowLayer.WINDOW_CONTROL ||
                 (it.layer == WindowLayer.APPLICATION && it !in apps) ||
-                (it.samsungChromeOwner && (it.packageName == SAMSUNG_LAUNCHER_PACKAGE ||
+                (runningArea == null && it.samsungChromeOwner && (it.packageName == SAMSUNG_LAUNCHER_PACKAGE ||
                     it.packageName == SAMSUNG_GAME_BOOSTER_PACKAGE))
-        }.flatMap { cover ->
+        }.flatMapTo(masks) { cover ->
             apps.filter { it.displayId == cover.displayId && it.zOrder <= cover.zOrder }.flatMap { pane ->
                 cover.verifiedTouchableRegion.orEmpty().mapNotNull { it.intersection(pane.bounds) }
             }

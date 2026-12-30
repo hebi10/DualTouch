@@ -100,6 +100,7 @@ object AppPairPolicy {
         workArea: SplitWorkArea,
         requireInputTree: Boolean,
         describeBlockers: Boolean,
+        running: Boolean = false,
     ): SafetyAssessment {
         val reportedApps = windows.filter { it.layer == WindowLayer.APPLICATION }
         if (reportedApps.any { it.pictureInPicture }) return SafetyAssessment(null, SafetyIssue.PICTURE_IN_PICTURE)
@@ -217,10 +218,12 @@ object AppPairPolicy {
         blockingWindows(SafetyIssue.ACCESSIBILITY_OVERLAY) {
             it.layer == WindowLayer.ACCESSIBILITY && it.packageName != controllerPackage
         }?.let { return it }
-        blockingWindows(SafetyIssue.UNKNOWN_WINDOW) {
-            it.layer == WindowLayer.OTHER && !it.isOutsideOrBehind(apps) &&
-                !it.isBenignSamsungChrome(apps, workArea, windows)
-        }?.let { return it }
+        if (!running) {
+            blockingWindows(SafetyIssue.UNKNOWN_WINDOW) {
+                it.layer == WindowLayer.OTHER && !it.isOutsideOrBehind(apps) &&
+                    !it.isBenignSamsungChrome(apps, workArea, windows)
+            }?.let { return it }
+        }
         blockingWindows(SafetyIssue.COVERED_BY_SYSTEM) { it.blocksSystemInput(apps) }?.let { return it }
         val controls = windows.mapNotNull { window ->
             if (window.layer != WindowLayer.WINDOW_CONTROL || window.displayId != first.displayId) return@mapNotNull null
@@ -232,7 +235,7 @@ object AppPairPolicy {
                     splitTargets = apps, controlBlocks = controls.toMap())
             } else null)
         }
-        return WindowSafetyPolicy.acceptedPair(pair, apps, windows)
+        return WindowSafetyPolicy.acceptedPair(pair, apps, windows, runningArea = workArea.takeIf { running })
     }
 
     private fun missingIdentityIssue(
@@ -530,7 +533,7 @@ object AppPairPolicy {
         approval: AppPairApproval?,
         layoutOnly: Boolean,
     ): SafetyAssessment = verify(windows, controllerPackage, workArea, approval,
-        requireInputTree = !layoutOnly, describeBlockers = false)
+        requireInputTree = !layoutOnly, describeBlockers = false, running = true)
 
     private fun verify(
         windows: List<ObservedWindow>,
@@ -539,11 +542,12 @@ object AppPairPolicy {
         approval: AppPairApproval?,
         requireInputTree: Boolean,
         describeBlockers: Boolean,
+        running: Boolean = false,
     ): SafetyAssessment {
         if (approval == null) {
             return SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR)
         }
-        val assessment = select(windows, controllerPackage, workArea, requireInputTree, describeBlockers)
+        val assessment = select(windows, controllerPackage, workArea, requireInputTree, describeBlockers, running)
         if (assessment.issue.canRetrySamePair() && !matchesKnownWindows(windows, approval)) {
             return SafetyAssessment(null, SafetyIssue.PAIR_CHANGED)
         }

@@ -218,6 +218,12 @@ class PairedHandleTest {
     @Test fun runningPairDoesNotNeedAnOwnerForADisjointHandleDuringHandoff() {
         val windows = panes + strips + raw
         assertEquals(SafetyIssue.UNKNOWN_WINDOW, AppPairPolicy.discover(windows, controller, area).issue)
+        val plan = planWindowInspection(windows, controller, area, approval, false, false, running = true)
+        assertNull(plan.denied)
+        assertEquals(listOf(0, 1, 2, 3), plan.applicationIndices)
+        assertNotNull(planWindowInspection(windows, controller, area, approval, false, false).denied)
+        assertEquals(SafetyIssue.INPUT_INSPECTION_TIMEOUT,
+            planWindowInspection(windows, controller, area, approval, false, true, running = true).denied?.issue)
         for (layoutOnly in listOf(true, false)) {
             val result = running(windows, layoutOnly)
             assertEquals(SafetyIssue.NONE, result.issue)
@@ -245,6 +251,44 @@ class PairedHandleTest {
         }
         val clear = listOf(TapPoint(400f, 450f), TapPoint(720f, 450f))
         assertTrue(clear.clearSegments(checked.excludedEdges) { true })
+    }
+
+    @Test fun runningPairKeepsTheBackgroundOutAndProtectsASideStripAcrossLayerChanges() {
+        val background = raw.at(display).copy(zOrder = 1)
+        val below = raw.copy(zOrder = 2, windowId = 70)
+        for (z in listOf(2, 4, 6)) {
+            val edge = below.copy(zOrder = z)
+            val result = running(panes + background + edge)
+            assertEquals(pair, result.pair)
+            assertEquals(listOf(handle), result.excludedEdges)
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(
+                WindowTap(pair.right, TapPoint(1885f, 500f)), panes + edge, 63f, result.excludedEdges))
+        }
+    }
+
+    @Test fun multiplePiecesCannotDisguiseOneLargeObstruction() {
+        val a = raw.at(ScreenRect(1100, 200, 1700, 600))
+        val b = raw.at(ScreenRect(1100, 600, 1700, 1000)).copy(windowId = 56)
+        assertTrue(running(panes + a).allowed)
+        assertFalse(running(panes + a + b).allowed)
+        assertFalse(running(panes + raw.copy(windowId = pair.left.windowId)).allowed)
+        assertFalse(running(listOf(panes.first().copy(touchableRegion = null), panes.last(), raw)).allowed)
+    }
+
+    @Test fun movingObstructionsProtectTheWholeContactWithoutStoppingAClearDrag() {
+        val moved = ScreenRect(1200, 900, 1260, 950)
+        val initial = running(panes + raw).excludedEdges
+        val latest = running(panes + raw.at(moved)).excludedEdges
+        val both = requireNotNull(initial.includingExclusions(latest))
+        val pinned = requireNotNull(both.includingExclusions(emptyList()))
+        assertEquals(listOf(handle, moved), pinned)
+        assertEquals(pinned, pinned.includingExclusions(latest))
+        fun clear(x: Float) = listOf(TapPoint(x, 300f), TapPoint(x, 1050f)).clearSegments(pinned) { true }
+        assertTrue(clear(1500f))
+        assertFalse(clear(1882f))
+        assertFalse(clear(1220f))
+        val churn = List(512) { ScreenRect(it, 0, it + 1, 8) }
+        assertNull(pinned.includingExclusions(churn))
     }
 
     @Test fun coordinatesNeverApproveANewPaneOrAnUnverifiedTarget() {

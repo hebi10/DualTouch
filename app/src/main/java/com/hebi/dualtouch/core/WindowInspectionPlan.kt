@@ -13,8 +13,11 @@ internal fun planWindowInspection(
     approval: AppPairApproval?,
     describeBlockers: Boolean,
     expired: Boolean,
+    running: Boolean = false,
 ): WindowInspectionPlan {
-    val layout = AppPairPolicy.verifyLayout(windows, controllerPackage, workArea, approval, describeBlockers)
+    val layout = if (running) {
+        AppPairPolicy.verifyRunning(windows, controllerPackage, workArea, approval, layoutOnly = true)
+    } else AppPairPolicy.verifyLayout(windows, controllerPackage, workArea, approval, describeBlockers)
     val checked = WindowSafetyPolicy.enforceReadDeadline(layout, expired)
     if (!checked.allowed) return WindowInspectionPlan(checked, emptyList())
     val pair = requireNotNull(checked.pair)
