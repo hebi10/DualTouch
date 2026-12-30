@@ -53,6 +53,8 @@ def decode_request(line, source, expected, live_series=False):
 def motion_steps(request):
     """One continuous contact. Finish the return stroke before releasing id 4."""
     if request["id"] == 5:
+        if request.get("covered"):
+            return [(0.035, request["x"] - 12, request["y"])]
         return []
     steps = []
     count = 20 if drag_seconds(request["id"]) > 1 else 12
@@ -81,7 +83,8 @@ def drive_finger(request, panel, send, clock=time.monotonic, sleep=time.sleep):
             sleep(max(0, delay))
             x, y = sx, sy
             send(panel[0] - 1 - y, x, True)
-        sleep(max(0, start + drag_seconds(request["id"]) - clock()) if steps else split.release_wait(start, clock()))
+        sleep(split.release_wait(start, clock()) if request["id"] == 5 else
+              max(0, start + drag_seconds(request["id"]) - clock()))
         if request["id"] == 3:
             sleep(0.5)  # End the straight drag at rest, then release the same virtual finger.
     finally:
@@ -105,7 +108,7 @@ def collect_contact_markers(stream, markers):
 
 BURST_GAPS = (250, 150, 100)
 MIXED_TAPS = ("quick-reverse", "quick-margin")
-ROUTING = ("blank", "reverse", "margin", "inner", *MIXED_TAPS, "outer", "stopped")
+ROUTING = ("blank", "reverse", "margin", "inner", *MIXED_TAPS, "covered", "outer", "corner", "stopped")
 
 
 def burst_times(lines, gap_ms):
@@ -282,7 +285,7 @@ def serve_requests(lines, source, panel, contacts, send=send_contact, live_serie
                     if (routing is None or len(bursts) != len(BURST_GAPS) or
                             len(routing) >= len(ROUTING) or case != ROUTING[len(routing)]):
                         raise RuntimeError("Unexpected routing test")
-                    extra = {}
+                    extra = {"covered": True} if case == "covered" else {}
                     if case in MIXED_TAPS:
                         second = data.pop("second_x", None)
                         if type(second) is not int or second == data.get("x") or not 0 < second < panel[1]:
