@@ -180,6 +180,24 @@ internal class PostPairRefresh {
     }
 }
 
+internal enum class ContactStart { ACCEPT, SKIP_STALE, STOP }
+
+// A DOWN queued before the latest exclusion change must never use the new layout.
+// A fresh touch can still start once the same idle pair has been verified again.
+internal fun checkContactStart(
+    downAt: Long, sampledAt: Long, captureStartedAt: Long, overlapping: Boolean, idleThumb: Boolean,
+): ContactStart = when {
+    overlapping || downAt < 0L || sampledAt < downAt -> ContactStart.STOP
+    downAt >= captureStartedAt -> ContactStart.ACCEPT
+    idleThumb -> ContactStart.SKIP_STALE
+    else -> ContactStart.STOP
+}
+
+// Only a rejected contact before submission is local to that contact. Never
+// treat an in-flight, partially delivered or unconfirmed gesture as a miss.
+internal fun TapProgress?.canSkipBlockedContact(dispatching: Boolean, gesturePending: Boolean): Boolean =
+    !gesturePending && if (dispatching) this == TapProgress.CHECKING_DIRECT else this == null
+
 // Only the success callback has a completed step. A new capture check receives
 // no step, so another timeout always suspends input. Never retry a gesture.
 internal fun TapProgress?.canRecheckCapture(issue: SafetyIssue, capturing: Boolean, running: Boolean) =

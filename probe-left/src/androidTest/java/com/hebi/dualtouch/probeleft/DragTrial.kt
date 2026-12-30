@@ -404,6 +404,15 @@ private fun verifyRouting(
         edge.panes.first().touches.upMs == edge.panes.last().touches.upMs)
     observations.put(JSONObject().put("routing_verified", "quick-margin"))
 
+    // A tap just beside the floating control drifts 6dp underneath it before UP.
+    // Neither app may receive it. The next clear edge tap must work without a restart.
+    val adjacent = initial.thumb.right + 6
+    val midY = initial.thumb.centerY()
+    check(a.contains(adjacent, midY) && initial.thumb.contains(adjacent - 12, midY))
+    val (_, covered) = tap("covered", adjacent, midY)
+    check(covered.panes == edge.panes)
+    observations.put(JSONObject().put("routing_verified", "covered"))
+
     // Same 20dp distance as the skipped divider tap, this time on the outer edge.
     // Only one pane has a button there. Both must receive one simultaneous contact.
     val outerX = a.left + 40
@@ -421,7 +430,20 @@ private fun verifyRouting(
     val tapped = outer.panes[button].touches
     check(tapped.downMs == other.touches.downMs && tapped.upMs == other.touches.upMs)
     observations.put(JSONObject().put("routing_verified", "outer"))
-    return outer
+    // Stay 20dp inside both edges of the app content, away from the navigation bar.
+    val cornerY = minOf(area.bottom, shifted.bottom) - 40
+    val otherY = b.top + (cornerY - a.top) * b.height() / a.height()
+    check(area.contains(outerX, cornerY) != shifted.contains(peerX, otherY))
+    check(b.contains(peerX, otherY) && !initial.thumb.contains(peerX, otherY))
+    val (cornerAt, corner) = tap("corner", outerX, cornerY)
+    corner.panes[button].verifyTapCount(outer.panes[button], 1, cornerAt)
+    val empty = corner.panes[1 - button]
+    check(empty.copy(touches = other.touches) == other)
+    check(empty.touches.downs == other.touches.downs + 1 && empty.touches.ups == other.touches.ups + 1 &&
+        empty.touches.invalid == 0L && empty.touches.downMs == corner.panes[button].touches.downMs &&
+        empty.touches.upMs == corner.panes[button].touches.upMs)
+    observations.put(JSONObject().put("routing_verified", "corner"))
+    return corner
 }
 
 private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long) {
