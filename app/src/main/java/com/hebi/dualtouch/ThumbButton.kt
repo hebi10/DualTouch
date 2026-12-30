@@ -59,6 +59,9 @@ internal class ThumbButton(context: Context, appearance: TouchAppearance, initia
         }
     }
 
+    // The fill is painted here, so ImageView cannot infer the overlap from a background.
+    override fun hasOverlappingRendering() = true
+
     override fun onDraw(canvas: Canvas) {
         val radius = minOf(width, height) / 2f
         val cx = width / 2f

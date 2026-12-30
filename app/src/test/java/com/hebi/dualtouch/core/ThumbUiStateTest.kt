@@ -38,7 +38,7 @@ class ThumbUiStateTest {
         val half = timed(301000L)
         assertEquals(ThumbStatus.RUNNING, half.status)
         assertEquals(0.5f, half.remainingFraction)
-        assertEquals("5분", half.label)
+        assertEquals("300초", half.label)
         assertTrue(half.description.contains("300초"))
         assertEquals(0.5f, timed(301000L, processing = true).remainingFraction)
         assertEquals(0.5f, timed(301000L, paused = true).remainingFraction)
@@ -90,13 +90,13 @@ class ThumbUiStateTest {
         }
     }
 
-    @Test fun longCountdownShowsCompactMinutesAndAccurateRemainingSeconds() {
+    @Test fun spokenCountdownMatchesTheExactSecondsInTheMenuAcrossMinuteBoundaries() {
         assertEquals(600, ThumbUiState.remainingSeconds(601_000L, 1_000L))
-        assertEquals("10분", state(deadline = 601_000L).label)
-        assertEquals("5분", state(deadline = 301_000L).label)
-        assertEquals("1분", state(deadline = 61_000L).label)
+        assertEquals("600초", state(deadline = 601_000L).label)
+        assertEquals("300초", state(deadline = 301_000L).label)
+        assertEquals("60초", state(deadline = 61_000L).label)
         val partialMinute = state(deadline = 61_001L)
-        assertEquals("2분", partialMinute.label)
+        assertEquals("61초", partialMinute.label)
         assertTrue(partialMinute.description.contains("61초"))
         assertEquals("59초", state(deadline = 60_000L).label)
         assertEquals("1초", state(deadline = 601_000L, now = 600_999L).label)

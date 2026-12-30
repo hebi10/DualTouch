@@ -69,15 +69,9 @@ internal data class ThumbUiState(
                 processing -> ThumbUiState(ThumbStatus.PROCESSING, "터치 처리 중 · $time · 처리가 끝나면 다음 동작을 해 주세요",
                     remainingFraction = remaining)
                 paused -> ThumbUiState(ThumbStatus.PAUSED, "입력 일시 중지 · $time", remainingFraction = remaining)
-                else -> {
-                    val label = when {
-                        unlimited -> ThumbStatus.RUNNING.label
-                        seconds >= 60 -> "${(seconds + 59L) / 60L}분"
-                        else -> "${seconds}초"
-                    }
-                    ThumbUiState(ThumbStatus.RUNNING, "실행 중 · $time · 볼륨 아래 긴급 중지",
-                        label = label, remainingFraction = remaining)
-                }
+                else -> ThumbUiState(ThumbStatus.RUNNING, "실행 중 · $time · 볼륨 아래 긴급 중지",
+                    label = if (unlimited) ThumbStatus.RUNNING.label else "${seconds}초",
+                    remainingFraction = remaining)
             }
         }
 

@@ -526,7 +526,7 @@ internal class ThumbOverlayController(
         }
         val running = runningProvider()
         if (!running || menu != null || state.status == ThumbStatus.PROCESSING || state.recovery != null) inputHint = null
-        val shown = inputHint ?: state
+        val shown = inputHint?.copy(remainingFraction = state.remainingFraction) ?: state
         thumb?.view?.let { view ->
             view.showState(shown)
             val action = when {
