@@ -642,7 +642,7 @@ object WindowSafetyPolicy {
     // turn a covered DOWN into a new app tap when the finger is released.
     internal fun acceptedPair(
         pair: WindowPair, apps: List<ObservedWindow>, windows: List<ObservedWindow>,
-        runningArea: SplitWorkArea? = null, edgeTapArea: ScreenRect? = null,
+        runningArea: SplitWorkArea? = null, tapArea: SplitWorkArea? = null,
     ): SafetyAssessment {
         // Only after approval. Keep the actual regions in the snapshot for hit testing,
         // and pin their intersections for the contact even if an overlay disappears.
@@ -688,6 +688,8 @@ object WindowSafetyPolicy {
         }
         // START and subsequent reads must pin even transient bars and mandatory
         // gestures. An immersive transition must not expose the app under an old DOWN.
+        val edgeTapArea = tapArea?.edgeTapArea
+        if (tapArea != null) masks.addAll(tapArea.cutoutBounds)
         if (edgeTapArea != null) {
             for (pane in apps) {
                 pane.bounds.forEachGap(listOf(edgeTapArea)) { masks.add(it) }

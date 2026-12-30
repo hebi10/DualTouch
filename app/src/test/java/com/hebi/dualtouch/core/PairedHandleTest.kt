@@ -100,6 +100,30 @@ class PairedHandleTest {
         blocked(panes + strips + left + flush.at(flush.bounds.copy(bottom = 560)))
     }
 
+    @Test fun onlyTheActualCameraHoleBlocksTheTopRowInImmersiveMode() {
+        val camera = ScreenRect(1450, 0, 1520, 80)
+        val cutout = area.copy(usable = display.copy(top = 80))
+        val immersive = cutout.withTapArea(display, listOf(camera))
+        val top = TapPoint(1066f, 40f)
+        val hole = TapPoint(1480f, 40f)
+        fun canTap(work: SplitWorkArea, p: TapPoint): Boolean {
+            val start = assessConnection(ConnectionStage.START, panes, controller, work, approval, 8, false)
+            val active = AppPairPolicy.verifyRunning(panes, controller, work, approval, layoutOnly = true)
+            assertTrue(start.allowed && active.allowed)
+            assertEquals(start.excludedEdges, active.excludedEdges)
+            return pair.checkedShortTap(p, p, TouchSide.RIGHT, 63f, CalibrationOffset.ZERO, active.excludedEdges) {
+                it.shortTapInset(63f, work.edgeTapArea, panes) != null
+            } != null
+        }
+        assertTrue(canTap(immersive, top))
+        assertFalse(canTap(immersive, hole))
+        val peerCamera = ScreenRect(458, 0, 528, 80)
+        assertFalse(canTap(cutout.withTapArea(display, listOf(peerCamera)), hole))
+        assertFalse(canTap(cutout.withTapArea(display.copy(top = 60), listOf(camera)), top))
+        assertFalse(canTap(cutout.withTapArea(display, emptyList()), top))
+        assertFalse(canTap(cutout.withTapArea(display, listOf(camera.copy(top = 10))), top))
+    }
+
     @Test fun startAndRunningChecksPinSystemWindowsAndInsetsAcrossAnImmersiveTransition() {
         val bars = area.copy(edgeTapArea = display.copy(top = 60, bottom = 2124))
         val box = ScreenRect(0, 360, 60, 600)

@@ -13,9 +13,10 @@ internal fun quickTapWait(
 }
 
 // Keep the user's gap where possible. Reserve time to inspect the second input independently.
-internal fun followingTapWait(firstUp: Long, secondUp: Long, now: Long): Long {
+internal fun followingTapWait(firstUp: Long, secondUp: Long, now: Long, firstSubmittedAt: Long = now): Long {
     if (firstUp < 0L || secondUp <= firstUp || now < secondUp) return 0L
-    return minOf(secondUp - firstUp, (300L - (now - secondUp)).coerceAtLeast(0L))
+    val elapsed = if (firstSubmittedAt in firstUp..now) now - firstSubmittedAt else 0L
+    return minOf(secondUp - firstUp - elapsed, 300L - (now - secondUp)).coerceAtLeast(0L)
 }
 
 /** At most one physical tap begun while verifying the preceding tap. Never a retry or a timer. */

@@ -238,7 +238,7 @@ object AppPairPolicy {
             } else null)
         }
         return WindowSafetyPolicy.acceptedPair(pair, apps, windows, runningArea = workArea.takeIf { running },
-            edgeTapArea = workArea.edgeTapArea)
+            tapArea = workArea)
     }
 
     private fun missingIdentityIssue(

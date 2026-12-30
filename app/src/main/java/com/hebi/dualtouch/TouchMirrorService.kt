@@ -242,6 +242,7 @@ class TouchMirrorService : AccessibilityService() {
     private var pendingFirstRead: Runnable? = null
     private var pendingFollowRead: Runnable? = null
     private var sourceReleasedAt = -1L
+    private var sourceSubmittedAt = -1L
     private var afterRelease: (() -> Unit)? = null
     private val releaseTimeout = Runnable {
         if (afterRelease != null) stopForInspection(SafetyIssue.TAP_DELIVERY_TIMEOUT)
@@ -263,6 +264,7 @@ class TouchMirrorService : AccessibilityService() {
         pendingFollowRead?.let(handler::removeCallbacks)
         pendingFollowRead = null
         sourceReleasedAt = -1L
+        sourceSubmittedAt = -1L
         checkingSourceTap = false
         nextTap.clear()
         pendingEdges = emptyList()
@@ -2134,6 +2136,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         if (accepted) {
             playback?.started()
+            if (submitted == TapProgress.PAIRED_SUBMITTED && drag == null) sourceSubmittedAt = now
             if (tapProgress != null) tapProgress = submitted
         } else {
             logDispatchBlock(if (drag == null) "tap" else "drag", "ANDROID_REJECTED")
@@ -2189,6 +2192,7 @@ class TouchMirrorService : AccessibilityService() {
             val follow = nextTap.take(token, activeWindowPair, SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS)
             val originalEdges = pendingEdges
             val originalUp = sourceReleasedAt
+            val firstSubmittedAt = sourceSubmittedAt
             clearNextTap()
             tapProgress = null
             if (!listeningAfterTap) refreshCapture(completed = completed)
@@ -2205,7 +2209,7 @@ class TouchMirrorService : AccessibilityService() {
                 indicator.begin()
                 handleTap(follow.down, follow.up, DispatchBudget(follow.at, INSPECTION_BUDGET_MS),
                     releasedAt = follow.at, following = true,
-                    wait = followingTapWait(originalUp, follow.at, SystemClock.uptimeMillis()))
+                    wait = followingTapWait(originalUp, follow.at, SystemClock.uptimeMillis(), firstSubmittedAt))
             }
             overlay?.updateThumbState()
         }
@@ -2326,17 +2330,21 @@ class TouchMirrorService : AccessibilityService() {
         val insets = metrics.windowInsets.getInsets(
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
         )
-        // A mandatory gesture inset limits new outer taps, not split detection.
-        val gestures = metrics.windowInsets.getInsets(WindowInsets.Type.mandatorySystemGestures())
+        val reserved = metrics.windowInsets.getInsets(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.mandatorySystemGestures()
+        )
+        val cutout = metrics.windowInsets.displayCutout
+        val curved = cutout?.waterfallInsets ?: android.graphics.Insets.NONE
+        val safe = ScreenRect(bounds.left + maxOf(reserved.left, curved.left),
+            bounds.top + maxOf(reserved.top, curved.top), bounds.right - maxOf(reserved.right, curved.right),
+            bounds.bottom - maxOf(reserved.bottom, curved.bottom))
+        val holes = cutout?.boundingRects.orEmpty().map { ScreenRect(it.left, it.top, it.right, it.bottom) }
         return SplitWorkArea(
             ScreenRect(bounds.left, bounds.top, bounds.right, bounds.bottom),
             ScreenRect(bounds.left + insets.left, bounds.top + insets.top,
                 bounds.right - insets.right, bounds.bottom - insets.bottom),
             (SAFE_TAP_INSET_DP * resources.displayMetrics.density).toInt(),
-            edgeTapArea = ScreenRect(bounds.left + maxOf(insets.left, gestures.left),
-                bounds.top + maxOf(insets.top, gestures.top), bounds.right - maxOf(insets.right, gestures.right),
-                bounds.bottom - maxOf(insets.bottom, gestures.bottom)),
-        )
+        ).withTapArea(safe, holes)
     }
 
     // Only numeric timings and fixed outcome labels in debuggable builds.

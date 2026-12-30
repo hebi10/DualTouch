@@ -19,6 +19,13 @@ class NextTapTest {
         assertEquals(265L, quickTapWait(100, 135, 135, 100, 1000))
     }
 
+    @Test fun slowFirstCallbackDoesNotRestartThePhysicalGapOrExtendTheDeadline() {
+        assertEquals(10L, followingTapWait(100, 250, 400, firstSubmittedAt = 260))
+        assertEquals(0L, followingTapWait(100, 250, 420, firstSubmittedAt = 260))
+        assertEquals(20L, followingTapWait(100, 250, 530, firstSubmittedAt = 520))
+        assertEquals(0L, followingTapWait(100, 250, 551, firstSubmittedAt = 520))
+    }
+
     @Test fun retainMeasuredSpacingOnlyWithinTheSecondPhysicalTapBudget() {
         for (gap in listOf(100L, 150L, 250L)) {
             assertEquals(gap, followingTapWait(100, 100 + gap, 140 + gap))
