@@ -6,6 +6,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TouchInputGuardTest {
+    @Test fun onlyAPhysicalOrUnsentContactCanBeDroppedWithoutEndingTheRun() {
+        assertTrue(null.canSkipBlockedContact(dispatching = false, gesturePending = false))
+        assertTrue(TapProgress.CHECKING_DIRECT.canSkipBlockedContact(dispatching = true, gesturePending = false))
+        for (step in listOf<TapProgress?>(null) + TapProgress.entries) {
+            for (dispatching in listOf(false, true)) {
+                assertFalse(step.canSkipBlockedContact(dispatching, gesturePending = true))
+                if (step != null && step != TapProgress.CHECKING_DIRECT) {
+                    assertFalse(step.canSkipBlockedContact(dispatching, gesturePending = false))
+                }
+            }
+        }
+        assertFalse(null.canSkipBlockedContact(dispatching = true, gesturePending = false))
+        assertFalse(TapProgress.CHECKING_DIRECT.canSkipBlockedContact(dispatching = false, gesturePending = false))
+    }
+
     @Test fun acceptsOnlyTheOriginalCompleteTap() {
         val start = TapStart(TapPoint(100f, 200f), 1000L, 1000L)
         assertNull(start.rejection(TapPoint(106f, 205f), 1000L, 1100L, 8, 500L))

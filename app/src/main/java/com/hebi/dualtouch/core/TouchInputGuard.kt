@@ -180,6 +180,11 @@ internal class PostPairRefresh {
     }
 }
 
+// Only a rejected contact before submission is local to that contact. Never
+// treat an in-flight, partially delivered or unconfirmed gesture as a miss.
+internal fun TapProgress?.canSkipBlockedContact(dispatching: Boolean, gesturePending: Boolean): Boolean =
+    !gesturePending && if (dispatching) this == TapProgress.CHECKING_DIRECT else this == null
+
 // Only the success callback has a completed step. A new capture check receives
 // no step, so another timeout always suspends input. Never retry a gesture.
 internal fun TapProgress?.canRecheckCapture(issue: SafetyIssue, capturing: Boolean, running: Boolean) =

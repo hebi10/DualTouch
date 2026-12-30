@@ -363,6 +363,41 @@ class PairedHandleTest {
                         approved: AppPairApproval? = approval) =
         AppPairPolicy.verifyRunning(windows, controller, area, approved, layoutOnly)
 
+    @Test fun staggeredPlayHandlesBlockEitherEndpointButLeaveTheNextCornerTapClear() {
+        val work = area.copy(edgeTapArea = display)
+        val windows = panes + strips + controls
+        val checked = AppPairPolicy.verifyRunning(windows, controller, work, approval, layoutOnly = false)
+        assertEquals(pair, checked.pair)
+        fun route(x: Float, y: Float, upY: Float = y) = pair.checkedShortTap(
+            TapPoint(x, y), TapPoint(x, upY), TouchSide.RIGHT, 63f, CalibrationOffset.ZERO,
+            checked.excludedEdges,
+        ) { tap ->
+            val inset = tap.shortTapInset(63f, work.edgeTapArea, windows)
+            inset != null && WindowSafetyPolicy.isTapUnobstructed(tap, windows, inset)
+        }
+        assertNull(route(1928f, 600f)) // touched pane
+        assertNull(route(1928f, 840f)) // projected pane only
+        assertNull(route(1928f, 957f, 950f)) // slight motion into the other pane's strip
+        assertNull(route(1928f, 950f, 957f))
+        assertEquals(2, route(1928f, 960f)?.taps?.size)
+        assertEquals(2, route(1928f, 2144f)?.taps?.size)
+        assertEquals(2, route(1928f, 40f)?.taps?.size)
+        assertEquals(1, route(40f, 40f)?.taps?.size)
+    }
+
+    @Test fun aFullRecheckAfterACoveredPointMustRejectRealWindowOrInputChanges() {
+        val work = area.copy(edgeTapArea = display)
+        fun check(windows: List<ObservedWindow>) =
+            AppPairPolicy.verifyRunning(windows, controller, work, approval, layoutOnly = false)
+        assertTrue(check(panes + strips).allowed)
+        assertEquals(SafetyIssue.PAIR_CHANGED, check(listOf(panes[0], panes[1].copy(windowId = 50))).issue)
+        assertEquals(SafetyIssue.SENSITIVE_INPUT, check(listOf(panes[0],
+            panes[1].copy(inputInspection = InputInspection.SENSITIVE))).issue)
+        assertEquals(SafetyIssue.KEYBOARD, check(panes + ObservedWindow(
+            WindowLayer.INPUT_METHOD, "keyboard", display.copy(top = 1400), windowId = 80)).issue)
+        assertEquals(SafetyIssue.TAP_OBSTRUCTED, check(panes + raw.at(display).copy(zOrder = 20)).issue)
+    }
+
     @Test fun runningPairDoesNotNeedAnOwnerForADisjointHandleDuringHandoff() {
         val windows = panes + strips + raw
         assertEquals(SafetyIssue.UNKNOWN_WINDOW, AppPairPolicy.discover(windows, controller, area).issue)
