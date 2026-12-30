@@ -266,6 +266,27 @@ class PairedHandleTest {
         }
     }
 
+    @Test fun theExposedPartOfALowerWindowCannotBecomeAnAppTapWhenTheGapCloses() {
+        val pane = panes.first()
+        val box = pane.bounds
+        val gap = ScreenRect(280, 700, 420, 800)
+        val clipped = pane.copy(touchableRegion = listOf(
+            box.copy(bottom = gap.top), box.copy(top = gap.bottom),
+            ScreenRect(box.left, gap.top, gap.left, gap.bottom),
+            ScreenRect(gap.right, gap.top, box.right, gap.bottom),
+        ))
+        for (lower in listOf(gap, display)) {
+            val windows = listOf(clipped, panes.last(), raw.at(lower).copy(zOrder = 1))
+            val result = running(windows)
+            assertEquals(pair, result.pair)
+            assertEquals(listOf(gap), result.excludedEdges)
+            val hit = WindowTap(pair.left, TapPoint(310f, 720f))
+            assertFalse(WindowSafetyPolicy.isTapUnobstructed(hit, panes, 63f, result.excludedEdges))
+            assertTrue(WindowSafetyPolicy.isTapUnobstructed(hit.copy(point = TapPoint(600f, 720f)),
+                panes, 63f, result.excludedEdges))
+        }
+    }
+
     @Test fun multiplePiecesCannotDisguiseOneLargeObstruction() {
         val a = raw.at(ScreenRect(1100, 200, 1700, 600))
         val b = raw.at(ScreenRect(1100, 600, 1700, 1000)).copy(windowId = 56)
@@ -273,6 +294,15 @@ class PairedHandleTest {
         assertFalse(running(panes + a + b).allowed)
         assertFalse(running(panes + raw.copy(windowId = pair.left.windowId)).allowed)
         assertFalse(running(listOf(panes.first().copy(touchableRegion = null), panes.last(), raw)).allowed)
+    }
+
+    @Test fun unsafeMasksCannotBeDeferredAsASlowFocusReadDuringDispatch() {
+        for (bad in listOf(raw.copy(displayId = 1), raw.copy(windowId = pair.left.windowId),
+            raw.copy(touchableRegion = null), raw.copy(touchableRegion = emptyList()))) {
+            val result = running(panes + bad, layoutOnly = true)
+            assertFalse(result.allowed)
+            assertFalse(result.issue.isInconclusiveInspection())
+        }
     }
 
     @Test fun movingObstructionsProtectTheWholeContactWithoutStoppingAClearDrag() {
