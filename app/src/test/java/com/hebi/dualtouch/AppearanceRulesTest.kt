@@ -1,9 +1,18 @@
 package com.hebi.dualtouch
 
+import com.hebi.dualtouch.core.ThumbStatus
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AppearanceRulesTest {
+    @Test fun floatingStatesAreDistinguishableWithoutRelyingOnColorOrText() {
+        val states = listOf(ThumbStatus.CONNECT, ThumbStatus.READY, ThumbStatus.RUNNING,
+            ThumbStatus.PROCESSING, ThumbStatus.PAUSED, ThumbStatus.CALIBRATING,
+            ThumbStatus.EXPIRED, ThumbStatus.ERROR, ThumbStatus.WAITING)
+        assertEquals(states.size, states.map { it.icon }.distinct().size)
+        assertEquals(ThumbStatus.PAUSED.icon, ThumbStatus.RETRY.icon)
+    }
+
     @Test fun sizeIsRestrictedToSafeTouchTargets() {
         assertEquals(48, AppearanceRules.size(2))
         assertEquals(88, AppearanceRules.size(500))
