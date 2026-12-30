@@ -26,6 +26,8 @@ internal val ThumbStatus.icon: LineIcon
 /** One square touch target. The icon and timer rim are drawn inside that same window. */
 internal class ThumbButton(context: Context, appearance: TouchAppearance, initial: ThumbStatus) :
     ImageButton(context, null, 0) {
+    constructor(context: Context) : this(context, TouchAppearance(), ThumbStatus.CONNECT)
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val density = resources.displayMetrics.density
     private var fill = appearance.thumbColor
