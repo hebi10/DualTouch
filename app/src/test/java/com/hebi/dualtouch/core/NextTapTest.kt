@@ -36,6 +36,51 @@ class NextTapTest {
         assertEquals(0L, followingTapWait(-1, 100, 200))
     }
 
+    @Test fun aSlowFirstCompletionGoesStraightToOneNewReadOnTheSecondUpBudget() {
+        // API 36: second UP at 224990, first paired gesture completed by 225268.
+        val other = TapPoint(830f, 200f)
+        assertTrue(slot.begin(other, 224960, 224960, 1, pair))
+        assertTrue(slot.sample(other, 224960, 224990, true, 8))
+        val step = slot.afterPair(1, pair, 225268, 500, 224843, 225009)
+        assertEquals(NextTap.Inspect(NextTap.Release(other, other, 224990), 0), step)
+        assertEquals(NextTap.Restore, slot.afterPair(1, pair, 225269, 500, 224843, 225009))
+    }
+
+    @Test fun aQueuedPairNeverRestartsTheGapAfterTheFirstCallback() {
+        for (gap in listOf(100L, 150L, 250L)) {
+            val up = 100L + gap
+            fun next(elapsed: Long): NextTap.Inspect {
+                assertTrue(slot.begin(start, up - 35, up - 35, 1, pair))
+                assertTrue(slot.sample(start, up - 35, up, true, 8))
+                return slot.afterPair(1, pair, up + 20 + elapsed, 500, 100, up + 20) as NextTap.Inspect
+            }
+            assertEquals(30L, next(10).waitMs)
+            assertEquals(0L, next(120).waitMs)
+            assertEquals(0L, next(479).waitMs)
+        }
+    }
+
+    @Test fun aSkippedContactRestoresListeningButInvalidReleasesFailClosed() {
+        fun offer(skip: Boolean = false, up: Boolean = true) {
+            assertTrue(slot.begin(start, 210, 210, 1, pair))
+            if (skip) slot.skipMargin()
+            assertTrue(slot.sample(start, 210, 250, up, 8))
+        }
+        offer(skip = true)
+        assertEquals(NextTap.Restore, slot.afterPair(1, pair, 280, 500, 100, 260))
+        offer(up = false)
+        assertEquals(NextTap.Reject, slot.afterPair(1, pair, 280, 500, 100, 260))
+        offer()
+        assertEquals(NextTap.Reject, slot.afterPair(2, pair, 280, 500, 100, 260))
+        offer()
+        assertEquals(NextTap.Reject, slot.afterPair(1, null, 280, 500, 100, 260))
+        offer()
+        assertEquals(NextTap.Reject, slot.afterPair(1, pair, 750, 500, 100, 260))
+        offer()
+        assertEquals(NextTap.Reject, slot.afterPair(1, pair, 280, 500, 100, 240))
+        assertFalse(slot.occupied)
+    }
+
     @Test fun onlyOnePhysicalReleaseCanBeConsumedOnce() {
         for (interval in listOf(100L, 150L, 250L)) {
             assertTrue(slot.begin(start, interval, interval, 1L, pair))
