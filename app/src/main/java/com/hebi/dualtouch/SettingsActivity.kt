@@ -20,6 +20,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import com.hebi.dualtouch.core.ThumbStatus
 
 class SettingsActivity : Activity() {
     private lateinit var palette: UiPalette
@@ -390,9 +391,8 @@ class SettingsActivity : Activity() {
 
     private fun redrawPreview() {
         previewRow.removeAllViews()
-        fun addPreview(label: String, color: Int, size: Int, opacity: Int) {
-            val dot = previewDot(if (viewport.stackSettingValues) "" else label, color, size, opacity)
-            dot.contentDescription = "$label 기준 미리보기"
+        fun addPreview(label: String, dot: View, size: Int) {
+            dot.contentDescription = "$label 미리보기"
             val params = LinearLayout.LayoutParams(UiKit.dp(this, size), UiKit.dp(this, size))
             if (viewport.stackSettingValues) {
                 val group = UiKit.column(this, 4).apply { gravity = Gravity.CENTER_HORIZONTAL }
@@ -409,11 +409,19 @@ class SettingsActivity : Activity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             } else previewRow.addView(dot, params)
         }
-        addPreview("대기", appearance.thumbColor, appearance.thumbSizeDp, appearance.thumbOpacityPercent)
-        previewRow.addView(space(14))
-        addPreview("직접", appearance.directColor, appearance.markerSizeDp, appearance.markerOpacityPercent)
-        previewRow.addView(space(14))
-        addPreview("자동", appearance.automaticColor, appearance.markerSizeDp, appearance.markerOpacityPercent)
+        val button = ThumbButton(this, appearance, ThumbStatus.RUNNING).apply {
+            isClickable = false
+            isFocusable = false
+        }
+        addPreview("실행 중", button, appearance.thumbSizeDp)
+        fun addPoint(label: String, fill: Int) {
+            previewRow.addView(space(14))
+            val dot = previewDot(if (viewport.stackSettingValues) "" else label, fill,
+                appearance.markerSizeDp, appearance.markerOpacityPercent)
+            addPreview(label, dot, appearance.markerSizeDp)
+        }
+        addPoint("직접", appearance.directColor)
+        addPoint("자동", appearance.automaticColor)
     }
 
     private fun persist() {

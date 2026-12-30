@@ -12,13 +12,13 @@ import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.util.TypedValue
 import android.widget.Toast
 import com.hebi.dualtouch.core.InputRecovery
 import com.hebi.dualtouch.core.ThumbMenuAction
 import com.hebi.dualtouch.core.ThumbMenuActions
 import com.hebi.dualtouch.core.directionLabel
 import com.hebi.dualtouch.core.ThumbMenuState
+import com.hebi.dualtouch.core.ThumbStatus
 import com.hebi.dualtouch.core.ThumbUiState
 import java.util.Locale
 import android.view.Gravity
@@ -407,8 +407,8 @@ internal class ThumbOverlayController(
     private val onMenuVisibilityChanged: (Boolean) -> Unit,
     private val onCalibrationDismissed: (allowRetry: Boolean) -> Boolean,
 ) {
-    private data class Marker(
-        val view: TextView,
+    private data class Marker<V : View>(
+        val view: V,
         val layout: WindowManager.LayoutParams,
     )
 
@@ -445,12 +445,12 @@ internal class ThumbOverlayController(
         }
     }
     private val guidePrefs = context.getSharedPreferences("thumb_guide_v1", Context.MODE_PRIVATE)
-    private var thumb: Marker? = null
+    private var thumb: Marker<ThumbButton>? = null
     private var thumbWasMoved = false
     private var displayedOrientation: SplitOrientation? = null
     private var menu: View? = null
-    private var red: Marker? = null
-    private var white: Marker? = null
+    private var red: Marker<TextView>? = null
+    private var white: Marker<TextView>? = null
     private var calibrationSession: CalibrationSession? = null
     private val calibrating: Boolean get() = calibrationSession != null
     private var draftOffset = CalibrationOffset.ZERO
@@ -474,10 +474,7 @@ internal class ThumbOverlayController(
         val bounds = safeWindowBounds()
         val size = dp(appearance.thumbSizeDp)
         val (x, y) = defaultThumbPosition(bounds, size, pair?.left?.bounds, pair?.right?.bounds, sideProvider())
-        val view = circle("◎", appearance.thumbColor,
-            AppearanceRules.readableTextColor(appearance.thumbColor),
-            size, Color.WHITE)
-        view.alpha = appearance.thumbOpacityPercent / 100f
+        val view = ThumbButton(context, appearance, ThumbStatus.CONNECT)
         view.contentDescription = "DualTouch 플로팅 버튼. 누르면 메뉴가 열립니다."
         val layout = params(size, size, x, y)
         configureDrag(view, layout, onMove = { nextX, nextY ->
@@ -499,12 +496,6 @@ internal class ThumbOverlayController(
         return try {
             windowManager.addView(view, layout)
             thumb = Marker(view, layout)
-            view.maxLines = 2
-            view.includeFontPadding = false
-            view.setPadding(dp(4), 0, dp(4), 0)
-            val maxTextPx = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_SP, 18f, context.resources.displayMetrics).toInt()
-            view.setAutoSizeTextTypeUniformWithConfiguration(dp(8), maxTextPx, 1, TypedValue.COMPLEX_UNIT_PX)
             displayHandler.removeCallbacks(displayTick)
             displayTick.run()
             true
@@ -519,29 +510,25 @@ internal class ThumbOverlayController(
         updateThumbState()
     }
 
-    fun showInputHint(label: String, detail: String) {
+    fun showInputHint(status: ThumbStatus, detail: String) {
         displayHandler.removeCallbacks(clearHint)
-        inputHint = ThumbUiState(label, detail)
+        inputHint = ThumbUiState(status, detail)
         updateThumbState()
         displayHandler.postDelayed(clearHint, 1200)
     }
 
     fun updateThumbState() {
         val state = when {
-            pairSearch.approving -> ThumbUiState("확인", "연결 승인 확인 중 · 누르면 취소")
-            pairSearch.pending -> ThumbUiState("검색", "두 앱 확인 중")
-            isStartPending -> ThumbUiState("준비 중", "입력 준비 중 · 누르면 취소")
+            pairSearch.approving -> ThumbUiState(ThumbStatus.APPROVING, "연결 승인 확인 중 · 누르면 취소")
+            pairSearch.pending -> ThumbUiState(ThumbStatus.SEARCHING, "두 앱 확인 중")
+            isStartPending -> ThumbUiState(ThumbStatus.PREPARING, "입력 준비 중 · 누르면 취소")
             else -> stateProvider()
         }
         val running = runningProvider()
-        if (!running || menu != null || state.label == "처리 중" || state.recovery != null) inputHint = null
+        if (!running || menu != null || state.status == ThumbStatus.PROCESSING || state.recovery != null) inputHint = null
         val shown = inputHint ?: state
         thumb?.view?.let { view ->
-            if (view.text.toString() != shown.label) {
-                val multiline = '\n' in shown.label
-                view.setPadding(dp(if (multiline) 8 else 4), 0, dp(if (multiline) 8 else 4), 0)
-                view.text = shown.label
-            }
+            view.showState(shown)
             val action = when {
                 calibrating -> "영점 편집 중에는 메뉴가 잠깁니다."
                 pairSearch.pending || isStartPending -> ""
@@ -554,11 +541,11 @@ internal class ThumbOverlayController(
         menuStateLabel?.let { label ->
             if (label.text.toString() != state.description) {
                 val colors = palette
-                val ready = state.label == "대기" && state.description.startsWith("연결됨")
+                val ready = state.status == ThumbStatus.READY
                 val tone = when {
                     ready -> colors.success
-                    state.label == "오류" -> colors.danger
-                    state.label == "연결" || state.recovery != null -> colors.warning
+                    state.status == ThumbStatus.ERROR -> colors.danger
+                    state.status == ThumbStatus.CONNECT || state.recovery != null -> colors.warning
                     else -> colors.text
                 }
                 label.text = state.description
@@ -586,27 +573,27 @@ internal class ThumbOverlayController(
     fun updateAppearance() {
         val appearance = appearanceSettings.get()
         thumb?.let {
-            updateMarkerAppearance(it, appearance.thumbSizeDp,
-                appearance.thumbColor, appearance.thumbOpacityPercent, "◎")
+            it.view.applyAppearance(appearance)
+            resizeMarker(it, dp(appearance.thumbSizeDp))
         }
-        red?.let {
-            updateMarkerAppearance(it, appearance.markerSizeDp,
-                appearance.directColor, appearance.markerOpacityPercent, "직접")
+        fun updatePoint(marker: Marker<TextView>, fill: Int) {
+            val size = dp(appearance.markerSizeDp)
+            marker.view.minWidth = size
+            marker.view.minHeight = size
+            marker.view.setTextColor(AppearanceRules.readableTextColor(fill))
+            marker.view.alpha = appearance.markerOpacityPercent / 100f
+            marker.view.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(fill)
+                setStroke(dp(2), if (fill == Color.WHITE) Color.DKGRAY else Color.WHITE)
+            }
+            resizeMarker(marker, size)
         }
-        white?.let {
-            updateMarkerAppearance(it, appearance.markerSizeDp,
-                appearance.automaticColor, appearance.markerOpacityPercent, "자동")
-        }
+        red?.let { updatePoint(it, appearance.directColor) }
+        white?.let { updatePoint(it, appearance.automaticColor) }
     }
 
-    private fun updateMarkerAppearance(
-        marker: Marker,
-        sizeDp: Int,
-        fill: Int,
-        opacityPercent: Int,
-        label: String,
-    ) {
-        val size = dp(sizeDp)
+    private fun resizeMarker(marker: Marker<*>, size: Int) {
         val oldX = marker.layout.x + marker.layout.width / 2
         val oldY = marker.layout.y + marker.layout.height / 2
         marker.layout.width = size
@@ -616,16 +603,6 @@ internal class ThumbOverlayController(
             safe.left, (safe.right - size).coerceAtLeast(safe.left))
         marker.layout.y = (oldY - size / 2).coerceIn(
             safe.top, (safe.bottom - size).coerceAtLeast(safe.top))
-        marker.view.minWidth = size
-        marker.view.minHeight = size
-        marker.view.setTextColor(AppearanceRules.readableTextColor(fill))
-        marker.view.alpha = opacityPercent / 100f
-        marker.view.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(fill)
-            setStroke(dp(2), if (fill == Color.WHITE) Color.DKGRAY else Color.WHITE)
-        }
-        if (label != "◎") marker.view.textSize = 12f
         try {
             windowManager.updateViewLayout(marker.view, marker.layout)
         } catch (_: RuntimeException) {
@@ -1293,7 +1270,7 @@ internal class ThumbOverlayController(
                 showFeedback()
             }, onTap = {}, onDragStart = preview::startTracking, onDragEnd = preview::stopTracking)
         }
-        fun moveAutomatic(request: (Marker) -> TapPoint) {
+        fun moveAutomatic(request: (Marker<TextView>) -> TapPoint) {
             val direct = red?.let(::center) ?: return
             val automatic = white ?: return
             val requested = request(automatic)
@@ -1674,12 +1651,11 @@ internal class ThumbOverlayController(
         background: Int,
         foreground: Int,
         border: Int,
-    ): Marker? {
+    ): Marker<TextView>? {
         val a = appearanceSettings.get()
         val size = dp(a.markerSizeDp)
         val view = circle(label, background, foreground, size, border)
         view.alpha = a.markerOpacityPercent / 100f
-        view.textSize = 12f
         view.contentDescription = if (label == "자동") {
             "자동 터치 보정점. 드래그하면 이 점만 움직입니다"
         } else {
@@ -1740,13 +1716,13 @@ internal class ThumbOverlayController(
         white = null
     }
 
-    private fun moveCenter(marker: Marker, center: TapPoint) {
+    private fun moveCenter(marker: Marker<*>, center: TapPoint) {
         val x = (center.x - marker.view.width / 2f).toInt()
         val y = (center.y - marker.view.height / 2f).toInt()
         if (marker.layout.x != x || marker.layout.y != y) move(marker, x, y)
     }
 
-    private fun move(marker: Marker, x: Int, y: Int) {
+    private fun move(marker: Marker<*>, x: Int, y: Int) {
         marker.layout.x = x
         marker.layout.y = y
         try {
@@ -1756,7 +1732,7 @@ internal class ThumbOverlayController(
         }
     }
 
-    private fun center(marker: Marker): TapPoint {
+    private fun center(marker: Marker<*>): TapPoint {
         val position = IntArray(2)
         marker.view.getLocationOnScreen(position)
         return TapPoint(position[0] + marker.view.width / 2f,
@@ -1838,7 +1814,7 @@ internal class ThumbOverlayController(
         borderColor: Int,
     ) = TextView(context).apply {
         text = label
-        textSize = if (label == "◎") 28f else 12f
+        textSize = 12f
         gravity = Gravity.CENTER
         setTextColor(textColor)
         background = GradientDrawable().apply {

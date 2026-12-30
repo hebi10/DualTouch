@@ -79,7 +79,9 @@ private fun UiAutomation.snapshot(): Snapshot {
                     check(thumb == null)
                     thumb = Rect().also(node::getBoundsInScreen)
                     running = description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 시간 제한 없음") &&
-                        node.text?.toString() == "실행 중"
+                        node.className?.toString() == "android.widget.ImageButton" &&
+                        node.isClickable && node.isEnabled && node.text.isNullOrEmpty() &&
+                        node.stateDescription?.toString() == "실행 중"
                     return
                 }
                 for (index in 0 until node.childCount) {

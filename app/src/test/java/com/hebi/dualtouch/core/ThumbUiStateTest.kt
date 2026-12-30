@@ -17,6 +17,38 @@ class ThumbUiStateTest {
                       now: Long = 1000L, deadline: Long = 21000L, runExpired: Boolean = false) =
         ThumbUiState.resolve(connected, running, processing, paused, calibrating, issue, deadline, now, runExpired)
 
+    @Test fun iconsKeepReadyBlockedAndFinishingDistinctEvenWithTheSameShortLabel() {
+        assertEquals(ThumbStatus.CONNECT, state(connected = false, running = false).status)
+        assertEquals(ThumbStatus.READY, state(running = false).status)
+        assertEquals(ThumbStatus.RETRY, state(running = false, issue = SafetyIssue.KEYBOARD).status)
+        assertEquals(ThumbStatus.WAITING, state(running = false, processing = true).status)
+        assertEquals(ThumbStatus.EXPIRED, state(now = 21000L).status)
+        assertEquals(ThumbStatus.ERROR, state(running = false, issue = SafetyIssue.PAIR_CHANGED).status)
+        assertEquals(ThumbStatus.CALIBRATING, state(running = false, calibrating = true).status)
+        assertEquals(ThumbStatus.PROCESSING, state(processing = true).status)
+        assertEquals(ThumbStatus.PAUSED, state(paused = true).status)
+    }
+
+    @Test fun timedRingTracksTheSessionWhileTheMenuAndSpokenLabelKeepTheirPrecision() {
+        fun timed(now: Long, processing: Boolean = false, paused: Boolean = false) =
+            ThumbUiState.resolve(true, true, processing, paused, false, null,
+                601000L, now, durationSeconds = 600)
+
+        assertEquals(1f, timed(1000L).remainingFraction)
+        val half = timed(301000L)
+        assertEquals(ThumbStatus.RUNNING, half.status)
+        assertEquals(0.5f, half.remainingFraction)
+        assertEquals("5분", half.label)
+        assertTrue(half.description.contains("300초"))
+        assertEquals(0.5f, timed(301000L, processing = true).remainingFraction)
+        assertEquals(0.5f, timed(301000L, paused = true).remainingFraction)
+        assertNull(timed(601000L).remainingFraction)
+        val unlimited = ThumbUiState.resolve(true, true, false, false, false, null,
+            -1L, 1_000L, durationSeconds = 20)
+        assertNull(unlimited.remainingFraction)
+        assertEquals(ThumbStatus.RUNNING, unlimited.status)
+    }
+
     @Test fun visibleCountdownOnlySignalsAnAvailableInputChannel() {
         val ready = state()
         for (busy in listOf(state(processing = true), state(paused = true))) {

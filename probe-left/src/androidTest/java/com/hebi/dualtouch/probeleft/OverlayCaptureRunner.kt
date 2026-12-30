@@ -197,6 +197,7 @@ class OverlayCaptureRunner : Instrumentation() {
         val pkg: String,
         val text: String,
         val description: String,
+        val state: String,
         val bounds: Rect,
         val className: String,
         val enabled: Boolean,
@@ -205,11 +206,14 @@ class OverlayCaptureRunner : Instrumentation() {
         val tapEvidence: List<Long>?,
     )
 
-    private fun VisibleNode.isReadyThumb() = pkg == APP && text == "대기" &&
+    private fun VisibleNode.isThumb() = pkg == APP && className == "android.widget.ImageButton" &&
+        enabled && clickable && text.isEmpty() && description.startsWith("DualTouch 플로팅 버튼.")
+
+    private fun VisibleNode.isReadyThumb() = isThumb() && state == "대기" &&
         description.startsWith("DualTouch 플로팅 버튼. 연결됨 · 실행 대기")
 
-    private fun VisibleNode.isBlockedThumb() = pkg == APP && description.startsWith("DualTouch 플로팅 버튼.") &&
-        (text == "오류" || (text == "대기" && description.startsWith("DualTouch 플로팅 버튼. 입력 일시 중지")))
+    private fun VisibleNode.isBlockedThumb() = isThumb() &&
+        (state == "오류" || (state == "대기" && description.startsWith("DualTouch 플로팅 버튼. 입력 일시 중지")))
 
     private fun VisibleNode.isNativeAction(label: String): Boolean {
         val minimum = (48 * targetContext.resources.displayMetrics.density).toInt()
@@ -225,7 +229,8 @@ class OverlayCaptureRunner : Instrumentation() {
             node.getBoundsInScreen(rect)
             if (node.isVisibleToUser && !rect.isEmpty) {
                 result.add(VisibleNode(node.packageName?.toString().orEmpty(),
-                    node.text?.toString().orEmpty(), node.contentDescription?.toString().orEmpty(), rect,
+                    node.text?.toString().orEmpty(), node.contentDescription?.toString().orEmpty(),
+                    node.stateDescription?.toString().orEmpty(), rect,
                     node.className?.toString().orEmpty(), node.isEnabled, node.isClickable, node.isChecked,
                     if (node.packageName?.toString() in setOf(LEFT, RIGHT))
                         node.extras.getLongArray("dualtouch.probe.tap")?.toList() else null))
@@ -371,7 +376,7 @@ class OverlayCaptureRunner : Instrumentation() {
     }
 
     private fun thumb(label: String) = awaitNode("Thumb $label") {
-        it.pkg == APP && it.text == label && it.description.startsWith("DualTouch 플로팅 버튼.")
+        it.isThumb() && it.state == label
     }
 
     private fun startApp(pkg: String, activity: String, extraFlags: String = "") {
@@ -1313,7 +1318,7 @@ class OverlayCaptureRunner : Instrumentation() {
         val cancel = nodes.singleOrNull { it.isNativeAction("취소") } ?: return false
         if (Rect.intersects(save.bounds, cancel.bounds) ||
             nodes.none { it.isNativeAction("영점 설정 펼치기") } ||
-            nodes.none { it.text == "보정" && it.description.startsWith("DualTouch 플로팅 버튼.") } ||
+            nodes.none { it.isThumb() && it.state == "보정" } ||
             nodes.any { it.text in setOf(START, "실행", "중지", "영점 초기화") ||
                 it.text.startsWith("중앙 기준선 위치:") }) return false
         val panels = mutableListOf<Rect>()
@@ -1514,12 +1519,12 @@ class OverlayCaptureRunner : Instrumentation() {
         observations.put(JSONObject().put("horizontal_calibration_nudge_verified", true))
     }
 
-    private fun VisibleNode.isRunningThumb() = pkg == APP &&
-        Regex("(?:[1-9]|1[0-9]|20)초").matches(text) &&
-        description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 남은 시간 $text · 볼륨 아래 긴급 중지")
+    private fun VisibleNode.isRunningThumb() = isThumb() &&
+        Regex("(?:[1-9]|1[0-9]|20)초").matches(state) &&
+        description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 남은 시간 $state · 볼륨 아래 긴급 중지")
 
-    private fun VisibleNode.isUnlimitedThumb() = pkg == APP &&
-        text == "실행 중" &&
+    private fun VisibleNode.isUnlimitedThumb() = isThumb() &&
+        state == "실행 중" &&
         description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 시간 제한 없음 · 볼륨 아래 긴급 중지")
 
     private fun startSession(): VisibleNode {
@@ -1586,7 +1591,7 @@ class OverlayCaptureRunner : Instrumentation() {
         }
     }
 
-    private fun VisibleNode.isExpiredThumb() = pkg == APP && text == "대기" &&
+    private fun VisibleNode.isExpiredThumb() = isThumb() && state == "대기" &&
         description.startsWith("DualTouch 플로팅 버튼. 실행 시간이 끝났습니다.") && description.contains(START)
 
     private fun verifyTouchSession(approvedSplit: Set<ProbeWindowIdentity>, cycle: Int) {

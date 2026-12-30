@@ -78,6 +78,7 @@ import com.hebi.dualtouch.core.CaptureWindow
 import com.hebi.dualtouch.core.TapCapture
 import com.hebi.dualtouch.core.quickTapWait
 import com.hebi.dualtouch.core.followingTapWait
+import com.hebi.dualtouch.core.ThumbStatus
 import com.hebi.dualtouch.core.ThumbUiState
 import com.hebi.dualtouch.core.PairCalibration
 import com.hebi.dualtouch.core.ObservedWindow
@@ -691,6 +692,7 @@ class TouchMirrorService : AccessibilityService() {
         deadline = session.displayDeadline,
         now = SystemClock.uptimeMillis(),
         runExpired = thumbRunExpired,
+        durationSeconds = selectedSeconds,
     ).let { state ->
         val notice = interruptedTapNotice
         if (notice == null) state else state.copy(description = state.description + "\n" + notice)
@@ -1354,7 +1356,7 @@ class TouchMirrorService : AccessibilityService() {
             ) ?: return discard() else null
             pendingDrag = tracker.replayPlan(other) ?: run {
                 discard()
-                overlay?.showInputHint("더 길게", "한쪽에서 탭으로 처리될 수 있어 건너뛰었습니다. 조금 더 길게 끌어 주세요.")
+                overlay?.showInputHint(ThumbStatus.DRAG_FURTHER, "한쪽에서 탭으로 처리될 수 있어 건너뛰었습니다. 조금 더 길게 끌어 주세요.")
                 return
             }
             // Verify both paths in one inspection, as for a paired tap.
@@ -1442,7 +1444,7 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun showMarginHint() {
-        overlay?.showInputHint("안쪽 터치", "가장자리 입력을 건너뛰었습니다. 창 안쪽을 눌러 주세요.")
+        overlay?.showInputHint(ThumbStatus.MOVE_INWARD, "가장자리 입력을 건너뛰었습니다. 창 안쪽을 눌러 주세요.")
     }
 
     private fun trackThumb(event: MotionEvent, point: TapPoint) {
