@@ -391,8 +391,8 @@ class SettingsActivity : Activity() {
 
     private fun redrawPreview() {
         previewRow.removeAllViews()
-        fun addPreview(label: String, dot: View, size: Int) {
-            dot.contentDescription = "$label 미리보기"
+        fun addPreview(label: String, dot: View, size: Int, description: String = "$label 기준 미리보기") {
+            dot.contentDescription = description
             val params = LinearLayout.LayoutParams(UiKit.dp(this, size), UiKit.dp(this, size))
             if (viewport.stackSettingValues) {
                 val group = UiKit.column(this, 4).apply { gravity = Gravity.CENTER_HORIZONTAL }
@@ -413,7 +413,7 @@ class SettingsActivity : Activity() {
             isClickable = false
             isFocusable = false
         }
-        addPreview("실행 중", button, appearance.thumbSizeDp)
+        addPreview("버튼", button, appearance.thumbSizeDp, "플로팅 버튼 실행 중 미리보기")
         fun addPoint(label: String, fill: Int) {
             previewRow.addView(space(14))
             val dot = previewDot(if (viewport.stackSettingValues) "" else label, fill,
