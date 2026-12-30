@@ -94,6 +94,11 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
             } else control
             addView(slot, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }
+        // Unlike the staggered row, this real menu button covers the same corner in both panes.
+        addView(TrialButton(context, header, "DT_EDGE").apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            isSaveEnabled = false
+        }, LayoutParams(context.dp(48), context.dp(48)).apply { gravity = Gravity.LEFT })
     }
 }
 
@@ -366,7 +371,9 @@ object ProbeTapClock {
         internal set
 }
 
-private class TrialButton(context: Context, header: TrialHeader) : Button(context) {
+private class TrialButton(
+    context: Context, header: TrialHeader, private val key: String = "DT_TAP",
+) : Button(context) {
     private var taps = 0
     private var first = 0L
     private var downs = 0
@@ -409,6 +416,6 @@ private class TrialButton(context: Context, header: TrialHeader) : Button(contex
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
-        info.contentDescription = "DT_TAP taps=$taps first=$first downs=$downs"
+        info.contentDescription = "$key taps=$taps first=$first downs=$downs"
     }
 }

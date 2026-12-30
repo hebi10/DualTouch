@@ -18,7 +18,8 @@ private const val SLIDER = "DT_SLIDER"
 private const val LIST = "DT_SCROLL"
 private const val PAD = "DT_PAD"
 private const val TAP = "DT_TAP"
-private val TARGETS = setOf(SLIDER, LIST, PAD, TAP)
+private const val EDGE = "DT_EDGE"
+private val TARGETS = setOf(SLIDER, LIST, PAD, TAP, EDGE)
 
 private data class Widget(val bounds: Rect, val counts: Map<String, Long>, val changes: List<Long>) {
     fun firstAfter(before: Widget, target: String): Long {
@@ -443,14 +444,33 @@ private fun verifyRouting(
         empty.touches.invalid == 0L && empty.touches.downMs == corner.panes[button].touches.downMs &&
         empty.touches.upMs == corner.panes[button].touches.upMs)
     observations.put(JSONObject().put("routing_verified", "corner"))
-    return corner
+    // Submit a real touch 4dp from the outside edge, then 4dp from both edges.
+    // A DOWN in each pane is insufficient: both menu buttons must actually click once.
+    val menu = direct.controls.getValue(EDGE).bounds
+    val otherMenu = replica.controls.getValue(EDGE).bounds
+    val edgeX = a.left + 8
+    val mappedX = b.left + (edgeX - a.left) * b.width() / a.width()
+    fun pressMenu(case: String, cy: Int, before: Snapshot): Snapshot {
+        val mappedY = b.top + (cy - a.top) * b.height() / a.height()
+        check(menu.contains(edgeX, cy) && otherMenu.contains(mappedX, mappedY))
+        check(!initial.thumb.contains(mappedX, mappedY))
+        val (requested, after) = tap(case, edgeX, cy)
+        after.panes.zip(before.panes).forEach { (pane, old) -> pane.verifyTapCount(old, 1, requested, EDGE) }
+        val (firstPane, secondPane) = after.panes
+        check(firstPane.touches.downMs == secondPane.touches.downMs &&
+            firstPane.touches.upMs == secondPane.touches.upMs)
+        observations.put(JSONObject().put("routing_verified", case))
+        return after
+    }
+    val edgeMenu = pressMenu("menu-edge", menu.centerY(), corner)
+    return pressMenu("menu-corner", menu.bottom - 8, edgeMenu)
 }
 
-private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long) {
+private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long, key: String = TAP) {
     check(id == before.id && owner == before.owner && bounds == before.bounds)
-    check(controls - TAP == before.controls - TAP)
-    val target = controls.getValue(TAP)
-    val prior = before.controls.getValue(TAP)
+    check(controls - key == before.controls - key)
+    val target = controls.getValue(key)
+    val prior = before.controls.getValue(key)
     check(target.bounds == prior.bounds && target["taps"] == prior["taps"] + count &&
         target["downs"] == prior["downs"] + count && touches.downs == before.touches.downs + count &&
         touches.ups == before.touches.ups + count && touches.invalid == 0L &&

@@ -108,7 +108,7 @@ def collect_contact_markers(stream, markers):
 
 BURST_GAPS = (250, 150, 100)
 MIXED_TAPS = ("quick-reverse", "quick-margin")
-ROUTING = ("blank", "reverse", "margin", "inner", *MIXED_TAPS, "covered", "outer", "corner", "stopped")
+ROUTING = ("blank", "reverse", "margin", "inner", *MIXED_TAPS, "covered", "outer", "corner", "menu-edge", "menu-corner", "stopped")
 
 
 def burst_times(lines, gap_ms):

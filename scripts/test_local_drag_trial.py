@@ -248,7 +248,7 @@ class DragProofTest(unittest.TestCase):
         taps = [status(request(5, gap_ms=gap)) for gap in drag.BURST_GAPS]
         routes = [status(request(5, routing=case, second_x=1720)) if case in ("quick-reverse", "quick-margin")
                   else status(request(5, routing=case)) for case in
-                  ("blank", "reverse", "margin", "inner", "quick-reverse", "quick-margin", "covered", "outer", "corner", "stopped")]
+                  ("blank", "reverse", "margin", "inner", "quick-reverse", "quick-margin", "covered", "outer", "corner", "menu-edge", "menu-corner", "stopped")]
         def fire(data, panel):
             if "second_x" in data:
                 self.assertEqual((data["second_x"], data["gap_ms"]), (1720, 150))
@@ -258,6 +258,8 @@ class DragProofTest(unittest.TestCase):
                      start + taps + routes[:4] + [status(request(5, routing="quick-reverse"))],
                      start + taps + routes[:6] + routes[7:],
                      start + taps + routes[:7] + routes[8:],
+                     start + taps + routes[:8] + routes[9:],
+                     start + taps + routes[:9] + routes[10:],
                      start + taps + routes[:-2] + routes[-1:],
                      start + taps + routes[:-1] + [status(request(5, routing="stopped", second_x=123))]):
             self.assertTrue(drag.serve_requests(rows + [b"INSTRUMENTATION_CODE: -1\n"], SOURCE,
@@ -267,7 +269,7 @@ class DragProofTest(unittest.TestCase):
                                               SOURCE, (1080, 2400), [], fire, bursts=[], routing=proof))
         self.assertEqual([row["case"] for row in proof], list(drag.ROUTING))
         self.assertEqual([row.get("measured_gap_us") for row in proof],
-                         [None, None, None, None, 150000, 150000, None, None, None, None])
+                         [None, None, None, None, 150000, 150000, None, None, None, None, None, None])
         self.assertTrue(all(set(row) <= {"case", "press_us", "release_us", "measured_gap_us"} for row in proof))
 
     def test_raw_bounds_and_failure_payload_cannot_escape_into_the_saved_report(self):
