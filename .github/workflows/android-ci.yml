@@ -236,13 +236,19 @@ jobs:
             -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
             ${{ (matrix.scenario == 'countdown' || matrix.scenario == 'calibration' || matrix.scenario == 'vertical-touch') && '-grpc 8556' || '' }}
           script: python3 scripts/${{ matrix.scenario == 'coordinate-drag' && 'ci_coordinate_trial' || 'capture_overlay_screens' }}.py
+      - name: Verify final evidence and retain incomplete trial diagnostics
+        if: always()
+        env:
+          OVERLAY_SCENARIO: ${{ matrix.scenario }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/overlay_evidence.py
       - name: Preserve captured states and diagnostic report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: dualtouch-actual-overlay-screenshots-${{ matrix.scenario }}
           path: qa/overlay-screenshots
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
 
       - name: Identify the isolated retry after an infrastructure failure

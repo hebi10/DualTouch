@@ -43,6 +43,12 @@ private data class Pane(
 private data class Change(val firstMs: Long, val downMs: Long = 0L, val upMs: Long = 0L)
 private data class Snapshot(val panes: List<Pane>, val thumb: Rect, val running: Boolean)
 
+private fun JSONArray.recordRouting(case: String, snapshot: Snapshot) {
+    put(JSONObject().put("routing_step", case).put("probe_counts", JSONArray(snapshot.panes.map {
+        listOf(it.touches.downs, it.touches.ups, it.touches.invalid)
+    })))
+}
+
 /** Read only the two QA panes and the controller. DT_* descriptions are computed on demand. */
 private fun UiAutomation.snapshot(): Snapshot {
     clearCache()
@@ -107,6 +113,11 @@ private fun UiAutomation.snapshot(): Snapshot {
     val (left, right) = panes.map { it.bounds }
     check(!left.isEmpty && !right.isEmpty && left.right <= right.left &&
         maxOf(left.top, right.top) < minOf(left.bottom, right.bottom)) { "Expected a horizontal split" }
+    // Synthetic pane counters only. Recoverable even if instrumentation exits before report.json.
+    android.util.Log.i("DualTouchDragCounts", buildString {
+        append(SystemClock.uptimeMillis())
+        panes.forEach { append(" ").append(it.touches.downs).append(" ").append(it.touches.ups) }
+    })
     return Snapshot(panes, checkNotNull(thumb) { "Controller disappeared" }, running)
 }
 
@@ -363,6 +374,7 @@ private fun verifyRouting(
         send(req.toString())
         SystemClock.sleep(3000)
         val recorded = automation.snapshot()
+        observations.recordRouting(case, recorded)
         check(recorded.running && recorded.panes.map { it.id } == initial.panes.map { it.id }) {
             "Session or pair changed during $case"
         }
@@ -532,6 +544,7 @@ private fun verifyStoppedTouch(
     send(JSONObject(last.request(5, TAP, source)).put("routing", "stopped").toString())
     SystemClock.sleep(3000)
     val after = automation.snapshot()
+    observations.recordRouting("stopped", after)
     check(!after.running && after.panes.last() == replica)
     after.panes.first().verifyTapCount(direct, 1, requested)
     SystemClock.sleep(1500)
