@@ -6,6 +6,88 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WindowSafetyPolicyTest {
+    @Test fun preparedTraceMatchesPreviousPointChecksAcrossEdgesAndWindowChanges() {
+        val bounds = ScreenRect(0, 0, 96, 80)
+        val app = ObservedWindow(WindowLayer.APPLICATION, "probe", bounds, windowId = 4, zOrder = 5)
+        val snapshot = WindowSnapshot("probe", bounds, windowId = 4)
+        val strip = ScreenRect(32, 0, 42, 80)
+        val mask = listOf(ScreenRect(61, 0, 65, 80))
+        val other = ObservedWindow(WindowLayer.SYSTEM, "cover", strip, zOrder = 5)
+        val gesture = other.copy(packageName = SAMSUNG_GESTURE_PACKAGE, zOrder = 2, samsungChromeOwner = true)
+        val cut = listOf(ScreenRect(0, 0, 40, 80), ScreenRect(48, 0, 96, 80))
+        val scenes = listOf(
+            emptyList(), listOf(app), listOf(app, app), listOf(app.copy(windowId = 3)),
+            listOf(app.copy(packageName = "different")), listOf(app.copy(displayId = 1)),
+            listOf(app.copy(touchableRegion = cut)), listOf(app.copy(touchableRegion = listOf(strip))),
+            listOf(app, other), listOf(app, other.copy(zOrder = 4)), listOf(app, other.copy(displayId = 1)),
+            listOf(app, gesture), listOf(app, gesture.copy(touchableRegion = listOf(strip))),
+            listOf(app, other.copy(layer = WindowLayer.WINDOW_CONTROL)),
+            listOf(app, other.copy(layer = WindowLayer.OTHER, zOrder = 6)),
+            listOf(app, other.copy(bounds = ScreenRect(0, 0, 0, 0))),
+            listOf(app, other.copy(layer = WindowLayer.WINDOW_CONTROL, bounds = bounds, touchableRegion = cut)),
+        )
+        val xs = listOf(Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY) +
+            (-1..97).flatMap { listOf(it.toFloat(), it + 0.49f, it + 0.5f) }
+        for (scene in scenes) for (inset in listOf(0f, 24f)) {
+            val hit = WindowSafetyPolicy.prepareHitTest(snapshot, scene, inset, mask)
+            for (x in xs) for (y in listOf(0f, 23.9f, 24f, 40f, 55.5f, 79.6f, 80f)) {
+                val point = TapPoint(x, y)
+                val before = legacyHit(WindowTap(snapshot, point), scene, inset, mask)
+                assertEquals(before, hit?.invoke(point) == true)
+            }
+        }
+    }
+
+    @Test fun prepareAgainWhenAControlAppearsOrDisappears() {
+        val app = identifiedPanes.first()
+        val snapshot = WindowSnapshot(TestPackages.LEFT, app.bounds, windowId = app.windowId)
+        val button = ScreenRect(40, 80, 80, 120)
+        val control = ObservedWindow(WindowLayer.WINDOW_CONTROL, null, button,
+            zOrder = app.zOrder + 1, touchableRegion = listOf(button))
+        val point = TapPoint(55f, 90f)
+        fun allowed(windows: List<ObservedWindow>, pinned: List<ScreenRect> = emptyList()) =
+            WindowSafetyPolicy.prepareHitTest(snapshot, windows, 24f, pinned)?.invoke(point) == true
+        assertTrue(allowed(identifiedPanes))
+        assertFalse(allowed(identifiedPanes + control))
+        assertFalse(allowed(identifiedPanes, listOf(button)))
+        assertTrue(allowed(identifiedPanes))
+    }
+
+    // Freeze the pre-optimization per-point policy as an independent regression oracle.
+    private fun legacyHit(
+        tap: WindowTap, windows: List<ObservedWindow>, inset: Float = 0f,
+        excludedAtCapture: List<ScreenRect> = emptyList(),
+    ): Boolean {
+        val point = tap.point
+        if (!point.x.isFinite() || !point.y.isFinite() || point.onExcludedEdge(excludedAtCapture)) return false
+        val pixel = point.gesturePixel()
+        return legacyClearAt(tap, windows, inset) && (pixel == point || legacyClearAt(tap.copy(point = pixel), windows, inset))
+    }
+
+    private fun legacyClearAt(tap: WindowTap, windows: List<ObservedWindow>, inset: Float): Boolean {
+        val target = windows.singleOrNull {
+            it.layer == WindowLayer.APPLICATION && it.windowId == tap.window.windowId &&
+                it.displayId == tap.window.displayId && it.packageName == tap.window.packageName &&
+                it.bounds == tap.window.bounds
+        } ?: return false
+        val (x, y) = tap.point
+        if (target.touchableRegion != null && target.verifiedTouchableRegion?.any { it.contains(x, y) } != true) {
+            return false
+        }
+        return target.bounds.contains(x, y, inset) && windows.none { window ->
+            if (window === target || window.displayId != target.displayId) return@none false
+            // Gesture strips remain excluded from every tap, even if One UI
+            // reports a lower Z-order. Never send a tap into a system gesture.
+            if (window.samsungChromeOwner && window.packageName == SAMSUNG_GESTURE_PACKAGE) {
+                return@none window.verifiedTouchableRegion?.any { it.contains(x, y) } ?: true
+            }
+            if (window.zOrder < target.zOrder) return@none false
+            window.verifiedTouchableRegion?.let { parts -> return@none parts.any { it.contains(x, y) } }
+            if (window.layer == WindowLayer.WINDOW_CONTROL || window.layer == WindowLayer.OTHER) return@none true
+            !window.bounds.isValid || window.bounds.contains(x, y)
+        }
+    }
+
     @Test fun tapInGapBetweenControlRegionsIsReachable() {
         val app = ObservedWindow(
             WindowLayer.APPLICATION, "com.example.target", ScreenRect(0, 0, 400, 500), windowId = 3,

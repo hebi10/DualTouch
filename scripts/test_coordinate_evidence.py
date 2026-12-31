@@ -36,6 +36,15 @@ class TrialEvidence(unittest.TestCase):
                                              {"event": "stop_INPUT_INSPECTION_INCOMPLETE", "at_ms": 85}])
         self.assertEqual(capture_transitions(lines), [{"enabled": True, "at_ms": 91}])
 
+    def test_drag_phase_markers_allow_only_fixed_names_and_guest_clock(self):
+        from ci_coordinate_trial import probe_events
+        phases = ["drag_inspect","drag_source","drag_target","drag_queue","drag_prepare","drag_built"]
+        lines = [f"event={name} uptime_ms={i}" for i, name in enumerate(phases)]
+        lines += ["event=drag_source uptime_ms=9 x=1", "event=drag_private uptime_ms=10",
+                  "event=drag_built uptime_ms=-2"]
+        self.assertEqual(probe_events("\n".join(lines)),
+                         [{"event": name, "at_ms": i} for i, name in enumerate(phases)])
+
     def test_capture_timing_excludes_other_logs_and_input(self):
         lines = "capture=true uptime_ms=51\ncapture=false uptime_ms=62\ncapture=true uptime_ms=70 x=3\n"
         self.assertEqual(capture_transitions(lines), [{"enabled": True, "at_ms": 51}, {"enabled": False, "at_ms": 62}])

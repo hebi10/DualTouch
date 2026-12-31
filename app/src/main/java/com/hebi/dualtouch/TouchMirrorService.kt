@@ -1613,6 +1613,7 @@ class TouchMirrorService : AccessibilityService() {
         if (following) probeEvent(if (recheck) "follow_recheck" else "follow_read")
         val snapshot = budget.snapshot(dispatchGeneration, SystemClock.uptimeMillis())
             ?: return deliveryTimeout("direct")
+        if (pendingDrag != null) probeEvent("drag_inspect")
         val inspection = inspectWindows(
             when {
                 mode == MirrorMode.THUMB -> if (recheck) InspectionUse.PAIRED_RECHECK else InspectionUse.PAIRED
@@ -1675,6 +1676,7 @@ class TouchMirrorService : AccessibilityService() {
             }
         }
         // A short movement can start on One UI's edge and end inside the app.
+        if (pendingDrag != null) probeEvent("drag_source")
         val reachable = inspection.canReach(original, excludedAtCapture) &&
             (down == touch || inspection.canReach(original.copy(point = down), excludedAtCapture)) &&
             (pendingDrag?.let { inspection.clearTrace(original, it.direct, excludedAtCapture) } != false)
@@ -1687,6 +1689,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         // Check both ends again against the fresh snapshot. A handle may have
         // moved over the mapped DOWN while the finger drifted into a clear UP.
+        if (pendingDrag != null) probeEvent("drag_target")
         val offset = calibration.offsetFor(pair, side)
         fun mappedTap(p: TapPoint) = CoordinateMapper.map(source.bounds, target.bounds, p.x, p.y, inset, offset)
             ?.let { WindowTap(target, it) }
@@ -1728,6 +1731,7 @@ class TouchMirrorService : AccessibilityService() {
             }
             return
         }
+        if (pendingDrag != null) probeEvent("drag_queue")
         replayGesture(original, checkedReplica, snapshot, revalidate,
             replicaFocused = inspection.windowFor(checkedReplica)?.isFocused == true)
     }
@@ -2122,6 +2126,7 @@ class TouchMirrorService : AccessibilityService() {
             result(false)
             return
         }
+        if (pendingDrag != null) probeEvent("drag_prepare")
         val drag = pendingDrag
         val pixels = points.map { it.gesturePixel() }
         val tracks = if (drag == null) emptyList() else drag.pixelTracks(points) ?: return result(false)
@@ -2142,6 +2147,7 @@ class TouchMirrorService : AccessibilityService() {
         val obstructed = control != null && (points.any { control.contains(it.x, it.y) } ||
             tracks.any { trace -> !trace.clearSegments { !control.contains(it.x, it.y) } } ||
             pixels.any { control.contains(it.x, it.y) })
+        if (pendingDrag != null) probeEvent("drag_built")
         if (!allowDispatch(token) { result(false) }) return
         val now = SystemClock.uptimeMillis()
         if (!dispatchGeneration.valid(snapshot, now)) {

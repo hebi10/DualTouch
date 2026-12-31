@@ -45,7 +45,7 @@ def capture_transitions(lines):
 
 
 def probe_events(lines):
-    kinds = r"pane_focus_layer|view_focus|content|other_window|follow_read|follow_recheck|handoff_expired|handoff_changed|stop_[A-Z_]+"
+    kinds = r"pane_focus_layer|view_focus|content|other_window|follow_read|follow_recheck|handoff_expired|handoff_changed|drag_inspect|drag_source|drag_target|drag_queue|drag_prepare|drag_built|stop_[A-Z_]+"
     events = []
     for line in lines.splitlines():
         match = re.fullmatch(rf"event=({kinds}) uptime_ms=([0-9]+)", line)

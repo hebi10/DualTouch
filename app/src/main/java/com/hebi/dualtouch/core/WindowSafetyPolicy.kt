@@ -831,34 +831,42 @@ object WindowSafetyPolicy {
     fun isTapUnobstructed(
         tap: WindowTap, windows: List<ObservedWindow>, inset: Float = 0f,
         excludedAtCapture: List<ScreenRect> = emptyList(),
-    ): Boolean {
-        val point = tap.point
-        if (!point.x.isFinite() || !point.y.isFinite() || point.onExcludedEdge(excludedAtCapture)) return false
-        val pixel = point.gesturePixel()
-        return clearAt(tap, windows, inset) && (pixel == point || clearAt(tap.copy(point = pixel), windows, inset))
-    }
+    ): Boolean = prepareHitTest(tap.window, windows, inset, excludedAtCapture)?.invoke(tap.point) == true
 
-    private fun clearAt(tap: WindowTap, windows: List<ObservedWindow>, inset: Float): Boolean {
+    // The returned predicate belongs to this one inspection. Never retain it
+    // across a window change, a recheck or a continued gesture.
+    internal fun prepareHitTest(
+        window: WindowSnapshot, windows: List<ObservedWindow>, inset: Float,
+        excludedAtCapture: List<ScreenRect>,
+    ): ((TapPoint) -> Boolean)? {
         val target = windows.singleOrNull {
-            it.layer == WindowLayer.APPLICATION && it.windowId == tap.window.windowId &&
-                it.displayId == tap.window.displayId && it.packageName == tap.window.packageName &&
-                it.bounds == tap.window.bounds
-        } ?: return false
-        val (x, y) = tap.point
-        if (target.touchableRegion != null && target.verifiedTouchableRegion?.any { it.contains(x, y) } != true) {
-            return false
-        }
-        return target.bounds.contains(x, y, inset) && windows.none { window ->
-            if (window === target || window.displayId != target.displayId) return@none false
-            // Gesture strips remain excluded from every tap, even if One UI
-            // reports a lower Z-order. Never send a tap into a system gesture.
-            if (window.samsungChromeOwner && window.packageName == SAMSUNG_GESTURE_PACKAGE) {
-                return@none window.verifiedTouchableRegion?.any { it.contains(x, y) } ?: true
+            it.layer == WindowLayer.APPLICATION && it.windowId == window.windowId &&
+                it.displayId == window.displayId && it.packageName == window.packageName &&
+                it.bounds == window.bounds
+        } ?: return null
+        val region = target.verifiedTouchableRegion
+        if (target.touchableRegion != null && region == null) return null
+        val blocked = ArrayList<ScreenRect>(excludedAtCapture)
+        for (other in windows) {
+            if (other === target || other.displayId != target.displayId) continue
+            // Samsung gesture strips remain excluded even behind the app.
+            val gesture = other.samsungChromeOwner && other.packageName == SAMSUNG_GESTURE_PACKAGE
+            if (!gesture && other.zOrder < target.zOrder) continue
+            val parts = other.verifiedTouchableRegion
+            if (parts != null) {
+                blocked.addAll(parts)
+            } else {
+                if (gesture || other.layer == WindowLayer.WINDOW_CONTROL || other.layer == WindowLayer.OTHER ||
+                    !other.bounds.isValid) return null
+                blocked.add(other.bounds)
             }
-            if (window.zOrder < target.zOrder) return@none false
-            window.verifiedTouchableRegion?.let { parts -> return@none parts.any { it.contains(x, y) } }
-            if (window.layer == WindowLayer.WINDOW_CONTROL || window.layer == WindowLayer.OTHER) return@none true
-            !window.bounds.isValid || window.bounds.contains(x, y)
+        }
+        fun clearAt(p: TapPoint) = target.bounds.contains(p.x, p.y, inset) &&
+            (region == null || region.any { it.contains(p.x, p.y) }) &&
+            blocked.none { it.contains(p.x, p.y) }
+        return { point ->
+            val pixel = point.gesturePixel()
+            point.x.isFinite() && point.y.isFinite() && clearAt(point) && (pixel == point || clearAt(pixel))
         }
     }
 
