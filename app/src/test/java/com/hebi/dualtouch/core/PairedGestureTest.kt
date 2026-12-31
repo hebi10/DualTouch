@@ -70,6 +70,16 @@ class PairedGestureTest {
         fun eligible(vararg items: ObservedWindow) = missing.canRefreshIdlePair(pair, items.toList(), "controller")
         assertTrue(eligible())
         assertTrue(eligible(own))
+        // An expired read discards snapshots. It cannot prove an empty window list.
+        assertFalse(missing.canRefreshIdlePair(pair, null, "controller"))
+        val bar = own.copy(layer = WindowLayer.SYSTEM, bounds = ScreenRect(0, 0, 1968, 42))
+        assertTrue(eligible(app, bar))
+        assertFalse(eligible(app, bar.copy(bounds = b.bounds)))
+        assertFalse(eligible(app, bar.copy(bounds = a.bounds, zOrder = 5)))
+        assertFalse(eligible(app, own.copy(layer = WindowLayer.OTHER)))
+        assertFalse(eligible(app, own.copy(layer = WindowLayer.WINDOW_CONTROL)))
+        assertFalse(eligible(app, own.copy(layer = WindowLayer.SPLIT_DIVIDER)))
+        assertTrue(eligible(app, own.copy(layer = WindowLayer.SPLIT_DIVIDER, bounds = ScreenRect(976, 0, 992, 2184))))
         assertTrue(eligible(own, app.copy(inputInspection = InputInspection.UNAVAILABLE)))
         assertFalse(missing.canRefreshIdlePair(null, emptyList(), "controller"))
         for (issue in SafetyIssue.entries - missing) {

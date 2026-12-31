@@ -1910,7 +1910,7 @@ class TouchMirrorService : AccessibilityService() {
                     replicaHandoff.reading(snapshot)
                 }
             } catch (_: RuntimeException) {
-                WindowInspection(SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE), emptyList(), emptyList())
+                WindowInspection(SafetyAssessment(null, SafetyIssue.INPUT_INSPECTION_INCOMPLETE), emptyList(), null)
             }
             if (!replicaHandoff.reading(snapshot)) return@read
             handler.post {
@@ -2351,7 +2351,17 @@ class TouchMirrorService : AccessibilityService() {
             val missingIdle = !refreshLayout && inspection != null && activeStarted && thumbRunning &&
                 capturing && !menuPaused && approvedAppPair != null && completed == null &&
                 tapProgress == null && contact == null && tapStart == null && !nextTap.occupied && pendingDrag == null &&
-                assessment.issue.canRefreshIdlePair(activeWindowPair, inspection.metadata, packageName)
+                assessment.issue.canRefreshIdlePair(activeWindowPair, inspection.currentWindows, packageName)
+            if (BuildConfig.DEBUG && assessment.issue == SafetyIssue.MISSING_PAIR) {
+                val snapshot = inspection?.currentWindows
+                probeEvent(when {
+                    refreshLayout -> "missing_recheck"
+                    snapshot == null -> "missing_expired"
+                    snapshot.isEmpty() -> "missing_empty"
+                    snapshot.count { it.layer == WindowLayer.APPLICATION } < 2 -> "missing_partial"
+                    else -> "missing_ambiguous"
+                })
+            }
             if (missingIdle) {
                 if (!setCapture(false)) return
                 if (BuildConfig.DEBUG) probeEvent("idle_pair_refresh")
@@ -2805,7 +2815,7 @@ class TouchMirrorService : AccessibilityService() {
         active: () -> Boolean = { true },
     ): WindowInspection {
         if (thumbMode && approval == null) {
-            return WindowInspection(SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR), emptyList(), emptyList())
+            return WindowInspection(SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR), emptyList(), null)
         }
         val environment = readWindowEnvironment(use = use, validUntil = deadline, approval = approval,
             running = thumbMode,
@@ -2815,7 +2825,7 @@ class TouchMirrorService : AccessibilityService() {
             thumbMode = thumbMode, attached = attached, currentRevision = currentRevision, active = active)
             ?: return WindowInspection(SafetyAssessment(null, if (SystemClock.uptimeMillis() >= deadline) {
                 SafetyIssue.TAP_DELIVERY_TIMEOUT
-            } else SafetyIssue.INPUT_INSPECTION_INCOMPLETE), emptyList(), emptyList())
+            } else SafetyIssue.INPUT_INSPECTION_INCOMPLETE), emptyList(), null)
         val (snapshots, workArea, expired) = environment
         val visible = snapshots.map { it.metadata }
         val assessed = environment.deniedLayout ?: if (thumbMode) {
@@ -2824,7 +2834,7 @@ class TouchMirrorService : AccessibilityService() {
             WindowSafetyPolicy.inspect(visible, packageName, workArea)
         }
         val assessment = WindowSafetyPolicy.enforceReadDeadline(assessed, expired)
-        if (expired) return WindowInspection(assessment, emptyList(), emptyList())
+        if (expired) return WindowInspection(assessment, emptyList(), null)
         return WindowInspection(assessment, snapshots, visible, safeTapInset, { overlay?.controlBounds() },
             verifiedReplicaLayout = thumbMode && use == InspectionUse.REPLICA && environment.deniedLayout == null,
             edgeTapArea = workArea.edgeTapArea)

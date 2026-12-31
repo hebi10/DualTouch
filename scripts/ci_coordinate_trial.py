@@ -45,7 +45,7 @@ def capture_transitions(lines):
 
 
 def probe_events(lines):
-    kinds = r"pane_focus_layer|view_focus|content|other_window|follow_read|follow_recheck|handoff_expired|handoff_changed|idle_pair_refresh|drag_inspect|drag_source|drag_target|drag_queue|drag_prepare|drag_built|(?:stop|hold)_[A-Z_]+"
+    kinds = r"pane_focus_layer|view_focus|content|other_window|follow_read|follow_recheck|handoff_expired|handoff_changed|idle_pair_refresh|missing_(?:expired|empty|partial|ambiguous|recheck)|drag_inspect|drag_source|drag_target|drag_queue|drag_prepare|drag_built|(?:stop|hold)_[A-Z_]+"
     kinds += r"|thumb_(?:paused|processing|error|waiting|hint|state|button|description|other)"
     events = []
     for line in lines.splitlines():

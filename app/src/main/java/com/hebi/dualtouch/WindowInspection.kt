@@ -26,14 +26,17 @@ internal data class ReadWindow(
 internal class WindowInspection(
     val assessment: SafetyAssessment,
     private val windows: List<ReadWindow>,
-    val metadata: List<ObservedWindow>,
+    val currentWindows: List<ObservedWindow>?,
     private val safeTapInset: Float = Float.POSITIVE_INFINITY,
     private val controlBounds: () -> ScreenRect? = { null },
     val verifiedReplicaLayout: Boolean = false,
     private val edgeTapArea: ScreenRect? = null,
 ) {
+    // null indicates a discarded read. Only a completed snapshot may show zero windows.
+    private val metadata = currentWindows.orEmpty()
+
     init {
-        require(!assessment.allowed || (safeTapInset.isFinite() && safeTapInset > 0f))
+        require(!assessment.allowed || (currentWindows != null && safeTapInset.isFinite() && safeTapInset > 0f))
     }
 
     fun tapCapture(read: (List<AccessibilityWindowInfo>) -> List<CaptureWindow>?): TapCapture? =

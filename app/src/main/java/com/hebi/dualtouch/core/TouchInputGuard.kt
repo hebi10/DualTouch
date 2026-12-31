@@ -207,9 +207,13 @@ internal fun TapProgress?.canRecheckCapture(issue: SafetyIssue, capturing: Boole
 // A partial idle snapshot is never authority to send input. Only an empty list
 // or a subset of the same panes can request a fresh read with capture disabled.
 internal fun SafetyIssue.canRefreshIdlePair(
-    pair: WindowPair?, windows: List<ObservedWindow>, controller: String,
+    pair: WindowPair?, windows: List<ObservedWindow>?, controller: String,
 ): Boolean {
-    if (this != SafetyIssue.MISSING_PAIR || pair == null) return false
+    if (this != SafetyIssue.MISSING_PAIR || pair == null || windows == null) return false
+    // No Z-order or touchable region may be inferred for an absent pane.
+    val panes = listOf(pair.left, pair.right).map {
+        ObservedWindow(WindowLayer.APPLICATION, it.packageName, it.bounds, it.displayId, windowId = it.windowId)
+    }
     var seenApp = false
     for (w in windows) {
         if (w.pictureInPicture || w.displayId != pair.left.displayId ||
@@ -224,8 +228,15 @@ internal fun SafetyIssue.canRefreshIdlePair(
             }
             if (w.packageName != expected.packageName || w.bounds != expected.bounds) return false
             seenApp = true
-        } else if (w.focused || w.layer == WindowLayer.INPUT_METHOD ||
-            (w.layer == WindowLayer.ACCESSIBILITY && w.packageName != controller)) return false
+        } else {
+            if (w.focused || !w.bounds.isValid) return false
+            when (w.layer) {
+                WindowLayer.SYSTEM -> if (w.blocksSystemInput(panes)) return false
+                WindowLayer.ACCESSIBILITY -> if (w.packageName != controller) return false
+                WindowLayer.SPLIT_DIVIDER -> if (panes.any { it.bounds.overlaps(w.bounds) }) return false
+                else -> return false
+            }
+        }
     }
     return true
 }
