@@ -1094,7 +1094,20 @@ class TouchMirrorService : AccessibilityService() {
             if (!checkCaptureConditions(token)) return
             // Events during the worker read already invalidated its revision.
             // Reject it or request a fresh full inspection on the service thread.
-            if (replicaHandoff.reading || pendingIdlePairRead != null) return
+            if (replicaHandoff.reading) return
+            if (pendingIdlePairRead != null) {
+                // Keep checking for a confirmed blocker while capture is disabled.
+                // Only the same incomplete split view may wait for the scheduled read.
+                val inspection = inspectWindows(InspectionUse.EVENT_INPUT)
+                if (!checkCaptureConditions(token)) return
+                val assessment = inspection.assessment
+                val issue = activePairIssue(assessment) ?: return
+                if (issue.canRefreshIdlePair(activeWindowPair, inspection.currentWindows, packageName,
+                        assessment.extraAppWindows?.reason)) return
+                logDispatchBlock("idle_recheck", issue.name)
+                stopForInspection(issue)
+                return
+            }
             // Invalidate the pending result now and enqueue one complete layout
             // and focus read behind the current burst, with no added timer.
             // Any new change after that read still cancels the queued submission.
