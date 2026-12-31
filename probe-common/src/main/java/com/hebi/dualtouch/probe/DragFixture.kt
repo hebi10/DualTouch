@@ -79,7 +79,12 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
                 radius(RoundedCorner.POSITION_TOP_RIGHT))
             val bottom = maxOf(reserved.bottom, radius(RoundedCorner.POSITION_BOTTOM_LEFT),
                 radius(RoundedCorner.POSITION_BOTTOM_RIGHT))
-            view.setPadding(reserved.left, top, reserved.right, bottom)
+            // A landscape camera cutout is local to part of the side. Padding
+            // every row by its width moves even the bottom buttons away from
+            // the 4dp and 20dp edge probes. Keep the visible system bars on
+            // each side and leave cutout hit testing to the real input path.
+            val bars = insets.getInsets(WindowInsets.Type.systemBars())
+            view.setPadding(bars.left, top, bars.right, bottom)
             insets
         }
         fun menuButton(key: String) = TrialButton(context, header, key).apply {
