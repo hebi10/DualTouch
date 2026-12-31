@@ -195,6 +195,7 @@ class TouchMirrorService : AccessibilityService() {
         private const val MAX_BLOCKER_OWNER_READS = 3
         private const val MAX_REGION_RECTS = 64
         private const val CONTENT_REFRESH_MS = 32L
+        private const val IDLE_IDENTITY_RECHECK_MS = 160L
         private const val GESTURE_CALLBACK_TIMEOUT_MS = 2_000L
         // Android updates the input filter asynchronously and can discard its old injector.
         // Yield once after disabling capture, within the original authorization deadline.
@@ -245,6 +246,7 @@ class TouchMirrorService : AccessibilityService() {
     private var pendingEdges = emptyList<ScreenRect>()
     private var pendingFirstRead: Runnable? = null
     private var pendingFollowRead: Runnable? = null
+    private var pendingIdlePairRead: Runnable? = null
     private var sourceReleasedAt = -1L
     private var sourceSubmittedAt = -1L
     private var afterRelease: (() -> Unit)? = null
@@ -319,6 +321,8 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun invalidateDispatch(keepIndicator: Boolean = false) {
+        pendingIdlePairRead?.let(handler::removeCallbacks)
+        pendingIdlePairRead = null
         clearNextTap()
         contact = null
         pendingDrag = null
@@ -1090,7 +1094,7 @@ class TouchMirrorService : AccessibilityService() {
             if (!checkCaptureConditions(token)) return
             // Events during the worker read already invalidated its revision.
             // Reject it or request a fresh full inspection on the service thread.
-            if (replicaHandoff.reading) return
+            if (replicaHandoff.reading || pendingIdlePairRead != null) return
             // Invalidate the pending result now and enqueue one complete layout
             // and focus read behind the current burst, with no added timer.
             // Any new change after that read still cancels the queued submission.
@@ -2399,8 +2403,9 @@ class TouchMirrorService : AccessibilityService() {
             // Never reuse the old layout or keep the filter on during the new read.
             val idleCapture = !refreshLayout && activeStarted && thumbRunning && capturing && !menuPaused &&
                 approvedAppPair != null && completed == null && tapProgress == null && noPendingTouch
+            val extraReason = assessment.extraAppWindows?.reason
             val recheckIdlePair = idleCapture && inspection != null &&
-                assessment.issue.canRefreshIdlePair(activeWindowPair, inspection.currentWindows, packageName)
+                assessment.issue.canRefreshIdlePair(activeWindowPair, inspection.currentWindows, packageName, extraReason)
             if (BuildConfig.DEBUG && assessment.issue == SafetyIssue.MISSING_PAIR) {
                 val snapshot = inspection?.currentWindows
                 probeEvent(when {
@@ -2431,12 +2436,18 @@ class TouchMirrorService : AccessibilityService() {
                 // check. There is no pending path or authorization to submit a touch.
                 dispatching = true
                 val read = Runnable {
-                    if (!dispatchGeneration.valid(token) || !dispatching) return@Runnable
+                    if (!dispatchGeneration.valid(token)) return@Runnable
+                    pendingIdlePairRead = null
+                    if (!dispatching) return@Runnable
                     dispatching = false
                     refreshCapture(refreshLayout = true)
                     overlay?.updateThumbState()
                 }
-                if (recheckIdlePair) handler.postDelayed(read, CONTENT_REFRESH_MS) else handler.post(read)
+                if (recheckIdlePair && extraReason != null) {
+                    // Let the transient layout finish while capture is disabled.
+                    pendingIdlePairRead = read
+                    handler.postDelayed(read, IDLE_IDENTITY_RECHECK_MS)
+                } else if (recheckIdlePair) handler.postDelayed(read, CONTENT_REFRESH_MS) else handler.post(read)
                 return
             }
             if (!ensureThumbOverlay()) {
