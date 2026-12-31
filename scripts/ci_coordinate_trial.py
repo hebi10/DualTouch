@@ -44,6 +44,17 @@ def capture_transitions(lines):
     return events
 
 
+def probe_events(lines):
+    kinds = r"pane_focus_layer|view_focus|content|other_window|follow_read|follow_recheck|handoff_expired|handoff_changed|idle_pair_refresh|missing_(?:expired|empty|partial|ambiguous|recheck)|drag_inspect|drag_source|drag_target|drag_queue|drag_prepare|drag_built|(?:stop|hold)_[A-Z_]+"
+    kinds += r"|thumb_(?:paused|processing|error|waiting|hint|state|button|description|other)"
+    events = []
+    for line in lines.splitlines():
+        match = re.fullmatch(rf"event=({kinds}) uptime_ms=([0-9]+)", line)
+        if match:
+            events.append({"event": match[1], "at_ms": int(match[2])})
+    return events[-200:]
+
+
 def one(directory, pattern):
     path, = (ROOT / directory).rglob(pattern)
     return path
@@ -104,6 +115,7 @@ def run():
         ][-500:])
         transitions = split.adb("logcat", "-d", "-v", "raw", "-s", "DualTouchProbeQA:I").decode(errors="replace")
         split.put(OUT / "capture-transitions.json", capture_transitions(transitions))
+        split.put(OUT / "probe-events.json", probe_events(transitions))
         timing = split.adb("logcat", "-d", "-v", "raw", "-s", "DualTouchInspection:I").decode(errors="replace")
         pattern = re.compile(r"inspection (?:[a-z_]+_ms=\d+ ){7}outcome=(?:complete|timeout|exception) stage=[a-z_]+"
                              r"|dispatch_block stage=[a-z_]+ reason=[A-Z_]+")

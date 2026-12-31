@@ -26,14 +26,17 @@ internal data class ReadWindow(
 internal class WindowInspection(
     val assessment: SafetyAssessment,
     private val windows: List<ReadWindow>,
-    private val metadata: List<ObservedWindow>,
+    val currentWindows: List<ObservedWindow>?,
     private val safeTapInset: Float = Float.POSITIVE_INFINITY,
     private val controlBounds: () -> ScreenRect? = { null },
     val verifiedReplicaLayout: Boolean = false,
     private val edgeTapArea: ScreenRect? = null,
 ) {
+    // null indicates a discarded read. Only a completed snapshot may show zero windows.
+    private val metadata = currentWindows.orEmpty()
+
     init {
-        require(!assessment.allowed || (safeTapInset.isFinite() && safeTapInset > 0f))
+        require(!assessment.allowed || (currentWindows != null && safeTapInset.isFinite() && safeTapInset > 0f))
     }
 
     fun tapCapture(read: (List<AccessibilityWindowInfo>) -> List<CaptureWindow>?): TapCapture? =
@@ -53,10 +56,9 @@ internal class WindowInspection(
         tap: WindowTap, path: List<TapPoint>, excluded: List<ScreenRect> = emptyList(),
     ): Boolean {
         val control = controlBounds()
-        return path.all { canReach(tap.copy(point = it), excluded, control) } &&
-            path.clearSegments(excluded + assessment.excludedEdges) {
-                canReach(tap.copy(point = it), excluded, control)
-            }
+        val hit = WindowSafetyPolicy.prepareHitTest(tap.window, metadata, safeTapInset, excluded) ?: return false
+        fun reachable(point: TapPoint) = unobstructed(tap, point, control, hit)
+        return path.all(::reachable) && path.clearSegments(excluded + assessment.excludedEdges, ::reachable)
     }
 
     fun canReach(
@@ -76,11 +78,15 @@ internal class WindowInspection(
     private fun unobstructed(
         tap: WindowTap, excludedAtCapture: List<ScreenRect>, control: ScreenRect?, inset: Float,
     ): Boolean {
-        val (x, y) = tap.point
-        val pixel = tap.point.gesturePixel()
+        val hit = WindowSafetyPolicy.prepareHitTest(tap.window, metadata, inset, excludedAtCapture) ?: return false
+        return unobstructed(tap, tap.point, control, hit)
+    }
+
+    private fun unobstructed(tap: WindowTap, point: TapPoint, control: ScreenRect?, hit: (TapPoint) -> Boolean): Boolean {
+        val (x, y) = point
+        val pixel = point.gesturePixel()
         if (control?.contains(x, y) == true || control?.contains(pixel.x, pixel.y) == true ||
-            tap.point.onExcludedEdge(assessment.excludedEdges) ||
-            !WindowSafetyPolicy.isTapUnobstructed(tap, metadata, inset, excludedAtCapture)
+            point.onExcludedEdge(assessment.excludedEdges) || !hit(point)
         ) return false
         return try {
             val region = regions.getOrPut(tap.window.windowId) {

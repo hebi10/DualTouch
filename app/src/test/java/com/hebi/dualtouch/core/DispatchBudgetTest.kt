@@ -7,6 +7,49 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DispatchBudgetTest {
+    @Test fun queuedTapDrainsFocusBeforeInspectingWithinItsPhysicalReleaseClock() {
+        val windows = DispatchGeneration()
+        val token = windows.current()
+        val second = DispatchBudget(1000, 500)
+        fun step(now: Long, drain: Boolean) = second.replicaStep(
+            windows, token, null, now, second.replicaReadAt(windows, awaitingFocus = true), drain)
+        windows.windowsChanged(1057)
+        assertEquals(ReplicaStep.WAIT, step(1066, true))
+        windows.windowsChanged(1091)
+        assertEquals(ReplicaStep.WAIT, step(1096, true))
+        assertEquals(ReplicaStep.DRAIN, step(1123, true))
+        assertEquals(ReplicaStep.INSPECT, step(1123, false))
+        // A slow first gesture does not restart a focus wait at its callback.
+        assertEquals(ReplicaStep.DRAIN, step(1400, true))
+        assertEquals(ReplicaStep.TIMEOUT, step(1500, false))
+        windows.invalidate()
+        assertEquals(ReplicaStep.CANCELED, step(1230, false))
+    }
+
+    @Test fun followUpRecheckCoalescesLateFocusWithoutAuthorizingAStaleSecondGesture() {
+        val windows = DispatchGeneration()
+        val token = windows.current()
+        val second = DispatchBudget(1000, 500)
+        val stale = checkNotNull(second.snapshot(windows, 1040))
+        windows.windowsChanged(1205)
+        assertFalse(windows.valid(stale, 1205))
+        val retry = second.settleAfterChange(1205)
+        assertEquals(1237L, retry.replicaReadAt(windows))
+        windows.windowsChanged(1211)
+        fun step(now: Long, drain: Boolean) = retry.replicaStep(
+            windows, token, null, now, retry.replicaReadAt(windows), drain)
+        assertEquals(ReplicaStep.WAIT, step(1237, true))
+        assertEquals(ReplicaStep.DRAIN, step(1243, true))
+        assertEquals(ReplicaStep.INSPECT, step(1243, false))
+        val fresh = checkNotNull(retry.snapshot(windows, 1243))
+        assertEquals(1500L, fresh.deadline)
+        windows.windowsChanged(1244)
+        assertFalse(windows.valid(fresh, 1244))
+        assertEquals(ReplicaStep.TIMEOUT, step(1500, false))
+        windows.invalidate()
+        assertEquals(ReplicaStep.CANCELED, step(1245, false))
+    }
+
     @Test fun unreadReplicaTreeCanUseOnlyTheOriginalWindowForOneNewInspection() {
         val generation = DispatchGeneration()
         val first = DispatchBudget(1000, 500)

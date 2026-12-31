@@ -26,6 +26,35 @@ class TrialEvidence(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             verify_controls({"observations": self.events[::-1]})
 
+    def test_probe_events_use_guest_clock_and_never_copy_extra_fields(self):
+        from ci_coordinate_trial import probe_events
+        lines = ("event=follow_read uptime_ms=51\nevent=pane_focus_layer uptime_ms=52\n"
+                 "event=follow_recheck uptime_ms=80 x=5\nevent=unknown uptime_ms=81\n"
+                 "event=stop_INPUT_INSPECTION_INCOMPLETE uptime_ms=85\ncapture=true uptime_ms=91")
+        self.assertEqual(probe_events(lines), [{"event": "follow_read", "at_ms": 51},
+                                             {"event": "pane_focus_layer", "at_ms": 52},
+                                             {"event": "stop_INPUT_INSPECTION_INCOMPLETE", "at_ms": 85}])
+        self.assertEqual(capture_transitions(lines), [{"enabled": True, "at_ms": 91}])
+
+    def test_probe_hold_and_thumb_diagnostics_never_include_window_text(self):
+        from ci_coordinate_trial import probe_events
+        lines = ["event=hold_PAIR_CHANGED uptime_ms=1", "event=thumb_paused uptime_ms=2",
+                 "event=thumb_private uptime_ms=3", "event=thumb_waiting uptime_ms=4 package=other",
+                 "event=hold_123 uptime_ms=5", "event=thumb_state uptime_ms=6"]
+        self.assertEqual(probe_events("\n".join(lines)), [
+            {"event": "hold_PAIR_CHANGED", "at_ms": 1}, {"event": "thumb_paused", "at_ms": 2},
+            {"event": "thumb_state", "at_ms": 6},
+        ])
+
+    def test_drag_phase_markers_allow_only_fixed_names_and_guest_clock(self):
+        from ci_coordinate_trial import probe_events
+        phases = ["idle_pair_refresh","missing_empty","missing_recheck","drag_inspect","drag_source","drag_target","drag_queue","drag_prepare","drag_built"]
+        lines = [f"event={name} uptime_ms={i}" for i, name in enumerate(phases)]
+        lines += ["event=drag_source uptime_ms=9 x=1", "event=drag_private uptime_ms=10",
+                  "event=drag_built uptime_ms=-2"]
+        self.assertEqual(probe_events("\n".join(lines)),
+                         [{"event": name, "at_ms": i} for i, name in enumerate(phases)])
+
     def test_capture_timing_excludes_other_logs_and_input(self):
         lines = "capture=true uptime_ms=51\ncapture=false uptime_ms=62\ncapture=true uptime_ms=70 x=3\n"
         self.assertEqual(capture_transitions(lines), [{"enabled": True, "at_ms": 51}, {"enabled": False, "at_ms": 62}])
@@ -40,6 +69,23 @@ class TrialEvidence(unittest.TestCase):
         for invalid in ([90, 91, 500, 501], [155, 156, 156, 157], [155, 156, 200, 201]):
             with self.assertRaises(RuntimeError):
                 drag.verify_received_bursts([dict(events[0], paired_tap_times_ms=invalid), *events[1:]], bursts)
+
+    def test_each_menu_needs_one_button_click_per_pane_and_no_private_input(self):
+        import local_drag_trial as drag
+        menus = [dict(menu_case=case, resumed=True, menu_counts=[[1, 1, 1, 1]] * 2)
+                 for case in ("menu-edge", "menu-corner", "right-top", "right-bottom")]
+        def save(rows):
+            return drag.safe_report({"observations": rows})["observations"]
+        drag.verify_menu_contacts(save(menus))
+        for bad in (dict(resumed=False), dict(menu_case="private"), dict(menu_counts=[[1, 1, 1, 0]] * 2),
+                    dict(menu_counts=[[1, 1, 1, 1], [2, 2, 2, 2]]), dict(menu_counts=[[1, 1, 1, True]] * 2),
+                    dict(menu_counts=[[1, 1, 1, "private"]] * 2)):
+            proof = save([menus[0], dict(menus[1], **bad), *menus[2:]])
+            self.assertNotIn("private", str(proof))
+            with self.assertRaises(RuntimeError):
+                drag.verify_menu_contacts(proof)
+        with self.assertRaises(RuntimeError):
+            drag.verify_menu_contacts(save(menus[1:]))
 
     def test_burst_measurements_are_from_guest_contacts(self):
         import local_drag_trial as drag

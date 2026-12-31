@@ -30,7 +30,7 @@ class ContactBoundaryTest {
         assertTrue(hit(1928f, 800f, listOf(ScreenRect(910, 710, 976, 850))) is ContactBoundary.Outside)
     }
 
-    @Test fun shortTapsKeepTheDividerMarginOuterGuardAndRoundedPixelChecks() {
+    @Test fun shortTapsRetainTheDividerMarginAndRejectRoundedPixelsOutsideThePane() {
         for (axis in SplitOrientation.entries) {
             val b = if (axis == SplitOrientation.HORIZONTAL) ScreenRect(610, 0, 1210, 500)
                 else ScreenRect(0, 510, 600, 1010)
@@ -38,15 +38,19 @@ class ContactBoundaryTest {
             fun check(x: Float, y: Float, side: TouchSide = TouchSide.LEFT) =
                 layout.shortTapBoundary(TapPoint(x, y), side, 24f, CalibrationOffset.ZERO)
             assertTrue(check(8f, 8f) is ContactBoundary.Accept)
-            assertTrue(check(7.9f, 90f) is ContactBoundary.Margin)
-            assertTrue(check(90f, 7.9f) is ContactBoundary.Margin)
-            assertTrue(check(591.6f, 491.6f, TouchSide.RIGHT) is ContactBoundary.Margin)
+            assertTrue(check(7.9f, 90f) is ContactBoundary.Accept)
+            assertTrue(check(90f, 7.9f) is ContactBoundary.Accept)
+            assertTrue(check(591.6f, 491.6f, TouchSide.RIGHT) is ContactBoundary.Accept)
+            assertTrue(check(599.6f, 491.6f) is ContactBoundary.Outside)
+            assertTrue(check(591.6f, 499.6f) is ContactBoundary.Outside)
             if (axis == SplitOrientation.HORIZONTAL) {
-                assertTrue(check(580f, 12f) is ContactBoundary.Margin)
+                assertTrue(check(580f, 12f) is ContactBoundary.Accept)
+                assertTrue(check(580f, 200f) is ContactBoundary.Margin)
                 assertTrue(check(630f, 200f, TouchSide.RIGHT) is ContactBoundary.Margin)
                 assertTrue(check(605f, 200f) is ContactBoundary.Outside)
             } else {
-                assertTrue(check(12f, 480f) is ContactBoundary.Margin)
+                assertTrue(check(12f, 480f) is ContactBoundary.Accept)
+                assertTrue(check(200f, 480f) is ContactBoundary.Margin)
                 assertTrue(check(200f, 530f, TouchSide.RIGHT) is ContactBoundary.Margin)
                 assertTrue(check(200f, 505f) is ContactBoundary.Outside)
             }
@@ -54,6 +58,74 @@ class ContactBoundaryTest {
         // Interior taps must not gain a new route into an edge due to different pane widths.
         assertTrue(pair.shortTapBoundary(TapPoint(28f, 200f), TouchSide.LEFT, 24f,
             CalibrationOffset.ZERO) is ContactBoundary.Margin)
+    }
+
+    @Test fun verifiedPerimeterAndCornerMenusReachBothPanesInEveryDirection() {
+        for (axis in SplitOrientation.entries) {
+            val b = if (axis == SplitOrientation.HORIZONTAL) ScreenRect(610, 0, 1210, 500)
+                else ScreenRect(0, 510, 600, 1010)
+            val layout = WindowPair(left, right.copy(bounds = b), axis)
+            val full = ScreenRect(0, 0, b.right, b.bottom)
+            val apps = listOf(layout.left, layout.right).map {
+                ObservedWindow(WindowLayer.APPLICATION, it.packageName, it.bounds, windowId = it.windowId,
+                    touchableRegion = listOf(it.bounds))
+            }
+            for (side in TouchSide.entries) {
+                val direct = layout.source(side)
+                val other = layout.target(side)
+                for (dx in listOf(0, 4, 300, 595, 599)) for (dy in listOf(0, 4, 250, 495, 499)) {
+                    if (dx == 300 && dy == 250) continue
+                    // Only the middle of the divider-facing edge has no outside screen edge.
+                    if (axis == SplitOrientation.HORIZONTAL && dy == 250 &&
+                        (if (side == TouchSide.LEFT) dx > 300 else dx < 300)) continue
+                    if (axis == SplitOrientation.VERTICAL && dx == 300 &&
+                        (if (side == TouchSide.LEFT) dy > 250 else dy < 250)) continue
+                    fun at(w: WindowSnapshot) = TapPoint(w.bounds.left + dx.toFloat(), w.bounds.top + dy.toFloat())
+                    val point = at(direct)
+                    val routed = layout.checkedShortTap(point, point, side, 24f, CalibrationOffset.ZERO, emptyList()) {
+                        val padding = it.shortTapInset(24f, full, apps)
+                        padding != null && WindowSafetyPolicy.isTapUnobstructed(it, apps, padding)
+                    }
+                    assertTrue("$axis $side $point", routed?.edgeTap == true)
+                    assertEquals(listOf(direct, other), routed!!.taps.map { it.window })
+                    assertEquals(listOf(point, at(other)), routed.taps.map { it.point.gesturePixel() })
+                    assertTrue(layout.contactBoundary(point, side, 24f, CalibrationOffset.ZERO) is ContactBoundary.Margin)
+                }
+            }
+        }
+    }
+
+    @Test fun newOuterPixelsStillRequireCoverageOnBothSidesAtDownAndUp() {
+        val b = ScreenRect(610, 0, 1210, 500)
+        val layout = WindowPair(left, right.copy(bounds = b))
+        val full = ScreenRect(0, 0, 1210, 500)
+        val apps = listOf(layout.left, layout.right).map {
+            ObservedWindow(WindowLayer.APPLICATION, it.packageName, it.bounds, windowId = it.windowId,
+                touchableRegion = listOf(it.bounds))
+        }
+        val pressed = TapPoint(1207.7f, 3.2f)
+        val released = TapPoint(1205f, 5f)
+        fun route(from: TapPoint = pressed, to: TapPoint = released, area: ScreenRect? = full,
+                  windows: List<ObservedWindow> = apps, blocked: List<ScreenRect> = emptyList()) =
+            layout.checkedShortTap(from, to, TouchSide.RIGHT, 24f, CalibrationOffset.ZERO, blocked) {
+                val padding = it.shortTapInset(24f, area, windows)
+                padding != null && WindowSafetyPolicy.isTapUnobstructed(it, windows, padding, blocked)
+            }
+        assertEquals(2, route()?.taps?.size)
+        assertNull(route(area = null))
+        assertNull(route(area = full.copy(top = 4)))
+        assertNull(route(area = full.copy(right = 1208)))
+        for (app in apps) {
+            val x = app.bounds.right - 2
+            val rounded = ScreenRect(x, 3, x + 1, 4)
+            val overlay = ObservedWindow(WindowLayer.WINDOW_CONTROL, null, rounded, windowId = 39, zOrder = 20)
+            assertNull(route(windows = apps + overlay))
+            assertNull(route(released, pressed, windows = apps + overlay))
+            assertNull(route(blocked = listOf(rounded)))
+            assertNull(route(windows = apps - app + app.copy(touchableRegion = null)))
+            val gap = listOf(app.bounds.copy(right = x), app.bounds.copy(left = x + 1))
+            assertNull(route(windows = apps - app + app.copy(touchableRegion = gap)))
+        }
     }
 
     @Test fun edgeReplayRequiresFreshCoverageForBothEndsOfEachIntendedPane() {

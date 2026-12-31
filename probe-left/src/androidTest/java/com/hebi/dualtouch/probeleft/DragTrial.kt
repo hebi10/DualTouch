@@ -18,7 +18,10 @@ private const val SLIDER = "DT_SLIDER"
 private const val LIST = "DT_SCROLL"
 private const val PAD = "DT_PAD"
 private const val TAP = "DT_TAP"
-private val TARGETS = setOf(SLIDER, LIST, PAD, TAP)
+private const val EDGE = "DT_EDGE"
+private const val TOP = "DT_TOP"
+private const val MORE = "DT_MORE"
+private val TARGETS = setOf(SLIDER, LIST, PAD, TAP, EDGE, TOP, MORE)
 
 private data class Widget(val bounds: Rect, val counts: Map<String, Long>, val changes: List<Long>) {
     fun firstAfter(before: Widget, target: String): Long {
@@ -88,6 +91,21 @@ private fun UiAutomation.snapshot(): Snapshot {
                         node.className?.toString() == "android.widget.ImageButton" &&
                         node.isClickable && node.isEnabled && node.text.isNullOrEmpty() &&
                         node.stateDescription?.toString() == "실행 중"
+                    if (!running) {
+                        // Record a fixed classification, never the node text or description.
+                        val kind = when (node.stateDescription?.toString()) {
+                            "일시 정지" -> "paused"
+                            "처리 중" -> "processing"
+                            "오류" -> "error"
+                            "대기", "연결" -> "waiting"
+                            "더 길게", "안쪽 터치" -> "hint"
+                            "실행 중" -> if (!description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 시간 제한 없음"))
+                                "description" else "button"
+                            null -> "state"
+                            else -> "other"
+                        }
+                        android.util.Log.i("DualTouchProbeQA", "event=thumb_$kind uptime_ms=" + SystemClock.uptimeMillis())
+                    }
                     return
                 }
                 for (index in 0 until node.childCount) {
@@ -455,14 +473,72 @@ private fun verifyRouting(
         empty.touches.invalid == 0L && empty.touches.downMs == corner.panes[button].touches.downMs &&
         empty.touches.upMs == corner.panes[button].touches.upMs)
     observations.put(JSONObject().put("routing_verified", "corner"))
-    return corner
+    return verifyMenuTaps(automation, observations, source, corner, send, fromRight = false)
 }
 
-private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long) {
+/** Both actual menu buttons must click once per short contact, even at 4dp from the edges. */
+private fun verifyMenuTaps(
+    automation: UiAutomation, observations: JSONArray, source: String, initial: Snapshot, send: (String) -> Unit,
+    fromRight: Boolean,
+): Snapshot {
+    val (direct, replica) = if (fromRight) initial.panes.asReversed() else initial.panes
+    val a = direct.bounds
+    val b = replica.bounds
+    val cases = if (fromRight) listOf("right-top" to TOP, "right-bottom" to MORE)
+        else listOf("menu-edge" to EDGE, "menu-corner" to EDGE)
+    var previous = initial
+    for ((case, key) in cases) {
+        val button = direct.controls.getValue(key).bounds
+        val x = if (fromRight) button.right - 8 else a.left + 8
+        val y = when (case) {
+            "menu-edge" -> button.centerY()
+            "right-top" -> button.top + 8
+            else -> button.bottom - 8
+        }
+        val mappedX = b.left + (x - a.left) * b.width() / a.width()
+        val mappedY = b.top + (y - a.top) * b.height() / a.height()
+        check(a.contains(x, y) && b.contains(mappedX, mappedY) && button.contains(x, y))
+        check(replica.controls.getValue(key).bounds.contains(mappedX, mappedY))
+        check(!previous.thumb.contains(x, y) && !previous.thumb.contains(mappedX, mappedY))
+        val request = JSONObject(previous.request(5, TAP, source)).put("x", x).put("y", y).put("routing", case)
+        val requested = SystemClock.uptimeMillis()
+        send(request.toString())
+        SystemClock.sleep(3000)
+        val after = automation.snapshot()
+        // Persist only fixed case IDs and counter deltas before checking the
+        // controller, so a failed observation still distinguishes both panes.
+        val counts = after.panes.zip(previous.panes).map { (pane, old) ->
+            JSONArray(listOf(pane.touches.downs - old.touches.downs, pane.touches.ups - old.touches.ups,
+                pane.controls.getValue(key)["downs"] - old.controls.getValue(key)["downs"],
+                pane.controls.getValue(key)["taps"] - old.controls.getValue(key)["taps"]))
+        }
+        observations.put(JSONObject().put("menu_case", case).put("resumed", after.running)
+            .put("menu_counts", JSONArray(counts)))
+        check(after.running) { "Session stopped during $case" }
+        after.panes.zip(previous.panes).forEach { (pane, old) -> pane.verifyTapCount(old, 1, requested, key) }
+        val (first, second) = after.panes
+        check(first.touches.downMs == second.touches.downMs && first.touches.upMs == second.touches.upMs)
+        SystemClock.sleep(1500)
+        check(automation.snapshot() == after) { "Late input during $case" }
+        observations.put(JSONObject().put("routing_verified", case))
+        previous = after
+    }
+    return previous
+}
+
+internal fun verifyRightMenuTaps(
+    automation: UiAutomation, observations: JSONArray, source: String, send: (String) -> Unit,
+) {
+    val initial = automation.snapshot()
+    check(initial.running)
+    verifyMenuTaps(automation, observations, source, initial, send, fromRight = true)
+}
+
+private fun Pane.verifyTapCount(before: Pane, count: Int, requested: Long, key: String = TAP) {
     check(id == before.id && owner == before.owner && bounds == before.bounds)
-    check(controls - TAP == before.controls - TAP)
-    val target = controls.getValue(TAP)
-    val prior = before.controls.getValue(TAP)
+    check(controls - key == before.controls - key)
+    val target = controls.getValue(key)
+    val prior = before.controls.getValue(key)
     check(target.bounds == prior.bounds && target["taps"] == prior["taps"] + count &&
         target["downs"] == prior["downs"] + count && touches.downs == before.touches.downs + count &&
         touches.ups == before.touches.ups + count && touches.invalid == 0L &&

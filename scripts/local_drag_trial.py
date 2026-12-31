@@ -4,7 +4,6 @@ Use --prior-consent-report from the first local_split_touch.py trial on a reused
 Only guest contact IDs and times are retained from the touchscreen stream.
 """
 import argparse
-import hashlib
 import json
 import re
 import subprocess
@@ -108,7 +107,7 @@ def collect_contact_markers(stream, markers):
 
 BURST_GAPS = (250, 150, 100)
 MIXED_TAPS = ("quick-reverse", "quick-margin")
-ROUTING = ("blank", "reverse", "margin", "inner", *MIXED_TAPS, "covered", "outer", "corner", "stopped")
+ROUTING = ("blank", "reverse", "margin", "inner", *MIXED_TAPS, "covered", "outer", "corner", "menu-edge", "menu-corner", "stopped", "right-top", "right-bottom")
 
 
 def burst_times(lines, gap_ms):
@@ -325,6 +324,16 @@ def serve_requests(lines, source, panel, contacts, send=send_contact, live_serie
     return failure
 
 
+MENU_CASES = ("menu-edge", "menu-corner", "right-top", "right-bottom")
+
+
+def verify_menu_contacts(events):
+    menus = [item for item in events if "menu_case" in item]
+    if tuple(item["menu_case"] for item in menus) != MENU_CASES or any(
+            item.get("resumed") is not True or item.get("menu_counts") != [[1, 1, 1, 1]] * 2 for item in menus):
+        raise RuntimeError("Expected exactly one contact and one actual button click per menu and pane")
+
+
 def safe_report(raw):
     metadata = ("base_commit", "scenario", "android_api", "completed",
                 "physical_foldable_verified", "touch_mirroring_verified")
@@ -341,23 +350,24 @@ def safe_report(raw):
               "manual_stop_verified", "single_after_stop_verified", "failed_stage",
               "existing_system_permission_bound", "renewed_disclosure_acknowledged"}
     report = {key: raw[key] for key in metadata if key in raw}
-    report["observations"] = [{key: item[key] for key in fields.intersection(item)}
-                              for item in raw["observations"] if not fields.isdisjoint(item)]
+    report["observations"] = []
+    for item in raw["observations"]:
+        entry = {key: item[key] for key in fields.intersection(item)}
+        if item.get("menu_case") in MENU_CASES:
+            rows = item.get("menu_counts")
+            if (type(rows) is list and len(rows) == 2 and all(
+                    type(row) is list and len(row) == 4 and all(type(n) is int and 0 <= n <= 99 for n in row)
+                    for row in rows)):
+                entry.update(menu_case=item["menu_case"], menu_counts=rows)
+        if entry:
+            report["observations"].append(entry)
     return report
 
 
 def install_build(args):
     packages = ((split.APP, args.app), (split.LEFT, args.left),
                 (split.APP + ".proberight", args.right), (split.LEFT + ".test", args.instrumentation))
-    hashes = {}
-    for package, apk in packages:
-        expected = hashlib.sha256(apk.read_bytes()).hexdigest()
-        if split.installed_hash(package) != expected:
-            split.adb("install", "-r", apk.resolve(), timeout=100)
-            if split.installed_hash(package) != expected:
-                raise RuntimeError("Installed APK differs from the specified build")
-        hashes[package] = expected
-    return hashes
+    return {package: split.install_verified_apk(package, apk) for package, apk in packages}
 
 
 def instrument(trial, source, panel, out):
@@ -397,6 +407,7 @@ def instrument(trial, source, panel, out):
         raise RuntimeError("Unexpected drag trial report")
     verify_trial(report["observations"], contacts, coordinates=True)
     verify_received_bursts(report["observations"], bursts)
+    verify_menu_contacts(report["observations"])
     if (tuple(e["routing_verified"] for e in report["observations"] if "routing_verified" in e) != ROUTING or
             tuple(row["case"] for row in routing) != ROUTING or
             any(not 0 < row["release_us"] - row["press_us"] <= 500_000 for row in routing)):

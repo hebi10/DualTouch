@@ -160,6 +160,30 @@ class PairedHandleTest {
         assertFalse(canTap(cutout.withTapArea(display, listOf(camera.copy(top = 10))), top))
     }
 
+    @Test fun bottomMenusMustClearMandatoryGesturesEvenOutsideTheVisibleBar() {
+        val bars = display.copy(bottom = display.bottom - 60)
+        val safe = display.copy(bottom = bars.bottom - 24)
+        val work = area.copy(usable = bars).withTapArea(safe, emptyList())
+        val reads = listOf(
+            assessConnection(ConnectionStage.START, panes, controller, work, approval, 8, false),
+            AppPairPolicy.verifyRunning(panes, controller, work, approval, layoutOnly = false),
+        )
+        for (read in reads) {
+            assertTrue(read.allowed)
+            for (side in TouchSide.entries) {
+                val x = if (side == TouchSide.LEFT) 10f else display.right - 10f
+                fun route(y: Float): ContactBoundary.Accept? {
+                    val point = TapPoint(x, y)
+                    return pair.checkedShortTap(point, point, side, 63f, CalibrationOffset.ZERO,
+                        read.excludedEdges) { it.shortTapInset(63f, work.edgeTapArea, panes) != null }
+                }
+                assertNull(route(bars.bottom - 10f))
+                assertNull(route(safe.bottom - 0.2f)) // rounds into the reserved strip
+                assertEquals(2, route(safe.bottom - 10f)?.taps?.size)
+            }
+        }
+    }
+
     @Test fun startAndRunningChecksPinSystemWindowsAndInsetsAcrossAnImmersiveTransition() {
         val bars = area.copy(edgeTapArea = display.copy(top = 60, bottom = 2124))
         val box = ScreenRect(0, 360, 60, 600)
@@ -383,6 +407,24 @@ class PairedHandleTest {
         assertEquals(2, route(1928f, 2144f)?.taps?.size)
         assertEquals(2, route(1928f, 40f)?.taps?.size)
         assertEquals(1, route(40f, 40f)?.taps?.size)
+        // Fold dimensions at the outermost pixels, including a handle on only the mapped pane.
+        assertEquals(listOf(TapPoint(1967f, 2183f), TapPoint(975f, 2183f)),
+            route(1967f, 2183f)?.taps?.map { it.point.gesturePixel() })
+        // Sample the resource and menu rows across the right pane, including the + and More corners.
+        for (x in listOf(1000f, 1100f, 1330f, 1500f, 1730f, 1936f)) {
+            for (y in listOf(10f, 32f, 2150f, 2180f)) {
+                assertEquals(listOf(TapPoint(x, y), TapPoint(x - 992f, y)),
+                    route(x, y)?.taps?.map { it.point.gesturePixel() })
+            }
+        }
+        assertNull(route(1470f, 104f)) // actual split control
+        assertEquals(2, route(1964f, 4f)?.taps?.size)
+        assertEquals(2, route(996f, 4f)?.taps?.size)
+        assertNull(route(1964f, 600f))
+        assertNull(route(1964f, 840f))
+        assertNull(route(1964f, 947f, 955f))
+        assertEquals(2, route(1964f, 955f)?.taps?.size)
+        assertEquals(1, route(4f, 4f)?.taps?.size)
     }
 
     @Test fun aFullRecheckAfterACoveredPointMustRejectRealWindowOrInputChanges() {

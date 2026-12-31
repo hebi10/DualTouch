@@ -3,12 +3,14 @@ package com.hebi.dualtouch.probe
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Insets
 import android.graphics.Paint
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.RoundedCorner
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
@@ -66,13 +68,34 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
         orientation = VERTICAL
         setBackgroundColor(Color.WHITE)
         setOnApplyWindowInsetsListener { view, insets ->
-            // Let the bottom button reach the outer edge away from the camera.
-            // A landscape cutout must not pad every row across the full height.
+            // Keep the probe controls inside usable pixels, including the rounded
+            // screen corners when system bars temporarily disappear. Input points
+            // are still exactly 4dp from the control edges. Never relocate a tap.
+            val types = WindowInsets.Type.systemBars() or WindowInsets.Type.mandatorySystemGestures() or
+                WindowInsets.Type.tappableElement() or WindowInsets.Type.displayCutout()
+            val reserved = Insets.max(insets.getInsets(types), insets.getInsetsIgnoringVisibility(types))
+            fun radius(position: Int) = insets.getRoundedCorner(position)?.radius ?: 0
+            val top = maxOf(reserved.top, radius(RoundedCorner.POSITION_TOP_LEFT),
+                radius(RoundedCorner.POSITION_TOP_RIGHT))
+            val bottom = maxOf(reserved.bottom, radius(RoundedCorner.POSITION_BOTTOM_LEFT),
+                radius(RoundedCorner.POSITION_BOTTOM_RIGHT))
+            // A landscape camera cutout is local to part of the side. Padding
+            // every row by its width moves even the bottom buttons away from
+            // the 4dp and 20dp edge probes. Keep the visible system bars on
+            // each side and leave cutout hit testing to the real input path.
             val bars = insets.getInsets(WindowInsets.Type.systemBars())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            view.setPadding(bars.left, top, bars.right, bottom)
             insets
         }
-        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(36)))
+        fun menuButton(key: String) = TrialButton(context, header, key).apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            isSaveEnabled = false
+        }
+        addView(LinearLayout(context).apply {
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            addView(header, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            addView(menuButton("DT_TOP"), LayoutParams(context.dp(48), LayoutParams.MATCH_PARENT))
+        }, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(36)))
         for (control in listOf(
             TrialSlider(context, header), TrialList(context, header),
             TrialPad(context, header), TrialButton(context, header),
@@ -94,6 +117,13 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
             } else control
             addView(slot, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }
+        // These menu buttons occupy matching corners in both panes, unlike the staggered row.
+        addView(LinearLayout(context).apply {
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            addView(menuButton("DT_EDGE"), LayoutParams(context.dp(48), LayoutParams.MATCH_PARENT))
+            addView(View(context), LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            addView(menuButton("DT_MORE"), LayoutParams(context.dp(48), LayoutParams.MATCH_PARENT))
+        }, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(48)))
     }
 }
 
@@ -366,7 +396,9 @@ object ProbeTapClock {
         internal set
 }
 
-private class TrialButton(context: Context, header: TrialHeader) : Button(context) {
+private class TrialButton(
+    context: Context, header: TrialHeader, private val key: String = "DT_TAP",
+) : Button(context) {
     private var taps = 0
     private var first = 0L
     private var downs = 0
@@ -409,6 +441,6 @@ private class TrialButton(context: Context, header: TrialHeader) : Button(contex
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
-        info.contentDescription = "DT_TAP taps=$taps first=$first downs=$downs"
+        info.contentDescription = "$key taps=$taps first=$first downs=$downs"
     }
 }

@@ -22,7 +22,9 @@ internal fun followingTapWait(firstUp: Long, secondUp: Long, now: Long, firstSub
 /** At most one physical tap begun while verifying the preceding tap. Never a retry or a timer. */
 internal class NextTap {
     data class Release(val down: TapPoint, val up: TapPoint, val at: Long)
-    private data class Press(val start: TapStart, val token: Long, val pair: WindowPair, var lastAt: Long)
+    private data class Press(
+        val start: TapStart, val token: Long, val pair: WindowPair, val pane: ScreenRect, var lastAt: Long,
+    )
     private var press: Press? = null
     private var release: Release? = null
     private var dragMargin: ContactBoundary.Margin? = null
@@ -45,21 +47,27 @@ internal class NextTap {
 
     fun begin(point: TapPoint, down: Long, at: Long, token: Long, pair: WindowPair): Boolean {
         if (occupied || at < down || !point.x.isFinite() || !point.y.isFinite()) return false
-        press = Press(TapStart(point, down, at), token, pair, at)
+        val pane = listOf(pair.left, pair.right).singleOrNull { it.bounds.contains(point.x, point.y) }
+            ?: return false
+        press = Press(TapStart(point, down, at), token, pair, pane.bounds, at)
         return true
     }
 
-    fun sample(point: TapPoint, down: Long, at: Long, up: Boolean, slop: Int): Boolean {
+    fun sample(
+        point: TapPoint, down: Long, at: Long, up: Boolean, slop: Int, onPaneExit: () -> Unit = {},
+    ): Boolean {
         val current = press ?: return false
+        // Even a historical MOVE within slop can cross a narrow split at a corner.
+        if (!current.pane.contains(point.x, point.y)) {
+            clear()
+            onPaneExit()
+            return false
+        }
         val reason = current.start.rejection(point, down, at, slop, 500)
         // A discarded contact can move, but only in the original pane and
         // within the same time budget. No coordinate from it will be sent.
         val discardedMove = (skippedMargin || dragMargin != null) &&
-            reason == TapRejection.SCROLL && at - down <= 500L &&
-            listOf(current.pair.left, current.pair.right).any { pane ->
-                pane.bounds.contains(current.start.point.x, current.start.point.y) &&
-                    pane.bounds.contains(point.x, point.y)
-            }
+            reason == TapRejection.SCROLL && at - down <= 500L
         if (!pressed || at < current.lastAt || !point.x.isFinite() || !point.y.isFinite() ||
             (reason != null && !discardedMove)) {
             clear()

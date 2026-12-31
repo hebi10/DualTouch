@@ -60,6 +60,42 @@ class PairedGestureTest {
         }
     }
 
+    @Test fun missingIdleSnapshotMayOnlyRequestOneNewReadOfTheApprovedPair() {
+        val a = WindowSnapshot("probe", ScreenRect(0, 0, 976, 2184), windowId = 4)
+        val b = WindowSnapshot("probe", ScreenRect(992, 0, 1968, 2184), windowId = 5)
+        val pair = WindowPair(a, b)
+        val app = ObservedWindow(WindowLayer.APPLICATION, a.packageName, a.bounds, windowId = a.windowId)
+        val own = ObservedWindow(WindowLayer.ACCESSIBILITY, "controller", a.bounds, windowId = 10)
+        val missing = SafetyIssue.MISSING_PAIR
+        fun eligible(vararg items: ObservedWindow) = missing.canRefreshIdlePair(pair, items.toList(), "controller")
+        assertTrue(eligible())
+        assertTrue(eligible(own))
+        // An expired read discards snapshots. It cannot prove an empty window list.
+        assertFalse(missing.canRefreshIdlePair(pair, null, "controller"))
+        val bar = own.copy(layer = WindowLayer.SYSTEM, bounds = ScreenRect(0, 0, 1968, 42))
+        assertTrue(eligible(app, bar))
+        assertFalse(eligible(app, bar.copy(bounds = b.bounds)))
+        assertFalse(eligible(app, bar.copy(bounds = a.bounds, zOrder = 5)))
+        assertFalse(eligible(app, own.copy(layer = WindowLayer.OTHER)))
+        assertFalse(eligible(app, own.copy(layer = WindowLayer.WINDOW_CONTROL)))
+        assertFalse(eligible(app, own.copy(layer = WindowLayer.SPLIT_DIVIDER)))
+        assertTrue(eligible(app, own.copy(layer = WindowLayer.SPLIT_DIVIDER, bounds = ScreenRect(976, 0, 992, 2184))))
+        assertTrue(eligible(own, app.copy(inputInspection = InputInspection.UNAVAILABLE)))
+        assertFalse(missing.canRefreshIdlePair(null, emptyList(), "controller"))
+        for (issue in SafetyIssue.entries - missing) {
+            assertFalse(issue.canRefreshIdlePair(pair, emptyList(), "controller"))
+        }
+        assertFalse(eligible(app, app))
+        for (changed in listOf(
+            app.copy(packageName = "another"), app.copy(windowId = 5), app.copy(displayId = 1),
+            app.copy(bounds = b.bounds), app.copy(windowId = -1), app.copy(pictureInPicture = true),
+            app.copy(inputInspection = InputInspection.SENSITIVE),
+            app.copy(inputInspection = InputInspection.TIME_BUDGET_EXCEEDED),
+            own.copy(packageName = "another"), own.copy(layer = WindowLayer.INPUT_METHOD),
+            own.copy(layer = WindowLayer.SYSTEM, focused = true),
+        )) assertFalse(eligible(changed))
+    }
+
     @Test fun orderDoesNotSwapTheLogicalPaths() {
         val inputs = listOf(a, b)
         assertEquals(listOf(b, a), inputs.focusFirst(replicaFocused = true))

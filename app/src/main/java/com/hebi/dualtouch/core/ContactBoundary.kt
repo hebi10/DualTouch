@@ -23,18 +23,16 @@ internal fun WindowTap.inside(padding: Float, area: ScreenRect = window.bounds):
     return area.contains(point.x, point.y, padding) && area.contains(pixel.x, pixel.y, padding)
 }
 
-internal fun edgeTapInset(inset: Float) = inset * (8f / SAFE_TAP_INSET_DP)
-
-// A smaller inset is only usable in the verified app region, away from system UI.
+// Short taps can use the last app pixel only with current app and system geometry.
+// Both the raw location and the actual gesture pixel must still clear the hit test.
 internal fun WindowTap.shortTapInset(
     inset: Float, area: ScreenRect?, windows: List<ObservedWindow>,
 ): Float? {
     if (inside(inset)) return inset
-    val edge = edgeTapInset(inset)
-    if (area == null || !inside(0f, area) || !inside(edge)) return null
+    if (area == null || !inside(0f, area) || !inside(0f)) return null
     val target = windows.singleOrNull { it.windowId == window.windowId && it.displayId == window.displayId }
     if (target?.verifiedTouchableRegion == null) return null
-    return edge
+    return 0f
 }
 
 // Only the physical contact can opt into a menu tap. Calibration or a narrower
@@ -46,7 +44,6 @@ internal fun WindowPair.shortTapBoundary(
     val boundary = contactBoundary(point, side, inset, offset, excluded)
     if (boundary !is ContactBoundary.Margin) return boundary
     val direct = boundary.taps.first()
-    if (direct.inside(inset) || boundary.taps.any { !it.inside(edgeTapInset(inset)) }) return boundary
 
     fun WindowTap.nearLeft() = this.point.x < window.bounds.left + inset ||
         this.point.gesturePixel().x < window.bounds.left + inset
@@ -57,11 +54,15 @@ internal fun WindowPair.shortTapBoundary(
     fun WindowTap.nearBottom() = this.point.y >= window.bounds.bottom - inset ||
         this.point.gesturePixel().y >= window.bounds.bottom - inset
 
-    val nearDivider = when (orientation) {
-        SplitOrientation.HORIZONTAL -> if (direct.window == left) direct.nearRight() else direct.nearLeft()
-        SplitOrientation.VERTICAL -> if (direct.window == left) direct.nearBottom() else direct.nearTop()
+    // Keep the divider-only margin. A corner beside it also touches the outer
+    // perimeter, but never overrides an actual divider, control or gesture mask.
+    val nearPerimeter = when (orientation) {
+        SplitOrientation.HORIZONTAL -> direct.nearTop() || direct.nearBottom() ||
+            (if (direct.window == left) direct.nearLeft() else direct.nearRight())
+        SplitOrientation.VERTICAL -> direct.nearLeft() || direct.nearRight() ||
+            (if (direct.window == left) direct.nearTop() else direct.nearBottom())
     }
-    if (nearDivider) return boundary
+    if (!nearPerimeter) return boundary
     val other = boundary.taps.getOrNull(1)
     if (other != null && ((other.nearLeft() && !direct.nearLeft()) || (other.nearRight() && !direct.nearRight()) ||
             (other.nearTop() && !direct.nearTop()) || (other.nearBottom() && !direct.nearBottom()))) return boundary
