@@ -1015,8 +1015,9 @@ class TouchMirrorService : AccessibilityService() {
             // replica read or capture restoration. It still invalidates a read already in flight.
             val pair = activeWindowPair
             // After the first UP both panes can report focus changes while drawing.
-            // Keep the second tap's scheduled full read and original deadline. Never
-            // use this path for a focused view, a structural change or an in-flight read.
+            // windowsChanged above invalidates even a finished read waiting for submission.
+            // Only while the unsent tap still has a mandatory full read available can
+            // these pane notifications share it. Structural events are checked below.
             if (pair != null && event != null && mayAwaitFollowingTapInspection(
                     pendingFollowRead != null, pair, event.eventType, event.windowChanges,
                     event.windowId, event.packageName?.toString(), event.isPassword)) return
@@ -1595,8 +1596,8 @@ class TouchMirrorService : AccessibilityService() {
                         // wait itself. Keep layout checks and the same 500 ms cutoff.
                         waitForWindowSettle(token, budget, recheck = false, stage = "follow_focus",
                             awaitingFocus = true) {
-                            // Only approved pane focus/layer notifications can wait until this read.
-                            pendingFollowRead = null
+                            // Keep the marker through handoff. A pane change queued during
+                            // the read invalidates its snapshot and forces the single recheck.
                             verifyDirectTap(down, touch, token, budget, following = true)
                         }
                     } else verifyDirectTap(down, touch, token, budget)
@@ -1644,6 +1645,7 @@ class TouchMirrorService : AccessibilityService() {
             {
                 val retry = budget.settleAfterChange(SystemClock.uptimeMillis())
                 waitForWindowSettle(token, retry, recheck = true, stage = "follow_wait") {
+                    pendingFollowRead = null
                     verifyDirectTap(down, touch, token, retry, recheck = true, following = true)
                 }
             }
@@ -2167,6 +2169,7 @@ class TouchMirrorService : AccessibilityService() {
             }
             return
         }
+        pendingFollowRead = null
         if (obstructed) return skipBlockedContact()
         val flightId = gestureFlight.begin() ?: run {
             result(false)

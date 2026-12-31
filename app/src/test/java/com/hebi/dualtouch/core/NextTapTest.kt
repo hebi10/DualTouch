@@ -1,5 +1,7 @@
 package com.hebi.dualtouch.core
 
+import android.view.accessibility.AccessibilityEvent
+import com.hebi.dualtouch.mayAwaitFollowingTapInspection
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -8,6 +10,36 @@ class NextTapTest {
     private val slot = NextTap()
     private val pair = WindowPair(WindowSnapshot("a", ScreenRect(0, 0, 600, 500), windowId = 1),
         WindowSnapshot("b", ScreenRect(610, 0, 1010, 500), windowId = 2))
+
+    @Test fun latePaneChangesInvalidateTheReadButLeaveOneFullCheckBeforeTheOriginalCutoff() {
+        val windows = DispatchGeneration()
+        val budget = DispatchBudget(215033, 500)
+        val stale = checkNotNull(budget.snapshot(windows, 215160))
+        val focus = AccessibilityEvent.WINDOWS_CHANGE_FOCUSED
+        val layer = AccessibilityEvent.WINDOWS_CHANGE_LAYER
+        fun canWait(id: Int, changes: Int, owner: String? = null, pending: Boolean = true,
+                    password: Boolean = false, type: Int = AccessibilityEvent.TYPE_WINDOWS_CHANGED) =
+            mayAwaitFollowingTapInspection(pending, pair, type, changes, id, owner, password)
+
+        windows.windowsChanged(215422)
+        assertTrue(canWait(1, focus or layer, "a"))
+        windows.windowsChanged(215468)
+        assertTrue(canWait(2, layer))
+        assertFalse(windows.valid(stale, 215468))
+        assertFalse(canWait(1, layer, pending = false))
+        assertFalse(canWait(1, layer, password = true))
+        assertFalse(canWait(1, focus, "another"))
+        assertFalse(canWait(3, focus))
+        assertFalse(canWait(1, focus or AccessibilityEvent.WINDOWS_CHANGE_BOUNDS))
+        assertFalse(canWait(1, focus, type = AccessibilityEvent.TYPE_VIEW_FOCUSED))
+
+        val retry = budget.settleAfterChange(215504)
+        val fresh = checkNotNull(retry.snapshot(windows, 215519))
+        assertTrue(windows.valid(fresh, 215519))
+        windows.windowsChanged(215520)
+        assertFalse(windows.valid(fresh, 215521))
+        assertNull(retry.snapshot(windows, 215533))
+    }
 
     @Test fun observeOnlyQuickTapsFromTheOriginalPressWithoutRestartingTheInterval() {
         assertEquals(265L, quickTapWait(100, 135, 135, 100, 300))
