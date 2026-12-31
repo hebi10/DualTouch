@@ -259,7 +259,17 @@ def play_inventory(root, tracks, token):
     return max(codes, default=0), internal
 
 
+def require_promotable(receipt):
+    require(receipt.get("release_path") == "internal"
+            and receipt.get("distribution") != "internal QA only"
+            and receipt.get("device_qa_passed") is True
+            and receipt.get("accessibility_review_ready") is True
+            and receipt.get("allowed_tracks") == ["internal", "closed"],
+            "Closed testing requires a fully reviewed internal receipt. QA-only and legacy receipts are ineligible.")
+
+
 def closed_payload(internal, bundles, receipt, closed, expected_hash):
+    require_promotable(receipt)
     require(closed not in ("", "internal", "production", "open") and ":" not in closed, "Closed track must be the exact configured existing phone closed-test ID.")
     code = str(receipt["version_code"])
     require(receipt.get("track") == "internal" and receipt.get("committed") is True and receipt.get("readback_completed") is True and receipt.get("aab_sha256") == expected_hash, "Successful internal receipt does not match approved AAB.")
@@ -286,9 +296,16 @@ def play(action):
         require(re.fullmatch(r"[1-9][0-9]*", run), "Invalid internal release run ID.")
         validate_run(github("actions/runs/" + run), "play-internal-release.yml", sha)
         identity = read_json("candidate/receipt.json")
+        require_promotable(identity)
         require(identity.get("source_sha") == sha and identity.get("package") == PACKAGE, "Internal receipt belongs to another source or app.")
         track = config.get("closed_track_id", "")
         require(track and track not in ("internal", "production", "open") and ":" not in track, "Verified closed track ID is not configured.")
+    if action == "internal-qa":
+        identity = dict(identity, release_path=action, allowed_tracks=["internal"])
+    elif action == "internal":
+        identity = dict(identity, release_path=action, allowed_tracks=["internal", "closed"],
+                        device_qa_passed=config["device_qa_passed"],
+                        accessibility_review_ready=config["accessibility_review_ready"])
     token = os.environ.get("PLAY_ACCESS_TOKEN")
     base = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications/" + PACKAGE + "/edits"
     edit_id = request_json("POST", base, token, {})["id"]
@@ -318,7 +335,7 @@ def play(action):
         check_source()
         request_json("POST", root + ":commit", token, {})
         committed = True
-        receipt = {**identity, "track": track, "committed": True, "readback_completed": False}
+        receipt = {**identity, "track": track, "release_path": action, "committed": True, "readback_completed": False}
         write_json("play-receipt/receipt.json", receipt)
         check_id = request_json("POST", base, token, {})["id"]
         check_root = base + "/" + urllib.parse.quote(check_id, safe="")
