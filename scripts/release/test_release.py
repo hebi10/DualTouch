@@ -18,9 +18,19 @@ class ReleaseBoundaryTests(unittest.TestCase):
                        "upload_certificate_sha256": "c" * 64, "closed_track_id": "alpha"}
         self.receipt = {"package": release.PACKAGE, "source_sha": self.sha, "version_code": 1,
                         "track": "internal", "committed": True, "readback_completed": True,
-                        "aab_sha256": self.digest}
+                        "aab_sha256": self.digest, "release_path": "internal",
+                        "device_qa_passed": True, "accessibility_review_ready": True,
+                        "allowed_tracks": ["internal", "closed"]}
         self.internal = {"track": "internal", "releases": [{"versionCodes": ["1"], "status": "completed"}]}
         self.bundles = {"bundles": [{"versionCode": 1, "sha256": self.digest}]}
+
+    def test_unreviewed_or_qa_only_receipts_cannot_be_promoted(self):
+        for update in ({"device_qa_passed": False}, {"device_qa_passed": None},
+                       {"accessibility_review_ready": False}, {"allowed_tracks": ["internal"]},
+                       {"release_path": "internal-qa"}, {"distribution": "internal QA only"},
+                       {"release_path": None}):
+            with self.subTest(update=update), self.assertRaises(release.Blocked):
+                release.closed_payload(self.internal, self.bundles, dict(self.receipt, **update), "alpha", self.digest)
 
     def test_pending_physical_qa_blocks_release(self):
         config = {**self.config, "device_qa_passed": False}

@@ -97,6 +97,11 @@ def run():
                 with (OUT / "emulator-review.mp4").open("wb") as target:
                     subprocess.run([*split.ADB, "exec-out", "cat", MOVIE], stdout=target, check=True, timeout=60)
     finally:
+        counts = split.adb("logcat", "-d", "-v", "raw", "-s", "DualTouchDragCounts:I").decode(errors="replace")
+        split.put(OUT / "pane-counts.json", [
+            list(map(int, row.split())) for row in counts.splitlines()
+            if re.fullmatch(r"[0-9]{1,16}(?: [0-9]{1,9}){4}", row)
+        ][-500:])
         transitions = split.adb("logcat", "-d", "-v", "raw", "-s", "DualTouchProbeQA:I").decode(errors="replace")
         split.put(OUT / "capture-transitions.json", capture_transitions(transitions))
         timing = split.adb("logcat", "-d", "-v", "raw", "-s", "DualTouchInspection:I").decode(errors="replace")

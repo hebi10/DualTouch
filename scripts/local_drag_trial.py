@@ -258,7 +258,7 @@ def verify_trial(observations, contacts, live_series=False, coordinates=False):
             raise RuntimeError(f"Probe verification failed at step {number}")
 
 
-def serve_requests(lines, source, panel, contacts, send=send_contact, live_series=False, bursts=None, routing=None):
+def serve_requests(lines, source, panel, contacts, send=send_contact, live_series=False, bursts=None, routing=None, exit_codes=None):
     # Drain stdout after a bad command so the runner can finish its report.
     # Never send another contact after failure or write the raw stream.
     status = []
@@ -266,6 +266,9 @@ def serve_requests(lines, source, panel, contacts, send=send_contact, live_serie
     for line in lines:
         if line.startswith(b"INSTRUMENTATION_CODE:"):
             status.append(line.strip())
+            if exit_codes is not None:
+                code = re.fullmatch(rb"INSTRUMENTATION_CODE: (-?[0-9]{1,9})", line.strip())
+                exit_codes.append(int(code[1]) if code else None)
             continue
         if failure:
             continue
@@ -333,7 +336,7 @@ def safe_report(raw):
               "actual_consent_dialog_tapped", "system_service_enabled_after_confirmation",
               "declined_without_permission", "disclosure_reopened_and_end_visible",
               "burst_gap_ms", "direct_taps", "replica_taps",
-              "failure_source", "failure_line", "trial_step", "resumed", "probe_counts", "routing_verified",
+              "failure_source", "failure_line", "trial_step", "resumed", "probe_counts", "routing_verified", "routing_step",
               "terminal_dwell_ms", "paired_tap_times_ms",
               "manual_stop_verified", "single_after_stop_verified", "failed_stage",
               "existing_system_permission_bound", "renewed_disclosure_acknowledged"}
@@ -364,11 +367,12 @@ def instrument(trial, source, panel, out):
     contacts = []
     bursts = []
     routing = []
+    exit_codes = []
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         timeout = threading.Timer(360, process.terminate)
         timeout.start()
         try:
-            failure = serve_requests(process.stdout, source, panel, contacts, bursts=bursts, routing=routing)
+            failure = serve_requests(process.stdout, source, panel, contacts, bursts=bursts, routing=routing, exit_codes=exit_codes)
             code = process.wait(timeout=5)
         finally:
             timeout.cancel()
@@ -377,6 +381,9 @@ def instrument(trial, source, panel, out):
             split.put(out / "routing-transport.json", routing)
             if process.poll() is None:
                 process.terminate()
+            split.put(out / "instrumentation-exit.json", {
+                "source_commit": source, "process_exit": process.poll(), "instrumentation_codes": exit_codes,
+            })
     raw = split.adb("exec-out", "run-as", split.LEFT, "cat", f"files/local-touch/{trial}/report.json")
     report = safe_report(json.loads(raw))
     try:
