@@ -26,7 +26,7 @@ internal data class ReadWindow(
 internal class WindowInspection(
     val assessment: SafetyAssessment,
     private val windows: List<ReadWindow>,
-    private val metadata: List<ObservedWindow>,
+    val metadata: List<ObservedWindow>,
     private val safeTapInset: Float = Float.POSITIVE_INFINITY,
     private val controlBounds: () -> ScreenRect? = { null },
     val verifiedReplicaLayout: Boolean = false,

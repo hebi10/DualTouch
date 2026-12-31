@@ -48,7 +48,7 @@ class TrialEvidence(unittest.TestCase):
 
     def test_drag_phase_markers_allow_only_fixed_names_and_guest_clock(self):
         from ci_coordinate_trial import probe_events
-        phases = ["drag_inspect","drag_source","drag_target","drag_queue","drag_prepare","drag_built"]
+        phases = ["idle_pair_refresh","drag_inspect","drag_source","drag_target","drag_queue","drag_prepare","drag_built"]
         lines = [f"event={name} uptime_ms={i}" for i, name in enumerate(phases)]
         lines += ["event=drag_source uptime_ms=9 x=1", "event=drag_private uptime_ms=10",
                   "event=drag_built uptime_ms=-2"]

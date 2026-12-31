@@ -204,6 +204,32 @@ internal fun TapProgress?.canRecheckCapture(issue: SafetyIssue, capturing: Boole
     this == TapProgress.PAIRED_SUBMITTED && issue == SafetyIssue.INPUT_INSPECTION_TIMEOUT &&
         !capturing && running
 
+// A partial idle snapshot is never authority to send input. Only an empty list
+// or a subset of the same panes can request a fresh read with capture disabled.
+internal fun SafetyIssue.canRefreshIdlePair(
+    pair: WindowPair?, windows: List<ObservedWindow>, controller: String,
+): Boolean {
+    if (this != SafetyIssue.MISSING_PAIR || pair == null) return false
+    var seenApp = false
+    for (w in windows) {
+        if (w.pictureInPicture || w.displayId != pair.left.displayId ||
+            w.inputInspection == InputInspection.SENSITIVE ||
+            w.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED) return false
+        if (w.layer == WindowLayer.APPLICATION) {
+            if (seenApp || w.windowId < 0) return false
+            val expected = when (w.windowId) {
+                pair.left.windowId -> pair.left
+                pair.right.windowId -> pair.right
+                else -> return false
+            }
+            if (w.packageName != expected.packageName || w.bounds != expected.bounds) return false
+            seenApp = true
+        } else if (w.focused || w.layer == WindowLayer.INPUT_METHOD ||
+            (w.layer == WindowLayer.ACCESSIBILITY && w.packageName != controller)) return false
+    }
+    return true
+}
+
 internal enum class TapRejection(val notice: String) {
     INTERRUPTED("터치가 이어지지 않아 중지했습니다."),
     SCROLL("스크롤이 감지되어 중지했습니다."),

@@ -61,6 +61,7 @@ import com.hebi.dualtouch.core.focusFirst
 import com.hebi.dualtouch.core.tapDuration
 import com.hebi.dualtouch.core.PostPairRefresh
 import com.hebi.dualtouch.core.canRecheckCapture
+import com.hebi.dualtouch.core.canRefreshIdlePair
 import com.hebi.dualtouch.core.canSkipBlockedContact
 import com.hebi.dualtouch.core.checkContactStart
 import com.hebi.dualtouch.core.ContactStart
@@ -2329,11 +2330,12 @@ class TouchMirrorService : AccessibilityService() {
         // Calibration already stopped input. Verify the current windows once the
         // overlay's existing dismissal pause finishes, outside transient snapshots.
         if (!thumbRunning && menuPaused && overlay?.isClosingCalibration == true) return
-        val assessment = settledLayout ?: if (mode == MirrorMode.THUMB && !thumbRunning) {
+        val passive = mode == MirrorMode.THUMB && !thumbRunning
+        val inspection = if (settledLayout == null && !passive) {
+            inspectWindows(if (refreshLayout) InspectionUse.CAPTURE_RECHECK else InspectionUse.OTHER)
+        } else null
+        val assessment = settledLayout ?: inspection?.assessment ?:
             readApprovedLayout(InspectionUse.OTHER, passive = true, refreshWindows = refreshLayout) ?: return
-        } else {
-            inspectWindows(if (refreshLayout) InspectionUse.CAPTURE_RECHECK else InspectionUse.OTHER).assessment
-        }
         if (!checkCaptureConditions(token)) return
         val pair = assessment.pair
         if (mode == MirrorMode.THUMB) {
@@ -2344,7 +2346,17 @@ class TouchMirrorService : AccessibilityService() {
                 if (!setCapture(false)) return
                 step = TapProgress.PAIRED_SUBMITTED
             }
-            if (step.canRecheckCapture(assessment.issue, capturing, thumbRunning && !menuPaused)) {
+            // Android can briefly omit panes while refreshing its window list after a click.
+            // Never reuse the old layout or keep the filter on during the new read.
+            val missingIdle = !refreshLayout && inspection != null && activeStarted && thumbRunning &&
+                capturing && !menuPaused && approvedAppPair != null && completed == null &&
+                tapProgress == null && contact == null && tapStart == null && !nextTap.occupied && pendingDrag == null &&
+                assessment.issue.canRefreshIdlePair(activeWindowPair, inspection.metadata, packageName)
+            if (missingIdle) {
+                if (!setCapture(false)) return
+                if (BuildConfig.DEBUG) probeEvent("idle_pair_refresh")
+            }
+            if (missingIdle || step.canRecheckCapture(assessment.issue, capturing, thumbRunning && !menuPaused)) {
                 // The apps can be busy redrawing both panes after UP. Keep capture off,
                 // discard the expired read, and drain pending stops before one fresh
                 // check. There is no pending path or authorization to submit a touch.
