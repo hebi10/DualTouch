@@ -1060,7 +1060,9 @@ class TouchMirrorService : AccessibilityService() {
             if (!handler.hasCallbacks(contentRefresh)) handler.postDelayed(contentRefresh, CONTENT_REFRESH_MS)
         } else {
             handler.removeCallbacks(contentRefresh)
-            checkActiveWindows()
+            val windowsChanged = event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            checkActiveWindows(freshWindows = windowsChanged)
         }
     }
 
@@ -1081,7 +1083,7 @@ class TouchMirrorService : AccessibilityService() {
             handler.post { read() }
         }
 
-    private fun checkActiveWindows() {
+    private fun checkActiveWindows(freshWindows: Boolean = false) {
         if (!armed) return
         if (dispatching) {
             val token = dispatchGeneration.current()
@@ -1110,7 +1112,45 @@ class TouchMirrorService : AccessibilityService() {
                 stopForInspection(issue)
             }
         } else {
-            refreshCapture()
+            refreshCapture(freshWindows = freshWindows)
+        }
+    }
+
+    private fun probeIdleWindowRead(windows: List<ObservedWindow>?, idle: Boolean, recheck: Boolean) {
+        val pair = activeWindowPair ?: return
+        probeEvent(when {
+            windows == null -> "idle_read_unavailable"
+            recheck -> "idle_read_rechecking"
+            idle -> "idle_read_denied"
+            else -> "idle_read_ineligible"
+        })
+        val panes = listOf(pair.left, pair.right)
+        windows?.take(12)?.forEach { window ->
+            val kind = if (window.layer == WindowLayer.APPLICATION) {
+                val expected = panes.firstOrNull {
+                    it.windowId == window.windowId && it.displayId == window.displayId
+                }
+                when {
+                    expected == null -> "app_other"
+                    expected.bounds != window.bounds -> "app_bounds_changed"
+                    window.packageName.isNullOrBlank() -> "app_owner_unavailable"
+                    expected.packageName != window.packageName -> "app_owner_changed"
+                    else -> "app_approved"
+                }
+            } else when (window.layer) {
+                WindowLayer.ACCESSIBILITY -> if (window.packageName == packageName) "local_overlay" else "other_overlay"
+                WindowLayer.SYSTEM -> "system"
+                WindowLayer.INPUT_METHOD -> "ime"
+                WindowLayer.WINDOW_CONTROL -> "control"
+                WindowLayer.SPLIT_DIVIDER -> "divider"
+                else -> "unknown"
+            }
+            val relation = when {
+                window.focused -> "focused"
+                panes.any { it.bounds.overlaps(window.bounds) } -> "overlap"
+                else -> "outside"
+            }
+            probeEvent("idle_window_" + kind + "_" + relation)
         }
     }
 
@@ -2318,11 +2358,12 @@ class TouchMirrorService : AccessibilityService() {
         settledLayout: SafetyAssessment? = null,
         refreshLayout: Boolean = false,
         completed: TapProgress? = null,
+        freshWindows: Boolean = false,
     ) {
         if (!armed || dispatching) return
         val afterRestore = postPairRefresh.take(SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS)
-        val idleAfterPair = (listeningAfterTap || (afterRestore && capturing && !refreshLayout)) &&
-            contact == null && tapStart == null && !nextTap.occupied && pendingDrag == null
+        val noPendingTouch = contact == null && tapStart == null && !nextTap.occupied && pendingDrag == null
+        val idleAfterPair = (listeningAfterTap || (afterRestore && capturing && !refreshLayout)) && noPendingTouch
         postTapRefreshAt = null
         if (gestureFlight.pending) {
             setCapture(false)
@@ -2334,8 +2375,13 @@ class TouchMirrorService : AccessibilityService() {
         // overlay's existing dismissal pause finishes, outside transient snapshots.
         if (!thumbRunning && menuPaused && overlay?.isClosingCalibration == true) return
         val passive = mode == MirrorMode.THUMB && !thumbRunning
+        // Window events can arrive while the accessibility window cache still has
+        // the layout from the preceding tap. Read the current list before deciding
+        // whether to keep capture. Content-only updates use the regular read.
+        val clearWindowCache = refreshLayout || (mode == MirrorMode.THUMB && thumbRunning &&
+            noPendingTouch && (freshWindows || idleAfterPair))
         val inspection = if (settledLayout == null && !passive) {
-            inspectWindows(if (refreshLayout) InspectionUse.CAPTURE_RECHECK else InspectionUse.OTHER)
+            inspectWindows(if (clearWindowCache) InspectionUse.CAPTURE_RECHECK else InspectionUse.OTHER)
         } else null
         val assessment = settledLayout ?: inspection?.assessment ?:
             readApprovedLayout(InspectionUse.OTHER, passive = true, refreshWindows = refreshLayout) ?: return
@@ -2351,9 +2397,9 @@ class TouchMirrorService : AccessibilityService() {
             }
             // Android can briefly omit panes while refreshing its window list after a click.
             // Never reuse the old layout or keep the filter on during the new read.
-            val missingIdle = !refreshLayout && inspection != null && activeStarted && thumbRunning &&
-                capturing && !menuPaused && approvedAppPair != null && completed == null &&
-                tapProgress == null && contact == null && tapStart == null && !nextTap.occupied && pendingDrag == null &&
+            val idleCapture = !refreshLayout && activeStarted && thumbRunning && capturing && !menuPaused &&
+                approvedAppPair != null && completed == null && tapProgress == null && noPendingTouch
+            val recheckIdlePair = idleCapture && inspection != null &&
                 assessment.issue.canRefreshIdlePair(activeWindowPair, inspection.currentWindows, packageName)
             if (BuildConfig.DEBUG && assessment.issue == SafetyIssue.MISSING_PAIR) {
                 val snapshot = inspection?.currentWindows
@@ -2365,21 +2411,32 @@ class TouchMirrorService : AccessibilityService() {
                     else -> "missing_ambiguous"
                 })
             }
-            if (missingIdle) {
+            if (BuildConfig.DEBUG && assessment.issue == SafetyIssue.EXTRA_APPLICATION_WINDOWS) {
+                assessment.extraAppWindows?.let { extra ->
+                    extra.reason?.let { probeEvent("extra_" + it.name) }
+                    probeEvent(if (clearWindowCache) "extra_cache_refresh_requested" else "extra_cached_read")
+                }
+            }
+            if (BuildConfig.DEBUG && (assessment.issue == SafetyIssue.MISSING_PAIR ||
+                    assessment.issue == SafetyIssue.EXTRA_APPLICATION_WINDOWS) && isProbePair()) {
+                probeIdleWindowRead(inspection?.currentWindows, idleCapture, recheckIdlePair)
+            }
+            if (recheckIdlePair) {
                 if (!setCapture(false)) return
                 if (BuildConfig.DEBUG) probeEvent("idle_pair_refresh")
             }
-            if (missingIdle || step.canRecheckCapture(assessment.issue, capturing, thumbRunning && !menuPaused)) {
+            if (recheckIdlePair || step.canRecheckCapture(assessment.issue, capturing, thumbRunning && !menuPaused)) {
                 // The apps can be busy redrawing both panes after UP. Keep capture off,
                 // discard the expired read, and drain pending stops before one fresh
                 // check. There is no pending path or authorization to submit a touch.
                 dispatching = true
-                handler.post {
-                    if (!dispatchGeneration.valid(token) || !dispatching) return@post
+                val read = Runnable {
+                    if (!dispatchGeneration.valid(token) || !dispatching) return@Runnable
                     dispatching = false
                     refreshCapture(refreshLayout = true)
                     overlay?.updateThumbState()
                 }
+                if (recheckIdlePair) handler.postDelayed(read, CONTENT_REFRESH_MS) else handler.post(read)
                 return
             }
             if (!ensureThumbOverlay()) {

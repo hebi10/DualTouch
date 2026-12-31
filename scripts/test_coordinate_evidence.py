@@ -1,6 +1,6 @@
 import unittest
 
-from ci_coordinate_trial import verify_controls, capture_transitions
+from ci_coordinate_trial import verify_controls, capture_transitions, failure_windows
 
 
 class TrialEvidence(unittest.TestCase):
@@ -12,6 +12,24 @@ class TrialEvidence(unittest.TestCase):
         self.events += [dict(drag_id=index, mode="tap" if index == 5 else "delayed", before_release=False)
                         for index in range(1, 6)]
         self.events += [{"manual_stop_verified": True}, {"single_after_stop_verified": True}]
+
+    def test_failure_window_evidence_omits_unrecognised_fields_and_owners(self):
+        source = "a" * 40
+        raw = dict(source_commit=source, at_ms=555, application_count=2,
+                   applications=[dict(owner="left_probe", focused=False, raw_title="ignored"),
+                                 dict(owner="pixel_launcher", focused=True)],
+                   foreground="pixel_launcher", focused_launcher_anr=True, raw_input="ignored")
+        safe = failure_windows(raw, source)
+        self.assertNotIn("raw_input", safe)
+        self.assertEqual(safe["applications"], [dict(owner="left_probe", focused=False),
+                                                dict(owner="pixel_launcher", focused=True)])
+        with self.assertRaises(ValueError):
+            failure_windows(raw, "b" * 40)
+        for bad in (dict(application_count=3), dict(at_ms=True), dict(foreground=["pixel_launcher"]),
+                    dict(applications=[dict(owner="left_probe", focused=False),
+                                       dict(owner="unknown.package", focused=True)])):
+            with self.assertRaises(ValueError):
+                failure_windows(dict(raw, **bad), source)
 
     def test_does_not_claim_live_or_physical_verification(self):
         result = verify_controls({"observations": self.events})
@@ -44,6 +62,24 @@ class TrialEvidence(unittest.TestCase):
         self.assertEqual(probe_events("\n".join(lines)), [
             {"event": "hold_PAIR_CHANGED", "at_ms": 1}, {"event": "thumb_paused", "at_ms": 2},
             {"event": "thumb_state", "at_ms": 6},
+        ])
+
+    def test_extra_window_reasons_do_not_copy_window_identity(self):
+        from ci_coordinate_trial import probe_events
+        lines = [
+            "event=extra_WINDOW_IDENTITY_UNVERIFIED uptime_ms=2",
+            "event=extra_cache_refresh_requested uptime_ms=3",
+            "event=extra_PRIVATE_LABEL uptime_ms=4",
+            "event=extra_UNRELATED_APP_WINDOW uptime_ms=5 package=other",
+            "event=idle_read_denied uptime_ms=6",
+            "event=idle_window_app_approved_focused uptime_ms=7",
+            "event=idle_window_unknown_overlap uptime_ms=8 title=private",
+        ]
+        self.assertEqual(probe_events("\n".join(lines)), [
+            {"event": "extra_WINDOW_IDENTITY_UNVERIFIED", "at_ms": 2},
+            {"event": "extra_cache_refresh_requested", "at_ms": 3},
+            {"event": "idle_read_denied", "at_ms": 6},
+            {"event": "idle_window_app_approved_focused", "at_ms": 7},
         ])
 
     def test_drag_phase_markers_allow_only_fixed_names_and_guest_clock(self):

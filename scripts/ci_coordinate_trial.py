@@ -1,4 +1,5 @@
 """One fresh API 36 emulator. Never use an installed phone, save raw input, or enable a service by shell."""
+import hashlib
 import json
 import os
 import re
@@ -47,12 +48,60 @@ def capture_transitions(lines):
 def probe_events(lines):
     kinds = r"pane_focus_layer|view_focus|content|other_window|follow_read|follow_recheck|handoff_expired|handoff_changed|idle_pair_refresh|missing_(?:expired|empty|partial|ambiguous|recheck)|drag_inspect|drag_source|drag_target|drag_queue|drag_prepare|drag_built|(?:stop|hold)_[A-Z_]+"
     kinds += r"|thumb_(?:paused|processing|error|waiting|hint|state|button|description|other)"
+    kinds += (r"|extra_(?:cache_refresh_requested|cached_read|WINDOW_IDENTITY_UNVERIFIED|FOCUS_UNVERIFIED|"
+              r"NO_SPLIT_CANDIDATE|MULTIPLE_SPLIT_CANDIDATES|FOCUSED_WINDOW_OUTSIDE_PAIR|UNRELATED_APP_WINDOW|"
+              r"AUXILIARY_TOUCH_REGION_UNVERIFIED|AUXILIARY_NOT_BEHIND_PANES|AUXILIARY_TOUCH_AREA_EXPOSED)")
+    kinds += (r"|idle_read_(?:unavailable|rechecking|denied|ineligible)|idle_window_(?:app_other|app_bounds_changed|"
+              r"app_owner_unavailable|app_owner_changed|app_approved|local_overlay|other_overlay|system|ime|"
+              r"control|divider|unknown)_(?:focused|overlap|outside)")
     events = []
     for line in lines.splitlines():
         match = re.fullmatch(rf"event=({kinds}) uptime_ms=([0-9]+)", line)
         if match:
             events.append({"event": match[1], "at_ms": int(match[2])})
     return events[-200:]
+
+
+def failure_windows(raw, source):
+    owners = {"left_probe", "right_probe", "controller", "settings", "system_ui", "pixel_launcher",
+              "play_services", "sdk_setup", "unavailable", "other"}
+    if not isinstance(raw, dict) or raw.get("source_commit") != source:
+        raise ValueError("Unexpected coordinate failure source")
+    at, count = raw.get("at_ms"), raw.get("application_count")
+    rows, focus = raw.get("applications"), raw.get("foreground")
+    anr = raw.get("focused_launcher_anr")
+    if (type(at) is not int or at < 0 or type(count) is not int or count < 0
+            or not isinstance(rows, list) or len(rows) != min(count, 12)
+            or not isinstance(focus, str) or focus not in owners or type(anr) is not bool):
+        raise ValueError("Unexpected coordinate failure metadata")
+    apps = []
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get("owner"), str)
+                or row["owner"] not in owners or type(row.get("focused")) is not bool):
+            raise ValueError("Unexpected coordinate failure window")
+        apps.append({"owner": row["owner"], "focused": row["focused"]})
+    return dict(source_commit=source, at_ms=at, application_count=count, applications=apps,
+                foreground=focus, focused_launcher_anr=anr)
+
+
+def keep_coordinate_failure(source, trial):
+    folder = f"files/local-touch/{trial}"
+    # Collect the in-fixture frame from before cleanup, even if the observer could not
+    # read windows. The frame and metadata do not satisfy any passing assertion.
+    try:
+        raw = split.adb("exec-out", "run-as", split.LEFT, "cat", f"{folder}/coordinate-failure.json")
+        if len(raw) <= 4096:
+            split.put(OUT / "coordinate-failure.json", failure_windows(json.loads(raw), source))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Coordinate fixture window snapshot unavailable.")
+    try:
+        frame = split.adb("exec-out", "run-as", split.LEFT, "cat", f"{folder}/diagnostic-coordinate.png")
+        if frame.startswith(b"\x89PNG\r\n\x1a\n") and len(frame) <= 16_000_000:
+            (OUT / "diagnostic-coordinate.png").write_bytes(frame)
+            split.put(OUT / "diagnostic-coordinate.json",
+                      {"source_commit": source, "sha256": hashlib.sha256(frame).hexdigest()})
+    except (OSError, subprocess.SubprocessError):
+        print("Coordinate fixture failure frame unavailable.")
 
 
 def one(directory, pattern):
@@ -96,7 +145,12 @@ def run():
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             time.sleep(1)
-            report = drag.instrument("ci-" + source, source, panel, OUT)
+            trial = "ci-" + source
+            try:
+                report = drag.instrument(trial, source, panel, OUT)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                keep_coordinate_failure(source, trial)
+                raise
             result = verify_controls(report)
             split.put(OUT / "coordinate-result.json", dict(result, source_commit=source))
             print(json.dumps(result))

@@ -38,6 +38,9 @@ class OverlayCaptureRunner : Instrumentation() {
         private const val RIGHT = "com.hebi.dualtouch.proberight"
         private const val SERVICE = "$APP/.TouchMirrorService"
         private const val SETTINGS = "com.android.settings"
+        private val LAUNCHER_ANR_FOCUS = Regex(
+            """(?m)^\s*mCurrentFocus=Window\{[^\n]*Application Not Responding: com\.google\.android\.apps\.nexuslauncher\}"""
+        )
         private const val PROBE_ACTIVITY = "com.hebi.dualtouch.probe.ProbeActivity"
         private const val WMSHELL = "dumpsys activity service SystemUIService WMShell"
         private const val VERTICAL_TOUCH = "vertical-touch"
@@ -123,6 +126,7 @@ class OverlayCaptureRunner : Instrumentation() {
                 }
                 observations.put(JSONObject().put("failed_stage", stage)
                     .put("failure_source", frame?.fileName).put("failure_line", frame?.lineNumber))
+                runCatching { captureCoordinateFailure() }
             }
             if (::automation.isInitialized && !dragTrial) {
                 runCatching {
@@ -465,6 +469,44 @@ class OverlayCaptureRunner : Instrumentation() {
         }
     }
 
+    private fun captureCoordinateFailure() {
+        // The host starts this trial only in the provisioned, disposable API 36 CI guest.
+        if (trial != "ci-$source" || !Regex("[a-f0-9]{40}").matches(source) ||
+            !::automation.isInitialized || Build.VERSION.SDK_INT != 36 ||
+            shell("getprop ro.kernel.qemu").trim() != "1") return
+        val at = SystemClock.uptimeMillis()
+        runCatching { screenshot("diagnostic-coordinate", "coordinate fixture failure", false) }
+
+        fun owner(packageName: String?) = when (packageName) {
+            LEFT -> "left_probe"
+            RIGHT -> "right_probe"
+            APP -> "controller"
+            SETTINGS -> "settings"
+            "com.android.systemui" -> "system_ui"
+            "com.google.android.apps.nexuslauncher" -> "pixel_launcher"
+            "com.google.android.gms" -> "play_services"
+            "com.google.android.googlesdksetup" -> "sdk_setup"
+            null -> "unavailable"
+            else -> "other"
+        }
+        automation.clearCache()
+        val apps = automation.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        val observed = JSONArray()
+        for (window in apps.take(12)) {
+            val root = window.getRoot(0)
+            val packageName = try {
+                root?.takeIf { it.windowId == window.id }?.packageName?.toString()
+            } finally { root?.recycle() }
+            observed.put(JSONObject().put("owner", owner(packageName)).put("focused", window.isFocused))
+        }
+        val focusedLauncherAnr = LAUNCHER_ANR_FOCUS.containsMatchIn(shell("dumpsys window windows"))
+        writeJson("coordinate-failure.json", JSONObject()
+            .put("source_commit", source).put("at_ms", at)
+            .put("application_count", apps.size).put("applications", observed)
+            .put("foreground", owner(activeApplicationPackage()))
+            .put("focused_launcher_anr", focusedLauncherAnr))
+    }
+
     private fun activeApplicationPackage(): String? {
         val windows = automation.windows.filter {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused)
@@ -588,14 +630,11 @@ class OverlayCaptureRunner : Instrumentation() {
         // Isolated emulator, before any accessibility permission is granted.
         // Do not dismiss arbitrary dialogs or alter actual permission settings.
         if (shell("getprop ro.kernel.qemu").trim() != "1" || serviceEnabledInSettings()) return false
-        val launcherAnr = Regex(
-            """(?m)^\s*mCurrentFocus=Window\{[^\n]*Application Not Responding: com\.google\.android\.apps\.nexuslauncher\}"""
-        )
         val focusedInputLauncherAnr = Regex(
             """(?m)^\s*FocusedWindow:\s+name='Window\{[^\n]*Application Not Responding: com\.google\.android\.apps\.nexuslauncher\}'""",
         )
-        val hasFocusedLauncherAnr = launcherAnr.containsMatchIn(shell("dumpsys window windows")) ||
-            launcherAnr.containsMatchIn(shell("dumpsys activity activities")) ||
+        val hasFocusedLauncherAnr = LAUNCHER_ANR_FOCUS.containsMatchIn(shell("dumpsys window windows")) ||
+            LAUNCHER_ANR_FOCUS.containsMatchIn(shell("dumpsys activity activities")) ||
             focusedInputLauncherAnr.containsMatchIn(shell("dumpsys input"))
         if (!hasFocusedLauncherAnr) return false
         screenshot("diagnostic-launcher-anr", "confirmed launcher ANR before permission; not a design match", false)
