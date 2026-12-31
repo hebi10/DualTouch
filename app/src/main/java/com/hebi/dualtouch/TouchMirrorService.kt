@@ -995,6 +995,14 @@ class TouchMirrorService : AccessibilityService() {
             // Even presentation updates invalidate an inspection already in handoff.
             val extendsReplicaQuiet = contentChange == null || !isApprovedPanePresentationUpdate(contentChange)
             dispatchGeneration.windowsChanged(SystemClock.uptimeMillis(), extendsReplicaQuiet)
+            if (BuildConfig.DEBUG) probeEvent(when {
+                contentChange != null -> "content"
+                event?.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED -> "view_focus"
+                event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+                    activeWindowPair?.let { knownPaneLayerChange(it, event.eventType, event.windowChanges,
+                        event.windowId, event.packageName?.toString(), event.isPassword) } == true -> "pane_focus_layer"
+                else -> "other_window"
+            })
             if (contentChange != null && extendsReplicaQuiet && mode == MirrorMode.THUMB &&
                 !capturing && tapProgress == TapProgress.DIRECT_COMPLETED && !gestureFlight.pending) {
                 // Do not defer a password, subtree or unknown-owner change as a
@@ -1110,7 +1118,18 @@ class TouchMirrorService : AccessibilityService() {
         else -> null
     }
 
+    private fun isProbePair(): Boolean = BuildConfig.DEBUG && activeWindowPair?.let {
+        setOf(it.left.packageName, it.right.packageName) == setOf(TestPackages.LEFT, TestPackages.RIGHT)
+    } == true
+
+    // Only fixed labels and the same guest clock as capture transitions on synthetic probes.
+    private fun probeEvent(kind: String) {
+        if (isProbePair()) android.util.Log.i("DualTouchProbeQA",
+            "event=$kind uptime_ms=" + SystemClock.uptimeMillis())
+    }
+
     private fun stopForInspection(issue: SafetyIssue) {
+        probeEvent("stop_" + issue.name)
         if (mode == MirrorMode.THUMB && approvedAppPair != null && issue.canRetrySamePair()) {
             holdThumbInput(issue)
         } else {
@@ -1568,7 +1587,7 @@ class TouchMirrorService : AccessibilityService() {
                 if (dispatchGeneration.valid(token) && dispatching) {
                     pendingFirstRead = null
                     pendingFollowRead = null
-                    verifyDirectTap(down, touch, token, budget)
+                    verifyDirectTap(down, touch, token, budget, following = following)
                 }
             }
             if (following) pendingFollowRead = read
@@ -1580,9 +1599,10 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun verifyDirectTap(
         down: TapPoint, touch: TapPoint, token: Long, budget: DispatchBudget,
-        recheck: Boolean = false,
+        recheck: Boolean = false, following: Boolean = false,
     ) {
         if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
+        if (following) probeEvent(if (recheck) "follow_recheck" else "follow_read")
         val snapshot = budget.snapshot(dispatchGeneration, SystemClock.uptimeMillis())
             ?: return deliveryTimeout("direct")
         val inspection = inspectWindows(
@@ -1604,7 +1624,17 @@ class TouchMirrorService : AccessibilityService() {
         // covered replica into an app tap just because a handle disappeared.
         if (!pinEdges(inspection.assessment.excludedEdges)) return
         val excludedAtCapture = pendingEdges
-        val revalidate: (() -> Unit)? = if (recheck) null else {
+        val revalidate: (() -> Unit)? = if (recheck) null else if (following) {
+            // The first gesture's focus burst can invalidate the second read and
+            // an immediate recheck. Drain it before spending the one recheck.
+            // This gesture is still unsent. Keep its original UP deadline.
+            {
+                val retry = budget.settleAfterChange(SystemClock.uptimeMillis())
+                waitForWindowSettle(token, retry, recheck = true, stage = "follow_wait") {
+                    verifyDirectTap(down, touch, token, retry, recheck = true, following = true)
+                }
+            }
+        } else {
             { verifyDirectTap(down, touch, token, budget, recheck = true) }
         }
 
@@ -1785,6 +1815,15 @@ class TouchMirrorService : AccessibilityService() {
         // Android's gesture callback can arrive before the app has posted its
         // content/focus events. Briefly coalesce the burst before a fresh full
         // inspection. A busy queue can delay the read but cannot replace it.
+        waitForWindowSettle(token, budget, recheck, "replica_wait", awaitingFocus) {
+            replayReplica(replica, token, budget, recheck)
+        }
+    }
+
+    private fun waitForWindowSettle(
+        token: Long, budget: DispatchBudget, recheck: Boolean, stage: String,
+        awaitingFocus: Boolean = false, inspect: () -> Unit,
+    ) {
         val settlingScroll = recheck && pendingDrag != null
         fun nextCheckAt() = budget.replicaReadAt(dispatchGeneration, awaitingFocus, settlingScroll)
         val verify = object : Runnable {
@@ -1795,7 +1834,7 @@ class TouchMirrorService : AccessibilityService() {
                 when (budget.replicaStep(dispatchGeneration, token, session.endsAt, now, checkAt, drainPending)) {
                     ReplicaStep.CANCELED -> return
                     ReplicaStep.EXPIRE_SESSION -> expireInputSession()
-                    ReplicaStep.TIMEOUT -> deliveryTimeout("replica_wait")
+                    ReplicaStep.TIMEOUT -> deliveryTimeout(stage)
                     ReplicaStep.WAIT -> handler.postAtTime(this, checkAt)
                     ReplicaStep.DRAIN -> {
                         // A delayed timer may precede already queued focus/stop callbacks.
@@ -1803,7 +1842,7 @@ class TouchMirrorService : AccessibilityService() {
                         drainPending = false
                         handler.post(this)
                     }
-                    ReplicaStep.INSPECT -> replayReplica(replica, token, budget, recheck)
+                    ReplicaStep.INSPECT -> inspect()
                 }
             }
         }
@@ -2099,6 +2138,7 @@ class TouchMirrorService : AccessibilityService() {
         val now = SystemClock.uptimeMillis()
         if (!dispatchGeneration.valid(snapshot, now)) {
             val stage = if (submitted == TapProgress.REPLICA_SUBMITTED) "replica" else "direct"
+            probeEvent(if (now >= snapshot.deadline) "handoff_expired" else "handoff_changed")
             logDispatchBlock(stage, if (now >= snapshot.deadline) "HANDOFF_DEADLINE" else "HANDOFF_WINDOW_CHANGE")
             if (now >= snapshot.deadline) {
                 stopForInspection(SafetyIssue.TAP_DELIVERY_TIMEOUT)
@@ -2859,9 +2899,7 @@ class TouchMirrorService : AccessibilityService() {
             if (!enabled) contact = null
             tapStart = null
             captureStartedAt = startTime
-            if (BuildConfig.DEBUG && activeWindowPair?.let {
-                    setOf(it.left.packageName, it.right.packageName) == setOf(TestPackages.LEFT, TestPackages.RIGHT)
-                } == true) {
+            if (isProbePair()) {
                 // Only session transitions for the two developer probes. Never record user touches.
                 android.util.Log.i("DualTouchProbeQA", "capture=" + enabled + " uptime_ms=" + SystemClock.uptimeMillis())
             }

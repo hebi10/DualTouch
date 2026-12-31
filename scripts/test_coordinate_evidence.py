@@ -26,6 +26,16 @@ class TrialEvidence(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             verify_controls({"observations": self.events[::-1]})
 
+    def test_probe_events_use_guest_clock_and_never_copy_extra_fields(self):
+        from ci_coordinate_trial import probe_events
+        lines = ("event=follow_read uptime_ms=51\nevent=pane_focus_layer uptime_ms=52\n"
+                 "event=follow_recheck uptime_ms=80 x=5\nevent=unknown uptime_ms=81\n"
+                 "event=stop_INPUT_INSPECTION_INCOMPLETE uptime_ms=85\ncapture=true uptime_ms=91")
+        self.assertEqual(probe_events(lines), [{"event": "follow_read", "at_ms": 51},
+                                             {"event": "pane_focus_layer", "at_ms": 52},
+                                             {"event": "stop_INPUT_INSPECTION_INCOMPLETE", "at_ms": 85}])
+        self.assertEqual(capture_transitions(lines), [{"enabled": True, "at_ms": 91}])
+
     def test_capture_timing_excludes_other_logs_and_input(self):
         lines = "capture=true uptime_ms=51\ncapture=false uptime_ms=62\ncapture=true uptime_ms=70 x=3\n"
         self.assertEqual(capture_transitions(lines), [{"enabled": True, "at_ms": 51}, {"enabled": False, "at_ms": 62}])
