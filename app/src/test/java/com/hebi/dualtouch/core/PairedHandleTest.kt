@@ -160,6 +160,30 @@ class PairedHandleTest {
         assertFalse(canTap(cutout.withTapArea(display, listOf(camera.copy(top = 10))), top))
     }
 
+    @Test fun bottomMenusMustClearMandatoryGesturesEvenOutsideTheVisibleBar() {
+        val bars = display.copy(bottom = display.bottom - 60)
+        val safe = display.copy(bottom = bars.bottom - 24)
+        val work = area.copy(usable = bars).withTapArea(safe, emptyList())
+        val reads = listOf(
+            assessConnection(ConnectionStage.START, panes, controller, work, approval, 8, false),
+            AppPairPolicy.verifyRunning(panes, controller, work, approval, layoutOnly = false),
+        )
+        for (read in reads) {
+            assertTrue(read.allowed)
+            for (side in TouchSide.entries) {
+                val x = if (side == TouchSide.LEFT) 10f else display.right - 10f
+                fun route(y: Float): ContactBoundary.Accept? {
+                    val point = TapPoint(x, y)
+                    return pair.checkedShortTap(point, point, side, 63f, CalibrationOffset.ZERO,
+                        read.excludedEdges) { it.shortTapInset(63f, work.edgeTapArea, panes) != null }
+                }
+                assertNull(route(bars.bottom - 10f))
+                assertNull(route(safe.bottom - 0.2f)) // rounds into the reserved strip
+                assertEquals(2, route(safe.bottom - 10f)?.taps?.size)
+            }
+        }
+    }
+
     @Test fun startAndRunningChecksPinSystemWindowsAndInsetsAcrossAnImmersiveTransition() {
         val bars = area.copy(edgeTapArea = display.copy(top = 60, bottom = 2124))
         val box = ScreenRect(0, 360, 60, 600)

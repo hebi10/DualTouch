@@ -66,10 +66,12 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
         orientation = VERTICAL
         setBackgroundColor(Color.WHITE)
         setOnApplyWindowInsetsListener { view, insets ->
-            // Let the bottom button reach the outer edge away from the camera.
-            // A landscape cutout must not pad every row across the full height.
-            val bars = insets.getInsets(WindowInsets.Type.systemBars())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            // Match the system reservation used by the service. A mandatory gesture
+            // can extend beyond the visible bar. Never shift a requested tap.
+            val reserved = insets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.mandatorySystemGestures()
+            )
+            view.setPadding(reserved.left, reserved.top, reserved.right, reserved.bottom)
             insets
         }
         fun menuButton(key: String) = TrialButton(context, header, key).apply {
