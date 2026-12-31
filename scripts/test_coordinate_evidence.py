@@ -1,6 +1,6 @@
 import unittest
 
-from ci_coordinate_trial import verify_controls, capture_transitions
+from ci_coordinate_trial import verify_controls, capture_transitions, failure_windows
 
 
 class TrialEvidence(unittest.TestCase):
@@ -12,6 +12,24 @@ class TrialEvidence(unittest.TestCase):
         self.events += [dict(drag_id=index, mode="tap" if index == 5 else "delayed", before_release=False)
                         for index in range(1, 6)]
         self.events += [{"manual_stop_verified": True}, {"single_after_stop_verified": True}]
+
+    def test_failure_window_evidence_omits_unrecognised_fields_and_owners(self):
+        source = "a" * 40
+        raw = dict(source_commit=source, at_ms=555, application_count=2,
+                   applications=[dict(owner="left_probe", focused=False, raw_title="ignored"),
+                                 dict(owner="pixel_launcher", focused=True)],
+                   foreground="pixel_launcher", focused_launcher_anr=True, raw_input="ignored")
+        safe = failure_windows(raw, source)
+        self.assertNotIn("raw_input", safe)
+        self.assertEqual(safe["applications"], [dict(owner="left_probe", focused=False),
+                                                dict(owner="pixel_launcher", focused=True)])
+        with self.assertRaises(ValueError):
+            failure_windows(raw, "b" * 40)
+        for bad in (dict(application_count=3), dict(at_ms=True), dict(foreground=["pixel_launcher"]),
+                    dict(applications=[dict(owner="left_probe", focused=False),
+                                       dict(owner="unknown.package", focused=True)])):
+            with self.assertRaises(ValueError):
+                failure_windows(dict(raw, **bad), source)
 
     def test_does_not_claim_live_or_physical_verification(self):
         result = verify_controls({"observations": self.events})
