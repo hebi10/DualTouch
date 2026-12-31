@@ -94,6 +94,31 @@ class NextTapTest {
         }
     }
 
+    @Test fun queuedCornerCannotReturnFromTheOtherPaneInsideTouchSlop() {
+        for (axis in SplitOrientation.entries) {
+            val horizontal = axis == SplitOrientation.HORIZONTAL
+            val a = if (horizontal) ScreenRect(0, 0, 976, 2184) else ScreenRect(0, 0, 2184, 976)
+            val b = if (horizontal) ScreenRect(992, 0, 1968, 2184) else ScreenRect(0, 992, 2184, 1968)
+            val split = WindowPair(pair.left.copy(bounds = a), pair.right.copy(bounds = b), axis)
+            fun corner(value: Float) = if (horizontal) TapPoint(value, 4f) else TapPoint(4f, value)
+            for (side in TouchSide.entries) {
+                val near = corner(if (side == TouchSide.LEFT) 975f else 993f)
+                val across = corner(if (side == TouchSide.LEFT) 993f else 975f)
+                for (p in listOf(near, across)) {
+                    assertTrue(split.shortTapBoundary(p, side, 63f, CalibrationOffset.ZERO) is ContactBoundary.Accept)
+                }
+                assertTrue(slot.begin(near, 100, 100, 1, split))
+                // This may be a historical MOVE in the same event as the final UP.
+                assertFalse(slot.sample(across, 100, 120, false, 21))
+                assertFalse(slot.sample(near, 100, 140, true, 21))
+                assertNull(slot.take(1, split, 160, 500))
+                assertTrue(slot.begin(near, 200, 200, 1, split))
+                assertTrue(slot.sample(near, 200, 230, true, 21))
+                assertEquals(near, slot.take(1, split, 240, 500)?.up)
+            }
+        }
+    }
+
     @Test fun queuedOuterTapThatTurnsIntoADragWaitsForReleaseWithoutSendingThatContact() {
         val edge = TapPoint(20f, 160f)
         val hit = pair.shortTapBoundary(edge, TouchSide.RIGHT, 24f,
