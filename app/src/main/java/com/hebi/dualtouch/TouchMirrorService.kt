@@ -1060,7 +1060,9 @@ class TouchMirrorService : AccessibilityService() {
             if (!handler.hasCallbacks(contentRefresh)) handler.postDelayed(contentRefresh, CONTENT_REFRESH_MS)
         } else {
             handler.removeCallbacks(contentRefresh)
-            checkActiveWindows()
+            val windowsChanged = event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            checkActiveWindows(freshWindows = windowsChanged)
         }
     }
 
@@ -1081,7 +1083,7 @@ class TouchMirrorService : AccessibilityService() {
             handler.post { read() }
         }
 
-    private fun checkActiveWindows() {
+    private fun checkActiveWindows(freshWindows: Boolean = false) {
         if (!armed) return
         if (dispatching) {
             val token = dispatchGeneration.current()
@@ -1110,7 +1112,7 @@ class TouchMirrorService : AccessibilityService() {
                 stopForInspection(issue)
             }
         } else {
-            refreshCapture()
+            refreshCapture(freshWindows = freshWindows)
         }
     }
 
@@ -2318,6 +2320,7 @@ class TouchMirrorService : AccessibilityService() {
         settledLayout: SafetyAssessment? = null,
         refreshLayout: Boolean = false,
         completed: TapProgress? = null,
+        freshWindows: Boolean = false,
     ) {
         if (!armed || dispatching) return
         val afterRestore = postPairRefresh.take(SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS)
@@ -2334,8 +2337,13 @@ class TouchMirrorService : AccessibilityService() {
         // overlay's existing dismissal pause finishes, outside transient snapshots.
         if (!thumbRunning && menuPaused && overlay?.isClosingCalibration == true) return
         val passive = mode == MirrorMode.THUMB && !thumbRunning
+        // Window events can arrive while the accessibility window cache still has
+        // the layout from the preceding tap. Read the current list before deciding
+        // whether to keep capture. Content-only updates use the regular read.
+        val clearWindowCache = refreshLayout || (mode == MirrorMode.THUMB && thumbRunning &&
+            (freshWindows || idleAfterPair))
         val inspection = if (settledLayout == null && !passive) {
-            inspectWindows(if (refreshLayout) InspectionUse.CAPTURE_RECHECK else InspectionUse.OTHER)
+            inspectWindows(if (clearWindowCache) InspectionUse.CAPTURE_RECHECK else InspectionUse.OTHER)
         } else null
         val assessment = settledLayout ?: inspection?.assessment ?:
             readApprovedLayout(InspectionUse.OTHER, passive = true, refreshWindows = refreshLayout) ?: return
@@ -2364,6 +2372,12 @@ class TouchMirrorService : AccessibilityService() {
                     snapshot.count { it.layer == WindowLayer.APPLICATION } < 2 -> "missing_partial"
                     else -> "missing_ambiguous"
                 })
+            }
+            if (BuildConfig.DEBUG && assessment.issue == SafetyIssue.EXTRA_APPLICATION_WINDOWS) {
+                assessment.extraAppWindows?.let { extra ->
+                    extra.reason?.let { probeEvent("extra_" + it.name) }
+                    probeEvent(if (clearWindowCache) "extra_fresh_read" else "extra_cached_read")
+                }
             }
             if (missingIdle) {
                 if (!setCapture(false)) return

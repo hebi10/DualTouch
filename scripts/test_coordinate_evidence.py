@@ -64,6 +64,19 @@ class TrialEvidence(unittest.TestCase):
             {"event": "thumb_state", "at_ms": 6},
         ])
 
+    def test_extra_window_reasons_do_not_copy_window_identity(self):
+        from ci_coordinate_trial import probe_events
+        lines = [
+            "event=extra_WINDOW_IDENTITY_UNVERIFIED uptime_ms=2",
+            "event=extra_fresh_read uptime_ms=3",
+            "event=extra_PRIVATE_LABEL uptime_ms=4",
+            "event=extra_UNRELATED_APP_WINDOW uptime_ms=5 package=other",
+        ]
+        self.assertEqual(probe_events("\n".join(lines)), [
+            {"event": "extra_WINDOW_IDENTITY_UNVERIFIED", "at_ms": 2},
+            {"event": "extra_fresh_read", "at_ms": 3},
+        ])
+
     def test_drag_phase_markers_allow_only_fixed_names_and_guest_clock(self):
         from ci_coordinate_trial import probe_events
         phases = ["idle_pair_refresh","missing_empty","missing_recheck","drag_inspect","drag_source","drag_target","drag_queue","drag_prepare","drag_built"]
