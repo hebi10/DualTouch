@@ -2324,8 +2324,8 @@ class TouchMirrorService : AccessibilityService() {
     ) {
         if (!armed || dispatching) return
         val afterRestore = postPairRefresh.take(SystemClock.uptimeMillis(), INSPECTION_BUDGET_MS)
-        val idleAfterPair = (listeningAfterTap || (afterRestore && capturing && !refreshLayout)) &&
-            contact == null && tapStart == null && !nextTap.occupied && pendingDrag == null
+        val noPendingTouch = contact == null && tapStart == null && !nextTap.occupied && pendingDrag == null
+        val idleAfterPair = (listeningAfterTap || (afterRestore && capturing && !refreshLayout)) && noPendingTouch
         postTapRefreshAt = null
         if (gestureFlight.pending) {
             setCapture(false)
@@ -2341,7 +2341,7 @@ class TouchMirrorService : AccessibilityService() {
         // the layout from the preceding tap. Read the current list before deciding
         // whether to keep capture. Content-only updates use the regular read.
         val clearWindowCache = refreshLayout || (mode == MirrorMode.THUMB && thumbRunning &&
-            (freshWindows || idleAfterPair))
+            noPendingTouch && (freshWindows || idleAfterPair))
         val inspection = if (settledLayout == null && !passive) {
             inspectWindows(if (clearWindowCache) InspectionUse.CAPTURE_RECHECK else InspectionUse.OTHER)
         } else null
@@ -2361,7 +2361,7 @@ class TouchMirrorService : AccessibilityService() {
             // Never reuse the old layout or keep the filter on during the new read.
             val missingIdle = !refreshLayout && inspection != null && activeStarted && thumbRunning &&
                 capturing && !menuPaused && approvedAppPair != null && completed == null &&
-                tapProgress == null && contact == null && tapStart == null && !nextTap.occupied && pendingDrag == null &&
+                tapProgress == null && noPendingTouch &&
                 assessment.issue.canRefreshIdlePair(activeWindowPair, inspection.currentWindows, packageName)
             if (BuildConfig.DEBUG && assessment.issue == SafetyIssue.MISSING_PAIR) {
                 val snapshot = inspection?.currentWindows
@@ -2376,7 +2376,7 @@ class TouchMirrorService : AccessibilityService() {
             if (BuildConfig.DEBUG && assessment.issue == SafetyIssue.EXTRA_APPLICATION_WINDOWS) {
                 assessment.extraAppWindows?.let { extra ->
                     extra.reason?.let { probeEvent("extra_" + it.name) }
-                    probeEvent(if (clearWindowCache) "extra_fresh_read" else "extra_cached_read")
+                    probeEvent(if (clearWindowCache) "extra_cache_refresh_requested" else "extra_cached_read")
                 }
             }
             if (missingIdle) {

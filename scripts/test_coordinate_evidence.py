@@ -68,13 +68,13 @@ class TrialEvidence(unittest.TestCase):
         from ci_coordinate_trial import probe_events
         lines = [
             "event=extra_WINDOW_IDENTITY_UNVERIFIED uptime_ms=2",
-            "event=extra_fresh_read uptime_ms=3",
+            "event=extra_cache_refresh_requested uptime_ms=3",
             "event=extra_PRIVATE_LABEL uptime_ms=4",
             "event=extra_UNRELATED_APP_WINDOW uptime_ms=5 package=other",
         ]
         self.assertEqual(probe_events("\n".join(lines)), [
             {"event": "extra_WINDOW_IDENTITY_UNVERIFIED", "at_ms": 2},
-            {"event": "extra_fresh_read", "at_ms": 3},
+            {"event": "extra_cache_refresh_requested", "at_ms": 3},
         ])
 
     def test_drag_phase_markers_allow_only_fixed_names_and_guest_clock(self):
