@@ -51,6 +51,23 @@ class TrialEvidence(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 drag.verify_received_bursts([dict(events[0], paired_tap_times_ms=invalid), *events[1:]], bursts)
 
+    def test_each_menu_needs_one_button_click_per_pane_and_no_private_input(self):
+        import local_drag_trial as drag
+        menus = [dict(menu_case=case, resumed=True, menu_counts=[[1, 1, 1, 1]] * 2)
+                 for case in ("menu-edge", "menu-corner", "right-top", "right-bottom")]
+        def save(rows):
+            return drag.safe_report({"observations": rows})["observations"]
+        drag.verify_menu_contacts(save(menus))
+        for bad in (dict(resumed=False), dict(menu_case="private"), dict(menu_counts=[[1, 1, 1, 0]] * 2),
+                    dict(menu_counts=[[1, 1, 1, 1], [2, 2, 2, 2]]), dict(menu_counts=[[1, 1, 1, True]] * 2),
+                    dict(menu_counts=[[1, 1, 1, "private"]] * 2)):
+            proof = save([menus[0], dict(menus[1], **bad), *menus[2:]])
+            self.assertNotIn("private", str(proof))
+            with self.assertRaises(RuntimeError):
+                drag.verify_menu_contacts(proof)
+        with self.assertRaises(RuntimeError):
+            drag.verify_menu_contacts(save(menus[1:]))
+
     def test_burst_measurements_are_from_guest_contacts(self):
         import local_drag_trial as drag
         for gap in drag.BURST_GAPS:

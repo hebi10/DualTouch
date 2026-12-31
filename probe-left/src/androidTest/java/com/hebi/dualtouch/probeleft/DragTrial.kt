@@ -478,6 +478,15 @@ private fun verifyMenuTaps(
         send(request.toString())
         SystemClock.sleep(3000)
         val after = automation.snapshot()
+        // Persist only fixed case IDs and counter deltas before checking the
+        // controller, so a failed observation still distinguishes both panes.
+        val counts = after.panes.zip(previous.panes).map { (pane, old) ->
+            JSONArray(listOf(pane.touches.downs - old.touches.downs, pane.touches.ups - old.touches.ups,
+                pane.controls.getValue(key)["downs"] - old.controls.getValue(key)["downs"],
+                pane.controls.getValue(key)["taps"] - old.controls.getValue(key)["taps"]))
+        }
+        observations.put(JSONObject().put("menu_case", case).put("resumed", after.running)
+            .put("menu_counts", JSONArray(counts)))
         check(after.running) { "Session stopped during $case" }
         after.panes.zip(previous.panes).forEach { (pane, old) -> pane.verifyTapCount(old, 1, requested, key) }
         val (first, second) = after.panes

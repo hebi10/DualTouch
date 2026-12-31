@@ -3,12 +3,14 @@ package com.hebi.dualtouch.probe
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Insets
 import android.graphics.Paint
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.RoundedCorner
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
@@ -66,12 +68,18 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
         orientation = VERTICAL
         setBackgroundColor(Color.WHITE)
         setOnApplyWindowInsetsListener { view, insets ->
-            // Match the system reservation used by the service. A mandatory gesture
-            // can extend beyond the visible bar. Never shift a requested tap.
-            val reserved = insets.getInsets(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.mandatorySystemGestures()
-            )
-            view.setPadding(reserved.left, reserved.top, reserved.right, reserved.bottom)
+            // Keep the probe controls inside usable pixels, including the rounded
+            // screen corners when system bars temporarily disappear. Input points
+            // are still exactly 4dp from the control edges. Never relocate a tap.
+            val types = WindowInsets.Type.systemBars() or WindowInsets.Type.mandatorySystemGestures() or
+                WindowInsets.Type.tappableElement() or WindowInsets.Type.displayCutout()
+            val reserved = Insets.max(insets.getInsets(types), insets.getInsetsIgnoringVisibility(types))
+            fun radius(position: Int) = insets.getRoundedCorner(position)?.radius ?: 0
+            val top = maxOf(reserved.top, radius(RoundedCorner.POSITION_TOP_LEFT),
+                radius(RoundedCorner.POSITION_TOP_RIGHT))
+            val bottom = maxOf(reserved.bottom, radius(RoundedCorner.POSITION_BOTTOM_LEFT),
+                radius(RoundedCorner.POSITION_BOTTOM_RIGHT))
+            view.setPadding(reserved.left, top, reserved.right, bottom)
             insets
         }
         fun menuButton(key: String) = TrialButton(context, header, key).apply {
