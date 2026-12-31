@@ -221,7 +221,7 @@ class OverlayCaptureRunner : Instrumentation() {
             enabled && clickable && bounds.width() >= minimum && bounds.height() >= minimum
     }
 
-    private fun visibleNodes(): List<VisibleNode> {
+    private fun visibleNodes(focusedWindowId: Int? = null): List<VisibleNode> {
         val result = mutableListOf<VisibleNode>()
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
             if (depth > 40 || result.size >= 3000) return
@@ -241,6 +241,8 @@ class OverlayCaptureRunner : Instrumentation() {
             }
         }
         for (window in automation.windows) {
+            if (focusedWindowId != null && (window.id != focusedWindowId || !window.isFocused ||
+                    window.displayId != Display.DEFAULT_DISPLAY)) continue
             val root = window.root ?: continue
             try { visit(root, 0) } finally { root.recycle() }
         }
@@ -605,6 +607,7 @@ class OverlayCaptureRunner : Instrumentation() {
     }
 
     private fun confirmActualDualTouchConsent() {
+        check(shell("getprop ro.kernel.qemu").trim() == "1") { "Consent fixture requires an emulator" }
         check(!serviceEnabledInSettings()) { "Unexpected permission state before explicit consent" }
         // The confirmation may be a system dialog rather than TYPE_APPLICATION.
         // Identify the actual dialog and its live Allow button in the same
@@ -614,15 +617,33 @@ class OverlayCaptureRunner : Instrumentation() {
                 (it.text.contains("full control", ignoreCase = true) ||
                     it.text.contains("전체 제어") || it.text.contains("완전한 제어"))
         }
-        val consent = awaitNode("system permission confirmation") {
-            it.pkg == SETTINGS && it.text in setOf("Allow", "OK", "허용", "확인")
+        // The live dialog can already be in the accessibility tree while Android
+        // is animating its position. Require one focused window and stable controls.
+        automation.waitForIdle(500L, 5_000L)
+        automation.clearCache()
+        val focused = checkNotNull(automation.windows.singleOrNull {
+            it.isFocused && it.displayId == Display.DEFAULT_DISPLAY && it.id >= 0
+        }) { "Consent does not have a unique focused window" }.id
+        fun dialog() = visibleNodes(focused).filter { it.pkg == SETTINGS }
+        fun confirmButton(node: VisibleNode) = node.enabled && node.clickable &&
+            node.text in setOf("Allow", "OK", "허용", "확인")
+        val initial = dialog()
+        val heading = checkNotNull(initial.singleOrNull { it.text == title.text }) {
+            "DualTouch-specific confirmation is not focused"
         }
-        val current = visibleNodes().filter { it.pkg == SETTINGS }
-        check(current.any { it.text == title.text } &&
-            current.any { it.text == consent.text && it.bounds == consent.bounds }) {
+        val consent = checkNotNull(initial.singleOrNull(::confirmButton)) {
+            "Expected one enabled confirmation button"
+        }
+        SystemClock.sleep(350L)
+        automation.clearCache()
+        val current = dialog()
+        check(current.singleOrNull { it.text == title.text } == heading &&
+            current.singleOrNull(::confirmButton) == consent) {
             "Actual DualTouch permission dialog changed before confirmation"
         }
-        check(activeApplicationPackage() == SETTINGS) { "Settings is no longer active" }
+        check(activeApplicationPackage() == SETTINGS && !serviceEnabledInSettings()) {
+            "System confirmation is no longer available"
+        }
         tap(consent)
         observations.put(JSONObject().put("actual_consent_dialog_tapped", true))
     }

@@ -1581,13 +1581,20 @@ class TouchMirrorService : AccessibilityService() {
         overlay?.updateThumbState()
         handler.removeCallbacks(contentRefresh)
         if (mode == MirrorMode.THUMB) {
-            // A queued UP already has the filter off. Drain stop/window callbacks
-            // before its fresh read, without an extra filter transition or settle.
+            // A queued UP already has the filter off. A focus handoff may still
+            // be in progress after Android acknowledges the first gesture.
             val read = Runnable {
                 if (dispatchGeneration.valid(token) && dispatching) {
                     pendingFirstRead = null
                     pendingFollowRead = null
-                    verifyDirectTap(down, touch, token, budget, following = following)
+                    if (following) {
+                        // Count from the physical UP. A slow callback spends the
+                        // wait itself. Keep layout checks and the same 500 ms cutoff.
+                        waitForWindowSettle(token, budget, recheck = false, stage = "follow_focus",
+                            awaitingFocus = true) {
+                            verifyDirectTap(down, touch, token, budget, following = true)
+                        }
+                    } else verifyDirectTap(down, touch, token, budget)
                 }
             }
             if (following) pendingFollowRead = read

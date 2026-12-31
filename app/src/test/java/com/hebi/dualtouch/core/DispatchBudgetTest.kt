@@ -7,6 +7,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DispatchBudgetTest {
+    @Test fun queuedTapDrainsFocusBeforeInspectingWithinItsPhysicalReleaseClock() {
+        val windows = DispatchGeneration()
+        val token = windows.current()
+        val second = DispatchBudget(1000, 500)
+        fun step(now: Long, drain: Boolean) = second.replicaStep(
+            windows, token, null, now, second.replicaReadAt(windows, awaitingFocus = true), drain)
+        windows.windowsChanged(1057)
+        assertEquals(ReplicaStep.WAIT, step(1066, true))
+        windows.windowsChanged(1091)
+        assertEquals(ReplicaStep.WAIT, step(1096, true))
+        assertEquals(ReplicaStep.DRAIN, step(1123, true))
+        assertEquals(ReplicaStep.INSPECT, step(1123, false))
+        // A slow first gesture does not restart a focus wait at its callback.
+        assertEquals(ReplicaStep.DRAIN, step(1400, true))
+        assertEquals(ReplicaStep.TIMEOUT, step(1500, false))
+        windows.invalidate()
+        assertEquals(ReplicaStep.CANCELED, step(1230, false))
+    }
+
     @Test fun followUpRecheckCoalescesLateFocusWithoutAuthorizingAStaleSecondGesture() {
         val windows = DispatchGeneration()
         val token = windows.current()
