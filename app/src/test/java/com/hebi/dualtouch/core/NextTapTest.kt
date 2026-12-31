@@ -109,7 +109,9 @@ class NextTapTest {
                 }
                 assertTrue(slot.begin(near, 100, 100, 1, split))
                 // This may be a historical MOVE in the same event as the final UP.
-                assertFalse(slot.sample(across, 100, 120, false, 21))
+                var exited = false
+                assertFalse(slot.sample(across, 100, 120, false, 21) { exited = true })
+                assertTrue(exited)
                 assertFalse(slot.sample(near, 100, 140, true, 21))
                 assertNull(slot.take(1, split, 160, 500))
                 assertTrue(slot.begin(near, 200, 200, 1, split))

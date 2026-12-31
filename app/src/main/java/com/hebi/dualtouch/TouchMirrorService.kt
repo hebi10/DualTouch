@@ -1458,7 +1458,7 @@ class TouchMirrorService : AccessibilityService() {
                 val p = if (latest) point else TapPoint(event.getHistoricalX(i) + event.rawX - event.x,
                     event.getHistoricalY(i) + event.rawY - event.y)
                 clear(p) && nextTap.sample(p, down, if (latest) event.eventTime else event.getHistoricalEventTime(i),
-                    latest && up, touchSlop)
+                    latest && up, touchSlop) { blocked = true }
             }
             else -> false
         }
@@ -1586,12 +1586,13 @@ class TouchMirrorService : AccessibilityService() {
             val read = Runnable {
                 if (dispatchGeneration.valid(token) && dispatching) {
                     pendingFirstRead = null
-                    pendingFollowRead = null
                     if (following) {
                         // Count from the physical UP. A slow callback spends the
                         // wait itself. Keep layout checks and the same 500 ms cutoff.
                         waitForWindowSettle(token, budget, recheck = false, stage = "follow_focus",
                             awaitingFocus = true) {
+                            // Only approved pane focus/layer notifications can wait until this read.
+                            pendingFollowRead = null
                             verifyDirectTap(down, touch, token, budget, following = true)
                         }
                     } else verifyDirectTap(down, touch, token, budget)
