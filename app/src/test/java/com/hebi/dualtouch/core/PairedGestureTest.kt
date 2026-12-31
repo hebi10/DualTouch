@@ -78,7 +78,7 @@ class PairedGestureTest {
         assertFalse(eligible(app, bar.copy(bounds = a.bounds, zOrder = 5)))
         assertFalse(eligible(app, own.copy(layer = WindowLayer.OTHER)))
         assertFalse(eligible(app, own.copy(layer = WindowLayer.WINDOW_CONTROL)))
-        assertFalse(eligible(app, own.copy(layer = WindowLayer.SPLIT_DIVIDER)))
+        assertFalse(eligible(own.copy(layer = WindowLayer.SPLIT_DIVIDER)))
         assertTrue(eligible(app, own.copy(layer = WindowLayer.SPLIT_DIVIDER, bounds = ScreenRect(976, 0, 992, 2184))))
         assertTrue(eligible(own, app.copy(inputInspection = InputInspection.UNAVAILABLE)))
         assertTrue(eligible(app.copy(packageName = null, inputInspection = InputInspection.UNAVAILABLE)))
@@ -102,6 +102,33 @@ class PairedGestureTest {
             own.copy(packageName = "another"), own.copy(layer = WindowLayer.INPUT_METHOD),
             own.copy(layer = WindowLayer.SYSTEM, focused = true),
         )) assertFalse(eligible(changed))
+    }
+
+    @Test fun overlappingSplitDividerRequiresOneVerifiedSurvivingPane() {
+        for (axis in SplitOrientation.entries) {
+            val horizontal = axis == SplitOrientation.HORIZONTAL
+            val a = WindowSnapshot("app.a", ScreenRect(0, 0, 400, 400), windowId = 1)
+            val b = WindowSnapshot("app.b", if (horizontal) ScreenRect(420, 0, 820, 400)
+                else ScreenRect(0, 420, 400, 820), windowId = 2)
+            val pair = WindowPair(a, b, axis)
+            val left = ObservedWindow(WindowLayer.APPLICATION, a.packageName, a.bounds, windowId = a.windowId)
+            val right = ObservedWindow(WindowLayer.APPLICATION, b.packageName, b.bounds, windowId = b.windowId)
+            val overlap = if (horizontal) ScreenRect(394, 0, 426, 400) else ScreenRect(0, 394, 400, 426)
+            val divider = ObservedWindow(WindowLayer.SPLIT_DIVIDER, null, overlap, windowId = 3)
+            fun eligible(vararg items: ObservedWindow) =
+                SafetyIssue.MISSING_PAIR.canRefreshIdlePair(pair, items.toList(), "controller")
+            assertTrue(eligible(left, divider))
+            assertTrue(eligible(divider, right))
+            assertFalse(eligible(divider))
+            assertFalse(eligible(divider, left.copy(packageName = null, inputInspection = InputInspection.UNAVAILABLE)))
+            assertFalse(eligible(left, divider.copy(focused = true)))
+            assertFalse(eligible(left, divider, divider.copy(windowId = 4)))
+            assertFalse(eligible(left, divider.copy(layer = WindowLayer.WINDOW_CONTROL)))
+            assertFalse(eligible(left, divider.copy(layer = WindowLayer.OTHER)))
+            assertFalse(eligible(left.copy(bounds = ScreenRect(0, 0, 405, 400)), divider))
+            assertFalse(SafetyIssue.EXTRA_APPLICATION_WINDOWS.canRefreshIdlePair(
+                pair, listOf(left, left, right, divider), "controller"))
+        }
     }
 
     @Test fun idleDuplicateRowsRequireBothApprovedIdsAndNoThirdWindow() {

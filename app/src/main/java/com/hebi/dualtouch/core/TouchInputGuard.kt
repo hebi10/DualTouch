@@ -218,6 +218,9 @@ internal fun SafetyIssue.canRefreshIdlePair(
     }
     val seenIds = mutableSetOf<Int>()
     var appRows = 0
+    var hasVerifiedPane = false
+    var dividerCount = 0
+    var dividerOverlap = false
     for (w in windows) {
         if (w.pictureInPicture || w.displayId != pair.left.displayId ||
             w.inputInspection == InputInspection.SENSITIVE ||
@@ -230,13 +233,17 @@ internal fun SafetyIssue.canRefreshIdlePair(
             if (w.windowId < 0 || w.bounds != expected.bounds ||
                 (!ownerPending && w.packageName != expected.packageName)) return false
             appRows++
+            hasVerifiedPane = hasVerifiedPane || !ownerPending
             if (!seenIds.add(w.windowId) && partial) return false
         } else {
             if (w.focused || !w.bounds.isValid) return false
             when (w.layer) {
                 WindowLayer.SYSTEM -> if (w.blocksSystemInput(panes)) return false
                 WindowLayer.ACCESSIBILITY -> if (w.packageName != controller) return false
-                WindowLayer.SPLIT_DIVIDER -> if (panes.any { it.bounds.overlaps(w.bounds) }) return false
+                WindowLayer.SPLIT_DIVIDER -> {
+                    if (++dividerCount > 1) return false
+                    dividerOverlap = panes.any { it.bounds.overlaps(w.bounds) }
+                }
                 WindowLayer.WINDOW_CONTROL, WindowLayer.OTHER -> {
                     val region = w.verifiedTouchableRegion ?: return false
                     if (panes.any { pane -> region.any { it.overlaps(pane.bounds) } }) return false
@@ -245,6 +252,11 @@ internal fun SafetyIssue.canRefreshIdlePair(
             }
         }
     }
+    // The platform can report a divider overlapping the approved layout while
+    // one pane is briefly missing. Only a verified surviving pane and a single
+    // unfocused divider can request a read in this state. The fresh read still
+    // has to confirm both approved panes and the actual split geometry.
+    if (dividerOverlap && (!partial || seenIds.size != 1 || !hasVerifiedPane)) return false
     return if (partial) seenIds.size < 2 else appRows > 2 && seenIds.size == 2
 }
 
