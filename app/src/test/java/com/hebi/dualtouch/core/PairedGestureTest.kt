@@ -148,6 +148,36 @@ class PairedGestureTest {
         assertFalse(eligible(left, left, right, keyboard))
     }
 
+    @Test fun unverifiedThirdWindowCanOnlyRequestAFullReadWithBothApprovedPanesAndOneDivider() {
+        val left = ObservedWindow(WindowLayer.APPLICATION, "app.a", ScreenRect(0, 0, 400, 700), windowId = 1)
+        val right = ObservedWindow(WindowLayer.APPLICATION, "app.b", ScreenRect(420, 0, 820, 700), windowId = 2)
+        val pair = WindowPair(
+            WindowSnapshot("app.a", left.bounds, windowId = 1),
+            WindowSnapshot("app.b", right.bounds, windowId = 2),
+        )
+        val divider = ObservedWindow(WindowLayer.SPLIT_DIVIDER, null, ScreenRect(394, 0, 426, 700), windowId = 3)
+        val unknown = ObservedWindow(WindowLayer.APPLICATION, null, right.bounds, windowId = 4,
+            inputInspection = InputInspection.UNAVAILABLE)
+        val issue = SafetyIssue.EXTRA_APPLICATION_WINDOWS
+        val reason = ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED
+        fun recheck(vararg windows: ObservedWindow) =
+            issue.canRefreshIdlePair(pair, windows.toList(), "controller", reason)
+        assertTrue(recheck(divider, left.copy(focused = true), right, unknown))
+        assertFalse(recheck(left, right, unknown))
+        assertFalse(recheck(left, divider, unknown))
+        assertFalse(recheck(left, right.copy(packageName = null, inputInspection = InputInspection.UNAVAILABLE),
+            divider, unknown))
+        assertFalse(recheck(left, right, divider, unknown.copy(packageName = "third.app")))
+        assertFalse(recheck(left, right, divider, unknown.copy(focused = true)))
+        assertFalse(recheck(left, right, divider, unknown.copy(pictureInPicture = true)))
+        assertFalse(recheck(left, right, divider, unknown, unknown.copy(windowId = 5)))
+        assertFalse(recheck(left, right, divider.copy(focused = true), unknown))
+        assertFalse(recheck(left, right, divider, unknown, unknown.copy(layer = WindowLayer.INPUT_METHOD)))
+        assertFalse(issue.canRefreshIdlePair(pair, listOf(left, right, unknown, divider), "controller",
+            ExtraAppWindowBlockReason.UNRELATED_APP_WINDOW))
+        assertFalse(issue.canRefreshIdlePair(pair, listOf(left, right, unknown, divider), "controller"))
+    }
+
     @Test fun orderDoesNotSwapTheLogicalPaths() {
         val inputs = listOf(a, b)
         assertEquals(listOf(b, a), inputs.focusFirst(replicaFocused = true))

@@ -208,6 +208,7 @@ internal fun TapProgress?.canRecheckCapture(issue: SafetyIssue, capturing: Boole
 // never authorizes a tap or a change to the approved pane identities.
 internal fun SafetyIssue.canRefreshIdlePair(
     pair: WindowPair?, windows: List<ObservedWindow>?, controller: String,
+    extraReason: ExtraAppWindowBlockReason? = null,
 ): Boolean {
     val partial = this == SafetyIssue.MISSING_PAIR
     val duplicate = this == SafetyIssue.EXTRA_APPLICATION_WINDOWS
@@ -217,8 +218,9 @@ internal fun SafetyIssue.canRefreshIdlePair(
         ObservedWindow(WindowLayer.APPLICATION, it.packageName, it.bounds, it.displayId, windowId = it.windowId)
     }
     val seenIds = mutableSetOf<Int>()
+    val verifiedIds = mutableSetOf<Int>()
     var appRows = 0
-    var hasVerifiedPane = false
+    var unidentifiedRows = 0
     var dividerCount = 0
     var dividerOverlap = false
     for (w in windows) {
@@ -226,14 +228,19 @@ internal fun SafetyIssue.canRefreshIdlePair(
             w.inputInspection == InputInspection.SENSITIVE ||
             w.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED) return false
         if (w.layer == WindowLayer.APPLICATION) {
-            val expected = panes.firstOrNull { it.windowId == w.windowId } ?: return false
-            // A failed owner lookup is only permission to read again. A confirmed
-            // owner or bounds change still invalidates the approval.
+            appRows++
             val ownerPending = w.packageName.isNullOrBlank() && w.inputInspection == InputInspection.UNAVAILABLE
+            val expected = panes.firstOrNull { it.windowId == w.windowId }
+            if (expected == null) {
+                // A known third app or an additional focused window revokes this
+                // recovery. One unresolved row may only request a new inspection.
+                if (!duplicate || extraReason != ExtraAppWindowBlockReason.WINDOW_IDENTITY_UNVERIFIED ||
+                    !ownerPending || w.focused || !w.bounds.isValid || ++unidentifiedRows > 1) return false
+                continue
+            }
             if (w.windowId < 0 || w.bounds != expected.bounds ||
                 (!ownerPending && w.packageName != expected.packageName)) return false
-            appRows++
-            hasVerifiedPane = hasVerifiedPane || !ownerPending
+            if (!ownerPending) verifiedIds.add(w.windowId)
             if (!seenIds.add(w.windowId) && partial) return false
         } else {
             if (w.focused || !w.bounds.isValid) return false
@@ -256,7 +263,12 @@ internal fun SafetyIssue.canRefreshIdlePair(
     // one pane is briefly missing. Only a verified surviving pane and a single
     // unfocused divider can request a read in this state. The fresh read still
     // has to confirm both approved panes and the actual split geometry.
-    if (dividerOverlap && (!partial || seenIds.size != 1 || !hasVerifiedPane)) return false
+    if (unidentifiedRows > 0) {
+        // Both original identities and the standard divider must be present.
+        // Keep capture off until the full read verifies the same approval.
+        return appRows == 3 && verifiedIds.size == 2 && dividerCount == 1
+    }
+    if (dividerOverlap && (!partial || seenIds.size != 1 || verifiedIds.size != 1)) return false
     return if (partial) seenIds.size < 2 else appRows > 2 && seenIds.size == 2
 }
 
