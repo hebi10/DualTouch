@@ -9,11 +9,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-and-test:
     name: Kotlin unit tests and debug APKs
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      main_hash: ${{ steps.apks.outputs.main_hash }}
+      overlay_hash: ${{ steps.apks.outputs.overlay_hash }}
 
     steps:
       - name: Checkout
@@ -66,6 +73,16 @@ jobs:
           fi
       - name: Lint, unit tests and debug builds
         run: gradle --no-daemon :app:lintDebug :app:lintRelease :app:testDebugUnitTest :app:assembleRelease :app:assembleDebug :probe-left:assembleDebug :probe-right:assembleDebug :probe-left:assembleDebugAndroidTest
+      - name: Record immutable debug APK fingerprints
+        id: apks
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=app/build/outputs/apk/debug/app-debug.apk
+          files=("$app" probe-left/build/outputs/apk/debug/*.apk probe-right/build/outputs/apk/debug/*.apk probe-left/build/outputs/apk/androidTest/debug/*.apk)
+          test "${#files[@]}" -eq 4
+          echo "main_hash=$(sha256sum "$app" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "overlay_hash=$(sha256sum "${files[@]}" | cut -d' ' -f1 | LC_ALL=C sort | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Upload standalone user installation APK
         uses: actions/upload-artifact@v4
         with:
@@ -115,6 +132,11 @@ jobs:
         with:
           name: dualtouch-standalone-debug
           path: qa/apk
+      - name: Verify the source build before capturing
+        env:
+          EXPECTED: ${{ needs.build-and-test.outputs.main_hash }}
+        run: |
+          test -n "$EXPECTED" && test "$(sha256sum qa/apk/app-debug.apk | cut -d' ' -f1)" = "$EXPECTED"
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -142,6 +164,11 @@ jobs:
           retention-days: 7
 
 
+      - name: Identify the isolated retry after an infrastructure failure
+        if: failure()
+        run: |
+          echo 'Check the failure and source first. For a transient emulator failure with valid APKs, use Re-run failed jobs. Rebuild on changed source or invalid evidence.' >> "$GITHUB_STEP_SUMMARY"
+
   overlay-ui:
     name: Real split overlay (${{ matrix.scenario }}) (not physical-device QA)
     needs: build-and-test
@@ -168,6 +195,16 @@ jobs:
         with:
           name: dualtouch-overlay-capture-test
           path: qa/overlay-apk/test
+      - name: Verify the four APKs before each scenario
+        env:
+          EXPECTED: ${{ needs.build-and-test.outputs.overlay_hash }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t files < <(find qa/overlay-apk -type f -name '*.apk' -print0)
+          test "${#files[@]}" -eq 4
+          actual=$(sha256sum "${files[@]}" | cut -d' ' -f1 | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          test -n "$EXPECTED" && test "$actual" = "$EXPECTED"
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -207,3 +244,8 @@ jobs:
           path: qa/overlay-screenshots
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Identify the isolated retry after an infrastructure failure
+        if: failure()
+        run: |
+          echo 'Check the failure and source first. For a transient emulator failure with valid APKs, use Re-run failed jobs. Rebuild on changed source or invalid evidence.' >> "$GITHUB_STEP_SUMMARY"
