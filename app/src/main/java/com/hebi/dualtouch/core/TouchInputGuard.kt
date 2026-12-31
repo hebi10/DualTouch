@@ -204,41 +204,48 @@ internal fun TapProgress?.canRecheckCapture(issue: SafetyIssue, capturing: Boole
     this == TapProgress.PAIRED_SUBMITTED && issue == SafetyIssue.INPUT_INSPECTION_TIMEOUT &&
         !capturing && running
 
-// A partial idle snapshot is never authority to send input. Only an empty list
-// or a subset of the same panes can request a fresh read with capture disabled.
+// An inconsistent idle snapshot can request a new read with capture off. It
+// never authorizes a tap or a change to the approved pane identities.
 internal fun SafetyIssue.canRefreshIdlePair(
     pair: WindowPair?, windows: List<ObservedWindow>?, controller: String,
 ): Boolean {
-    if (this != SafetyIssue.MISSING_PAIR || pair == null || windows == null) return false
+    val partial = this == SafetyIssue.MISSING_PAIR
+    val duplicate = this == SafetyIssue.EXTRA_APPLICATION_WINDOWS
+    if ((!partial && !duplicate) || pair == null || windows == null) return false
     // No Z-order or touchable region may be inferred for an absent pane.
     val panes = listOf(pair.left, pair.right).map {
         ObservedWindow(WindowLayer.APPLICATION, it.packageName, it.bounds, it.displayId, windowId = it.windowId)
     }
-    var seenApp = false
+    val seenIds = mutableSetOf<Int>()
+    var appRows = 0
     for (w in windows) {
         if (w.pictureInPicture || w.displayId != pair.left.displayId ||
             w.inputInspection == InputInspection.SENSITIVE ||
             w.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED) return false
         if (w.layer == WindowLayer.APPLICATION) {
-            if (seenApp || w.windowId < 0) return false
-            val expected = when (w.windowId) {
-                pair.left.windowId -> pair.left
-                pair.right.windowId -> pair.right
-                else -> return false
-            }
-            if (w.packageName != expected.packageName || w.bounds != expected.bounds) return false
-            seenApp = true
+            val expected = panes.firstOrNull { it.windowId == w.windowId } ?: return false
+            // A failed owner lookup is only permission to read again. A confirmed
+            // owner or bounds change still invalidates the approval.
+            val ownerPending = w.packageName.isNullOrBlank() && w.inputInspection == InputInspection.UNAVAILABLE
+            if (w.windowId < 0 || w.bounds != expected.bounds ||
+                (!ownerPending && w.packageName != expected.packageName)) return false
+            appRows++
+            if (!seenIds.add(w.windowId) && partial) return false
         } else {
             if (w.focused || !w.bounds.isValid) return false
             when (w.layer) {
                 WindowLayer.SYSTEM -> if (w.blocksSystemInput(panes)) return false
                 WindowLayer.ACCESSIBILITY -> if (w.packageName != controller) return false
                 WindowLayer.SPLIT_DIVIDER -> if (panes.any { it.bounds.overlaps(w.bounds) }) return false
+                WindowLayer.WINDOW_CONTROL, WindowLayer.OTHER -> {
+                    val region = w.verifiedTouchableRegion ?: return false
+                    if (panes.any { pane -> region.any { it.overlaps(pane.bounds) } }) return false
+                }
                 else -> return false
             }
         }
     }
-    return true
+    return if (partial) seenIds.size < 2 else appRows > 2 && seenIds.size == 2
 }
 
 internal enum class TapRejection(val notice: String) {

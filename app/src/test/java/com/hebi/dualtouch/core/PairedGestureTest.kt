@@ -81,6 +81,14 @@ class PairedGestureTest {
         assertFalse(eligible(app, own.copy(layer = WindowLayer.SPLIT_DIVIDER)))
         assertTrue(eligible(app, own.copy(layer = WindowLayer.SPLIT_DIVIDER, bounds = ScreenRect(976, 0, 992, 2184))))
         assertTrue(eligible(own, app.copy(inputInspection = InputInspection.UNAVAILABLE)))
+        assertTrue(eligible(app.copy(packageName = null, inputInspection = InputInspection.UNAVAILABLE)))
+        assertFalse(eligible(app.copy(packageName = null, inputInspection = InputInspection.CLEAR)))
+        val gap = ScreenRect(978, 4, 990, 40)
+        val outside = own.copy(bounds = gap, touchableRegion = listOf(gap))
+        assertTrue(eligible(app, outside.copy(layer = WindowLayer.WINDOW_CONTROL)))
+        assertTrue(eligible(app, outside.copy(layer = WindowLayer.OTHER)))
+        assertFalse(eligible(app, outside.copy(layer = WindowLayer.OTHER, touchableRegion = null)))
+        assertFalse(eligible(app, outside.copy(layer = WindowLayer.INPUT_METHOD)))
         assertFalse(missing.canRefreshIdlePair(null, emptyList(), "controller"))
         for (issue in SafetyIssue.entries - missing) {
             assertFalse(issue.canRefreshIdlePair(pair, emptyList(), "controller"))
@@ -94,6 +102,23 @@ class PairedGestureTest {
             own.copy(packageName = "another"), own.copy(layer = WindowLayer.INPUT_METHOD),
             own.copy(layer = WindowLayer.SYSTEM, focused = true),
         )) assertFalse(eligible(changed))
+    }
+
+    @Test fun idleDuplicateRowsRequireBothApprovedIdsAndNoThirdWindow() {
+        val a = WindowSnapshot("app.a", ScreenRect(0, 0, 400, 700), windowId = 1)
+        val b = WindowSnapshot("app.b", ScreenRect(420, 0, 820, 700), windowId = 2)
+        val pair = WindowPair(a, b)
+        val left = ObservedWindow(WindowLayer.APPLICATION, a.packageName, a.bounds, windowId = a.windowId)
+        val right = ObservedWindow(WindowLayer.APPLICATION, b.packageName, b.bounds, windowId = b.windowId)
+        fun eligible(vararg items: ObservedWindow) =
+            SafetyIssue.EXTRA_APPLICATION_WINDOWS.canRefreshIdlePair(pair, items.toList(), "controller")
+        assertTrue(eligible(left, right, left.copy(packageName = null, inputInspection = InputInspection.UNAVAILABLE)))
+        assertFalse(eligible(left, right, left.copy(windowId = 3)))
+        assertFalse(eligible(left, right, left.copy(packageName = "other")))
+        assertFalse(eligible(left, left, left))
+        assertFalse(eligible(left, right))
+        val keyboard = ObservedWindow(WindowLayer.INPUT_METHOD, "ime", a.bounds, windowId = 3)
+        assertFalse(eligible(left, left, right, keyboard))
     }
 
     @Test fun orderDoesNotSwapTheLogicalPaths() {

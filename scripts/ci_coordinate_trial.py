@@ -51,6 +51,9 @@ def probe_events(lines):
     kinds += (r"|extra_(?:cache_refresh_requested|cached_read|WINDOW_IDENTITY_UNVERIFIED|FOCUS_UNVERIFIED|"
               r"NO_SPLIT_CANDIDATE|MULTIPLE_SPLIT_CANDIDATES|FOCUSED_WINDOW_OUTSIDE_PAIR|UNRELATED_APP_WINDOW|"
               r"AUXILIARY_TOUCH_REGION_UNVERIFIED|AUXILIARY_NOT_BEHIND_PANES|AUXILIARY_TOUCH_AREA_EXPOSED)")
+    kinds += (r"|idle_read_(?:unavailable|rechecking|denied|ineligible)|idle_window_(?:app_other|app_bounds_changed|"
+              r"app_owner_unavailable|app_owner_changed|app_approved|local_overlay|other_overlay|system|ime|"
+              r"control|divider|unknown)_(?:focused|overlap|outside)")
     events = []
     for line in lines.splitlines():
         match = re.fullmatch(rf"event=({kinds}) uptime_ms=([0-9]+)", line)
