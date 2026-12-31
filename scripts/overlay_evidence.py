@@ -13,7 +13,7 @@ def recorded_counts(rows, times):
     # Both the instrumented probe and getevent use guest monotonic time, not host wall time.
     samples = []
     for row in rows:
-        if not (isinstance(row, list) and len(row) == 5 and all(type(n) is int for n in row)):
+        if not (isinstance(row, list) and len(row) == 5 and all(type(n) is int and n >= 0 for n in row)):
             raise ValueError("Bad pane counter row")
         stage = "setup"
         for event in times:
@@ -24,10 +24,51 @@ def recorded_counts(rows, times):
     return samples
 
 
-def progress(events, contacts, bursts, routes):
+def stop_input_verified(events, samples):
+    # The stopped tap is sent to the left pane. Only compare samples before the
+    # next approved gesture, which can start a separate right-to-left trial.
+    markers = []
+    observed = None
+    for event in events:
+        if event.get("manual_stop_verified") is True:
+            markers.append("stop")
+        if event.get("routing_step") == "stopped":
+            markers.append("sample")
+            observed = event.get("probe_counts")
+        if event.get("routing_verified") == "stopped":
+            markers.append("verified")
+        if event.get("single_after_stop_verified") is True:
+            markers.append("single")
+    if markers != ["stop", "sample", "verified", "single"]:
+        return False
+    indexes = [i for i, row in enumerate(samples) if row["stage"] == "stopped"]
+    if len(indexes) < 2 or indexes[0] == 0 or indexes[-1] - indexes[0] + 1 != len(indexes):
+        return False
+    baseline = samples[indexes[0] - 1]
+    if baseline["stage"] != drag.ROUTING[drag.ROUTING.index("stopped") - 1]:
+        return False
+    left = baseline["left_down_up"]
+    right = baseline["right_down_up"]
+    if left[0] != left[1] or right[0] != right[1]:
+        return False
+    expected = [left[0] + 1, left[1] + 1]
+    if observed != [[*expected, 0], [*right, 0]] or any(type(n) is not int for pane in observed for n in pane):
+        return False
+    previous_time = baseline["uptime_ms"]
+    for index in indexes:
+        row = samples[index]
+        if (row["uptime_ms"] <= previous_time or row["left_down_up"] != expected
+                or row["right_down_up"] != right):
+            return False
+        previous_time = row["uptime_ms"]
+    return True
+
+
+def progress(events, contacts, bursts, routes, timeline=()):
     expected = [f"drag-{i}" for i in range(1, 6)] + [f"burst-{n}" for n in drag.BURST_GAPS] + list(drag.ROUTING)
     sent = ([f"drag-{e.get('id')}" for e in contacts] + [f"burst-{e.get('gap_ms')}" for e in bursts]
             + [e.get("case") for e in routes])
+    stopped = sent.count("stopped") == 1 and stop_input_verified(events, timeline)
     complete = []
     samples = []
     for event in events:
@@ -35,7 +76,7 @@ def progress(events, contacts, bursts, routes):
             complete.append(f"drag-{event.get('drag_id')}")
         if "burst_gap_ms" in event and event.get("direct_taps") == event.get("replica_taps") == 2:
             complete.append(f"burst-{event['burst_gap_ms']}")
-        if "routing_verified" in event:
+        if "routing_verified" in event and (event["routing_verified"] != "stopped" or stopped):
             complete.append(event["routing_verified"])
         if "probe_counts" in event:
             samples.append({"stage": event.get("routing_step") or f"drag-{event.get('trial_step')}",
@@ -48,6 +89,7 @@ def progress(events, contacts, bursts, routes):
         "first_unverified": expected[index] if index < len(expected) else None,
         "failed_stage": next((e["failed_stage"] for e in events if "failed_stage" in e), None),
         "not_sent": [name for name in expected if name not in sent],
+        "stop_input_verified": stopped,
         "all_stages_verified": complete == sent == expected,
         "probe_counts": samples,
     }
@@ -95,9 +137,9 @@ def inspect(folder, scenario, sha, checkout):
                 and verdict.get("physical_device_verified") is False, "coordinate verdict")
         try:
             events = report.get("observations", [])
-            result["progress"] = progress(events, contacts, bursts, routes)
+            result["progress"] = progress(events, contacts, bursts, routes, result.get("count_timeline", []))
             require(result["progress"]["all_stages_verified"], "paired gestures")
-            require(any(e.get("single_after_stop_verified") is True for e in events), "single input after stop")
+            require(result["progress"]["stop_input_verified"], "single input after stop")
         except (AttributeError, KeyError, TypeError):
             issues.append("malformed observations")
     else:
