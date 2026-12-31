@@ -4,7 +4,6 @@ Use --prior-consent-report from the first local_split_touch.py trial on a reused
 Only guest contact IDs and times are retained from the touchscreen stream.
 """
 import argparse
-import hashlib
 import json
 import re
 import subprocess
@@ -365,15 +364,7 @@ def safe_report(raw):
 def install_build(args):
     packages = ((split.APP, args.app), (split.LEFT, args.left),
                 (split.APP + ".proberight", args.right), (split.LEFT + ".test", args.instrumentation))
-    hashes = {}
-    for package, apk in packages:
-        expected = hashlib.sha256(apk.read_bytes()).hexdigest()
-        if split.installed_hash(package) != expected:
-            split.adb("install", "-r", apk.resolve(), timeout=100)
-            if split.installed_hash(package) != expected:
-                raise RuntimeError("Installed APK differs from the specified build")
-        hashes[package] = expected
-    return hashes
+    return {package: split.install_verified_apk(package, apk) for package, apk in packages}
 
 
 def instrument(trial, source, panel, out):

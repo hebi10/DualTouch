@@ -1,10 +1,101 @@
+import hashlib
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
+import local_split_touch as split
 from local_split_touch import guest_contact, release_wait, verify_expiry_pixels
+
+
+class ApkVerificationTest(unittest.TestCase):
+    data = b"test APK contents"
+    digest = hashlib.sha256(data).hexdigest()
+    path = "/data/app/~~A_B==/com.hebi.dualtouch-A2==/base.apk"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.apk = Path(folder.name) / "app-debug.apk"
+        self.apk.write_bytes(self.data)
+        self.pause = self.enterContext(patch("local_split_touch.time.sleep"))
+        self.adb = self.enterContext(patch("local_split_touch.adb"))
+        self.paths = self.enterContext(patch("local_split_touch.installed_path"))
+
+    def verify(self):
+        return split.install_verified_apk(split.APP, self.apk)
+
+    def test_late_path_and_truncated_readback_do_not_repeat_install(self):
+        self.paths.side_effect = [None, None, self.path, self.path]
+        self.adb.side_effect = [b"Success", b"17", f"{self.digest}  {self.path}\n".encode(),
+                                self.data[:8], self.data]
+        self.assertEqual(self.verify(), self.digest)
+        self.assertEqual(self.adb.call_args_list, [
+            call("install", "-r", self.apk.resolve(), timeout=100),
+            call("shell", "stat", "-c", "%s", self.path),
+            call("shell", "sha256sum", self.path),
+            call("exec-out", "cat", self.path), call("exec-out", "cat", self.path),
+        ])
+        self.assertEqual(self.pause.call_count, 2)
+
+    def test_missing_path_is_bounded(self):
+        self.paths.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "path unavailable"):
+            self.verify()
+        self.adb.assert_called_once()
+        self.assertEqual(self.paths.call_count, 6)
+
+    def test_wrong_device_file_fails_immediately(self):
+        for size, digest, message in ((18, self.digest, "size mismatch"), (17, "0" * 64, "SHA-256 mismatch"),
+                                      (17, "bad", "Invalid installed APK")):
+            with self.subTest(message=message):
+                self.adb.reset_mock()
+                self.paths.side_effect = [None, self.path]
+                self.adb.side_effect = [b"Success", str(size).encode(), f"{digest}  {self.path}".encode()]
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.verify()
+                self.assertEqual(self.adb.call_count, 3)
+                self.pause.assert_not_called()
+
+    def test_corrupt_or_oversized_readback_must_not_be_retried(self):
+        self.paths.return_value = self.path
+        for bad in (b"?", b"?" * len(self.data), self.data + b"?"):
+            with self.subTest(length=len(bad)):
+                self.adb.side_effect = [b"17", f"{self.digest}  {self.path}".encode(), bad]
+                with self.assertRaisesRegex(RuntimeError, "readback differs"):
+                    self.verify()
+                self.pause.assert_not_called()
+
+    def test_truncation_is_bounded_and_path_changes_fail_closed(self):
+        self.paths.return_value = self.path
+        self.adb.side_effect = [b"17", f"{self.digest}  {self.path}".encode(), b"", b"te", b"test"]
+        with self.assertRaisesRegex(RuntimeError, "truncated APK readback"):
+            self.verify()
+        self.assertEqual(self.pause.call_count, 2)
+        self.paths.side_effect = [self.path, None]
+        self.adb.side_effect = [b"17", f"{self.digest}  {self.path}".encode(), self.data]
+        with self.assertRaisesRegex(RuntimeError, "changed during verification"):
+            self.verify()
+
+
+class ApkPathTest(unittest.TestCase):
+    @patch("local_split_touch.subprocess.run")
+    def test_only_one_application_base_apk_is_allowed(self, run):
+        path = ApkVerificationTest.path
+        run.return_value = subprocess.CompletedProcess([], 1, b"", b"")
+        self.assertIsNone(split.installed_path(split.APP))
+        run.return_value = subprocess.CompletedProcess([], 0, f"package:{path}\n".encode(), b"")
+        self.assertEqual(split.installed_path(split.APP), path)
+        for output in (f"package:{path}\npackage:{path}", "package:/data/app/../base.apk",
+                       f"package:{path} invalid", "package:/sdcard/base.apk"):
+            run.return_value = subprocess.CompletedProcess([], 0, output.encode(), b"")
+            with self.assertRaises(RuntimeError):
+                split.installed_path(split.APP)
+        run.return_value = subprocess.CompletedProcess([], 1, b"", b"device unavailable")
+        with self.assertRaises(subprocess.CalledProcessError):
+            split.installed_path(split.APP)
 
 
 class ExpiryNoticeTest(unittest.TestCase):

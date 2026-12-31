@@ -50,17 +50,61 @@ def verify_expiry_pixels(screenshot):
         raise RuntimeError("Korean OCR did not match the complete notice. Inspect the preserved expiry frame.")
 
 
-def installed_hash(package):
+def installed_path(package):
     result = subprocess.run([*ADB, "shell", "pm", "path", package], capture_output=True, timeout=15)
-    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+    if result.returncode in (0, 1) and not result.stdout.strip() and not result.stderr.strip():
         return None
     result.check_returncode()
-    path = result.stdout.decode().strip().removeprefix("package:")
-    if not path:
-        return None
-    if not path.startswith("/data/app/") or "\n" in path:
+    match = re.fullmatch(r"package:(/data/app/(?:[\w~+=.-]+/)+base\.apk)", result.stdout.decode().strip(), re.ASCII)
+    if not match or ".." in match[1].split("/"):
         raise RuntimeError("Expected a single installed APK")
-    return hashlib.sha256(adb("exec-out", "cat", path)).hexdigest()
+    return match[1]
+
+
+def apk_identity(path):
+    size = shell("stat", "-c", "%s", path)
+    digest = shell("sha256sum", path).split()
+    if (not re.fullmatch(r"[1-9][0-9]*", size) or len(digest) != 2 or digest[1] != path or
+            not re.fullmatch(r"[0-9a-f]{64}", digest[0])):
+        raise RuntimeError("Invalid installed APK size or SHA-256 response")
+    return int(size), digest[0]
+
+
+def install_verified_apk(package, apk):
+    expected = apk.read_bytes()
+    identity = len(expected), hashlib.sha256(expected).hexdigest()
+    path = installed_path(package)
+    if path is None or apk_identity(path) != identity:
+        adb("install", "-r", apk.resolve(), timeout=100)
+        # Retry only an absent Package Manager entry, never install a second time.
+        for attempt in range(5):
+            if attempt:
+                time.sleep(0.25)
+            path = installed_path(package)
+            if path is not None:
+                break
+        if path is None:
+            raise RuntimeError(f"{package}: installed APK path unavailable")
+        size, digest = apk_identity(path)
+        if size != identity[0]:
+            raise RuntimeError(f"{package}: installed APK size mismatch")
+        if digest != identity[1]:
+            raise RuntimeError(f"{package}: installed APK SHA-256 mismatch")
+
+    # Retain host-side verification. Only a short, exact prefix can be a truncated
+    # transfer of the file already independently verified on the emulator.
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.25)
+        data = adb("exec-out", "cat", path)
+        if len(data) < len(expected) and expected.startswith(data):
+            continue
+        if (len(data), hashlib.sha256(data).hexdigest()) != identity:
+            raise RuntimeError(f"{package}: APK readback differs from the specified build")
+        if installed_path(package) != path:
+            raise RuntimeError(f"{package}: installed APK changed during verification")
+        return identity[1]
+    raise RuntimeError(f"{package}: truncated APK readback ({len(data)}/{len(expected)} bytes)")
 
 
 def ensure_prior_system_consent(report_path, out):
@@ -187,17 +231,7 @@ def run(args):
     base = subprocess.check_output(["git", "-C", REPO, "rev-parse", "HEAD"], text=True).strip()
     packages = [(APP, args.app), (LEFT, args.left), ("com.hebi.dualtouch.proberight", args.right),
                 (LEFT + ".test", args.instrumentation)]
-    hashes = {}
-    for package, apk in packages:
-        expected = hashlib.sha256(apk.read_bytes()).hexdigest()
-
-        actual = installed_hash(package)
-        if actual != expected:
-            adb("install", "-r", apk.resolve(), timeout=100)
-            actual = installed_hash(package)
-        if actual != expected:
-            raise RuntimeError("Installed APK differs from specified build")
-        hashes[package] = expected
+    hashes = {package: install_verified_apk(package, apk) for package, apk in packages}
     put(out / "build.json", {"base_commit": base, "direction": args.direction, "installed_apk_sha256": hashes})
     previous_density = shell("wm", "density")
     previous_rotation = shell("wm", "user-rotation").split()
