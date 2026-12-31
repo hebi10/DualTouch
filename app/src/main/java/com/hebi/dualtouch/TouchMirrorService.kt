@@ -1149,6 +1149,9 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun holdThumbInput(issue: SafetyIssue) {
+        // A post-UP refresh can hold the session without passing through stopForInspection.
+        // Log the fixed reason on the two debug probes before releasing their pair.
+        if (BuildConfig.DEBUG) probeEvent("hold_" + issue.name)
         resetMenuSettle()
         val notify = thumbRunning || (approvedAppPair != null && lastThumbIssue != issue && !menuPaused)
         val interruption = tapProgress?.interruptionNotice

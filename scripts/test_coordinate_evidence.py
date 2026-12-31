@@ -36,6 +36,16 @@ class TrialEvidence(unittest.TestCase):
                                              {"event": "stop_INPUT_INSPECTION_INCOMPLETE", "at_ms": 85}])
         self.assertEqual(capture_transitions(lines), [{"enabled": True, "at_ms": 91}])
 
+    def test_probe_hold_and_thumb_diagnostics_never_include_window_text(self):
+        from ci_coordinate_trial import probe_events
+        lines = ["event=hold_PAIR_CHANGED uptime_ms=1", "event=thumb_paused uptime_ms=2",
+                 "event=thumb_private uptime_ms=3", "event=thumb_waiting uptime_ms=4 package=other",
+                 "event=hold_123 uptime_ms=5", "event=thumb_state uptime_ms=6"]
+        self.assertEqual(probe_events("\n".join(lines)), [
+            {"event": "hold_PAIR_CHANGED", "at_ms": 1}, {"event": "thumb_paused", "at_ms": 2},
+            {"event": "thumb_state", "at_ms": 6},
+        ])
+
     def test_drag_phase_markers_allow_only_fixed_names_and_guest_clock(self):
         from ci_coordinate_trial import probe_events
         phases = ["drag_inspect","drag_source","drag_target","drag_queue","drag_prepare","drag_built"]

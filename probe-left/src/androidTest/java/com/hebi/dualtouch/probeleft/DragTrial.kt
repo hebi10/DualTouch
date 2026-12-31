@@ -91,6 +91,21 @@ private fun UiAutomation.snapshot(): Snapshot {
                         node.className?.toString() == "android.widget.ImageButton" &&
                         node.isClickable && node.isEnabled && node.text.isNullOrEmpty() &&
                         node.stateDescription?.toString() == "실행 중"
+                    if (!running) {
+                        // Record a fixed classification, never the node text or description.
+                        val kind = when (node.stateDescription?.toString()) {
+                            "일시 정지" -> "paused"
+                            "처리 중" -> "processing"
+                            "오류" -> "error"
+                            "대기", "연결" -> "waiting"
+                            "더 길게", "안쪽 터치" -> "hint"
+                            "실행 중" -> if (!description.startsWith("DualTouch 플로팅 버튼. 실행 중 · 시간 제한 없음"))
+                                "description" else "button"
+                            null -> "state"
+                            else -> "other"
+                        }
+                        android.util.Log.i("DualTouchProbeQA", "event=thumb_$kind uptime_ms=" + SystemClock.uptimeMillis())
+                    }
                     return
                 }
                 for (index in 0 until node.childCount) {
