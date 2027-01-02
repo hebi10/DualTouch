@@ -986,11 +986,20 @@ class TouchMirrorService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!armed) return
         val contentChange = event?.takeIf { it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED }
-        // A password event also revokes an idle approval and any delayed manual start.
-        if (mode == MirrorMode.THUMB && event?.isPassword == true &&
-            (thumbRunning || dispatching || approvedAppPair != null)) {
-            stopForInspection(SafetyIssue.SENSITIVE_INPUT)
-            return
+        if (mode == MirrorMode.THUMB && event?.isPassword == true) {
+            val issue = SafetyIssue.SENSITIVE_INPUT
+            if (thumbRunning || dispatching) {
+                stopForInspection(issue)
+                return
+            }
+            if (approvedAppPair != null) {
+                // Revoke without closing a picker the user is already using to
+                // reconnect. A later approval still requires a fresh full read.
+                holdThumbInput(issue)
+                overlay?.rejectPendingStart(SafetyAssessment(null, issue))
+                overlay?.updateThumbState()
+                return
+            }
         }
         if (contentChange?.packageName?.toString() == packageName) return
         if (listeningAfterTap && !dispatching && event != null) {
