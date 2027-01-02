@@ -21,6 +21,24 @@ class ConnectionChecksTest {
                       expected: AppPairApproval? = if (stage.requiresInputCheck) approval else null) =
         assessConnection(stage, windows, owner, area, expected, elapsed, expired = elapsed >= 500)
 
+    @Test fun bannerCannotPromiseToKeepAPairBeforeTheFirstApproval() {
+        val box = area.display.copy(bottom = 310)
+        val windows = panes.map { it.copy(touchableRegion = listOf(it.bounds)) } +
+            ObservedWindow(WindowLayer.SYSTEM, null, box, windowId = 51, zOrder = 10, touchableRegion = listOf(box))
+        val earlyDenial = requireNotNull(planWindowInspection(windows, owner, area, approval, true, false).denied)
+        for (stage in listOf(ConnectionStage.APPROVAL, ConnectionStage.START)) {
+            val expected = if (stage == ConnectionStage.APPROVAL) SafetyIssue.COVERED_BY_SYSTEM
+                else SafetyIssue.TEMPORARY_INTERRUPTION
+            for (assessment in listOf(check(stage, windows), earlyDenial.withDiagnostics(stage, windows, owner, 9, false))) {
+                assertFalse(assessment.allowed)
+                assertEquals(expected, assessment.issue)
+            }
+        }
+        val rejected = mutableListOf<SafetyIssue>()
+        assertFalse(earlyDenial.advancePendingStart { rejected += it.issue })
+        assertEquals(listOf(SafetyIssue.TEMPORARY_INTERRUPTION), rejected)
+    }
+
     @Test fun onlyMenuRemovalCanKeepTheDelayedStartAlive() {
         val declined = mutableListOf<SafetyIssue>()
         fun advance(layout: SafetyAssessment?) = layout.advancePendingStart { declined += it.issue }
@@ -113,7 +131,12 @@ class ConnectionChecksTest {
         fun canWait(windows: List<ObservedWindow>) =
             mayAwaitMenuRemoval(windows, owner, approval, area)
         assertTrue(canWait(panes + overlay))
-        assertTrue(canWait(listOf(first.copy(focused = false), second)))
+        val gap = listOf(first.copy(focused = false), second)
+        assertFalse(canWait(gap))
+        assertFalse(canWait(gap + overlay))
+        assertTrue(mayAwaitMenuRemoval(gap, owner, approval, area, confirmedFocusGap = true))
+        assertFalse(mayAwaitMenuRemoval(gap + overlay.copy(focused = true), owner, approval, area,
+            confirmedFocusGap = true))
         assertFalse(canWait(panes))
         assertFalse(canWait(panes + overlay.copy(packageName = "other")))
         assertFalse(canWait(panes + overlay + overlay.copy(windowId = 34, packageName = "other")))

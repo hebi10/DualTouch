@@ -48,6 +48,8 @@ def capture_transitions(lines):
 def probe_events(lines):
     kinds = r"pane_focus_layer|view_focus|content|other_window|follow_read|follow_recheck|handoff_expired|handoff_changed|idle_pair_refresh|missing_(?:expired|empty|partial|ambiguous|recheck)|drag_inspect|drag_source|drag_target|drag_queue|drag_prepare|drag_built|(?:stop|hold)_[A-Z_]+"
     kinds += r"|thumb_(?:paused|processing|error|waiting|hint|state|button|description|other)"
+    kinds += (r"|focus_gap_wait|hold_(?:idle|contact|pending|in_flight)|pair_(?:retained|revoked)"
+              r"|contact_down|(?:both|direct)_clear|blocked_(?:DIRECT|REPLICA)|tap_submitted|delivery_(?:complete|failed)")
     kinds += (r"|extra_(?:cache_refresh_requested|cached_read|WINDOW_IDENTITY_UNVERIFIED|FOCUS_UNVERIFIED|"
               r"NO_SPLIT_CANDIDATE|MULTIPLE_SPLIT_CANDIDATES|FOCUSED_WINDOW_OUTSIDE_PAIR|UNRELATED_APP_WINDOW|"
               r"AUXILIARY_TOUCH_REGION_UNVERIFIED|AUXILIARY_NOT_BEHIND_PANES|AUXILIARY_TOUCH_AREA_EXPOSED)")

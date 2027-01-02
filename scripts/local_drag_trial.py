@@ -107,7 +107,11 @@ def collect_contact_markers(stream, markers):
 
 BURST_GAPS = (250, 150, 100)
 MIXED_TAPS = ("quick-reverse", "quick-margin")
-ROUTING = ("blank", "reverse", "margin", "inner", *MIXED_TAPS, "covered", "outer", "corner", "menu-edge", "menu-corner", "stopped", "right-top", "right-bottom")
+LEFT_MENUS = ("menu-edge", "menu-corner", "left-bottom-left", "left-bottom-center", "left-bottom-right")
+RIGHT_MENUS = ("right-top", "right-bottom", "right-bottom-left", "right-bottom-center", "right-bottom-right")
+MENU_CASES = LEFT_MENUS + RIGHT_MENUS
+ROUTING = ("blank", "reverse", "margin", "inner", *MIXED_TAPS, "covered", "outer", "corner",
+           *LEFT_MENUS, "stopped", *RIGHT_MENUS)
 
 
 def burst_times(lines, gap_ms):
@@ -324,13 +328,17 @@ def serve_requests(lines, source, panel, contacts, send=send_contact, live_serie
     return failure
 
 
-MENU_CASES = ("menu-edge", "menu-corner", "right-top", "right-bottom")
+def menu_contact_result(item):
+    # Each row is pane DOWN, pane UP, button DOWN and actual click. A missing
+    # counter or a JSON boolean cannot stand in for an integer delta.
+    counts = item.get("menu_counts")
+    valid = (item.get("resumed") is True and counts == [[1, 1, 1, 1]] * 2 and
+             all(type(n) is int for row in counts for n in row))
+    return item["menu_case"] if valid else None
 
 
 def verify_menu_contacts(events):
-    menus = [item for item in events if "menu_case" in item]
-    if tuple(item["menu_case"] for item in menus) != MENU_CASES or any(
-            item.get("resumed") is not True or item.get("menu_counts") != [[1, 1, 1, 1]] * 2 for item in menus):
+    if tuple(menu_contact_result(item) for item in events if "menu_case" in item) != MENU_CASES:
         raise RuntimeError("Expected exactly one contact and one actual button click per menu and pane")
 
 

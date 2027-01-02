@@ -1,6 +1,7 @@
 package com.hebi.dualtouch.core
 
 internal fun SafetyIssue.canRetrySamePair(): Boolean = when (this) {
+    SafetyIssue.TEMPORARY_INTERRUPTION,
     SafetyIssue.KEYBOARD,
     SafetyIssue.BLOCKING_WINDOW_CONTROL,
     SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE,
@@ -554,6 +555,11 @@ object AppPairPolicy {
             return SafetyAssessment(null, SafetyIssue.UNAPPROVED_PAIR)
         }
         val assessment = select(windows, controllerPackage, workArea, requireInputTree, describeBlockers, running)
+        // Classify a denial only. Never return an allowed layout with a system window removed.
+        if (assessment.issue == SafetyIssue.COVERED_BY_SYSTEM &&
+            canKeepPairUnderBanner(windows, controllerPackage, workArea, approval, requireInputTree, running)) {
+            return assessment.copy(issue = SafetyIssue.TEMPORARY_INTERRUPTION)
+        }
         if (assessment.issue.canRetrySamePair() && !matchesKnownWindows(windows, approval)) {
             return SafetyAssessment(null, SafetyIssue.PAIR_CHANGED)
         }
@@ -564,6 +570,31 @@ object AppPairPolicy {
         } else {
             assessment
         }
+    }
+
+    private fun canKeepPairUnderBanner(
+        windows: List<ObservedWindow>, controller: String, area: SplitWorkArea, approval: AppPairApproval,
+        requireInputTree: Boolean, running: Boolean,
+    ): Boolean {
+        val apps = windows.filter { it.layer == WindowLayer.APPLICATION }
+        val targets = apps.filter { it.windowId == approval.leftWindowId || it.windowId == approval.rightWindowId }
+        if (targets.size != 2 || targets.count { it.focused } != 1 ||
+            targets.any { it.verifiedTouchableRegion == null } ||
+            windows.any { it.displayId != approval.displayId || it.pictureInPicture ||
+                (it.focused && it !in targets) }) return false
+        val banner = windows.singleOrNull { it.blocksSystemInput(targets) } ?: return false
+        if (banner.windowId < 0 || windows.count { it.windowId == banner.windowId } != 1 ||
+            banner.verifiedTouchableRegion == null || banner.bounds.intersection(area.display) != banner.bounds ||
+            targets.any { banner.zOrder <= it.zOrder }) return false
+        // Limit recovery to a single upper strip. A shade, dialog or lower popup stays blocked.
+        val top = minOf(approval.leftBounds.top, approval.rightBounds.top)
+        val bottom = maxOf(approval.leftBounds.bottom, approval.rightBounds.bottom)
+        if (banner.bounds.top > top + 2 * area.tolerancePx || banner.bounds.bottom > top + (bottom - top) / 2) {
+            return false
+        }
+        val remaining = select(windows - banner, controller, area, requireInputTree,
+            describeBlockers = false, running = running)
+        return remaining.allowed && remaining.pair?.let(approval::matches) == true
     }
 
     private fun matchesKnownWindows(windows: List<ObservedWindow>, approval: AppPairApproval): Boolean {

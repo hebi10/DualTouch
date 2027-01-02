@@ -31,6 +31,7 @@ internal data class ThumbUiState(
     val recovery: InputRecovery? = null,
     val label: String = status.label,
     val remainingFraction: Float? = null,
+    val blockedSide: TapBlock? = null,
 ) {
     val canRetry: Boolean get() = recovery == InputRecovery.RETRY_SAME_PAIR
 
@@ -60,6 +61,8 @@ internal data class ThumbUiState(
                 calibrating -> ThumbUiState(ThumbStatus.CALIBRATING, "영점 조절 중 · 자동 입력 중지")
                 !running && connected && issue?.canRetrySamePair() == true ->
                     ThumbUiState(ThumbStatus.RETRY, retryDescription(issue), InputRecovery.RETRY_SAME_PAIR)
+                !connected && issue == SafetyIssue.TEMPORARY_INTERRUPTION ->
+                    ThumbUiState(ThumbStatus.ERROR, "화면을 확인한 뒤 두 앱을 다시 연결해 주세요.", InputRecovery.RECONNECT_PAIR)
                 !running && issue != null && issue != SafetyIssue.NONE ->
                     ThumbUiState(ThumbStatus.ERROR, WindowSafetyPolicy.message(issue), InputRecovery.RECONNECT_PAIR)
                 !connected -> ThumbUiState(ThumbStatus.CONNECT, "분할 앱 연결 필요")
@@ -78,6 +81,7 @@ internal data class ThumbUiState(
         private fun retryDescription(issue: SafetyIssue): String {
             val guidance = when (issue) {
                 SafetyIssue.KEYBOARD -> "키보드를 닫고 $START_GUIDANCE"
+                SafetyIssue.TEMPORARY_INTERRUPTION -> WindowSafetyPolicy.message(issue)
                 SafetyIssue.BLOCKING_WINDOW_CONTROL ->
                     "조절 메뉴가 열려 있으면 닫고 $START_GUIDANCE"
                 SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE ->

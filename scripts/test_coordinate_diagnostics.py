@@ -44,6 +44,8 @@ class DiagnosticTest(unittest.TestCase):
         routes = []
         for n, case in enumerate(drag.ROUTING):
             routes.append(dict(case=case, press_us=(100 + n * 10) * 1000))
+            if case in drag.MENU_CASES:
+                steps.append(dict(menu_case=case, resumed=True, menu_counts=[[1, 1, 1, 1], [1, 1, 1, 1]]))
             if case == "stopped":
                 steps.extend([dict(manual_stop_verified=True),
                               dict(routing_step=case, probe_counts=[[18, 18, 0], [19, 19, 0]])])
@@ -99,9 +101,32 @@ class DiagnosticTest(unittest.TestCase):
         self.put("report.json", report)
         self.assertIn("single input after stop", audit.inspect(self.root, "coordinate-drag", self.sha, self.sha))
 
+    def test_route_markers_cannot_replace_menu_contact_and_click_counts(self):
+        report, _ = self.complete_trial()
+        events = report["observations"]
+        duplicate = next(event for event in events if event.get("routing_verified") == "right-bottom-right")
+        counts = next(event for event in events if event.get("menu_case") == "right-bottom-right")
+        for broken in (events + [duplicate], events + [counts], [e for e in events if e != counts] + [counts]):
+            self.put("report.json", dict(report, observations=broken))
+            self.assertIn("paired gestures", audit.inspect(self.root, "coordinate-drag", self.sha, self.sha))
+        for i, event in enumerate(events):
+            if "menu_case" not in event:
+                continue
+            for bad in ({}, dict(event, resumed=False),
+                        dict(event, menu_counts=[[1, 0, 1, 1], [1, 1, 1, 1]]),
+                        dict(event, menu_counts=[[1, 1, 1, 1], [1, 1, 1, 0]]),
+                        dict(event, menu_counts=[[1, 1, 2, 2], [1, 1, 1, 1]]),
+                        dict(event, menu_counts=[[1, 1, 1, 1], [1, 1, 1, True]])):
+                with self.subTest(case=event["menu_case"], bad=bad):
+                    self.put("report.json", dict(report, observations=events[:i] + [bad] + events[i + 1:]))
+                    self.assertIn("paired gestures", audit.inspect(self.root, "coordinate-drag", self.sha, self.sha))
+                    status = json.loads((self.root / "diagnostics.json").read_text())["progress"]
+                    self.assertEqual(status["first_unverified"], event["menu_case"])
+
     def test_corner_failure_and_separate_right_session(self):
         # A later, explicitly approved right-to-left trial has its own inputs.
-        order = ("menu-edge", "menu-corner", "stopped", "right-top", "right-bottom")
+        order = ("menu-edge", "menu-corner", "left-bottom-left", "left-bottom-center", "left-bottom-right",
+                 "stopped", "right-top", "right-bottom", "right-bottom-left", "right-bottom-center", "right-bottom-right")
         with patch.object(drag, "ROUTING", order):
             report, _ = self.complete_trial()
             self.assertFalse(audit.inspect(self.root, "coordinate-drag", self.sha, self.sha))
@@ -116,7 +141,7 @@ class DiagnosticTest(unittest.TestCase):
             status = json.loads((self.root / "diagnostics.json").read_text())["progress"]
             self.assertEqual(status["last_completed"], "menu-edge")
             self.assertEqual(status["first_unverified"], "menu-corner")
-            self.assertEqual(status["not_sent"], ["stopped", "right-top", "right-bottom"])
+            self.assertEqual(status["not_sent"], list(order[2:]))
             self.assertFalse(status["stop_input_verified"])
 
     def test_menu_taps_and_stop_have_separate_counter_samples(self):

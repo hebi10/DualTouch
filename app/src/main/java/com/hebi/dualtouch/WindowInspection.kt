@@ -8,6 +8,7 @@ import com.hebi.dualtouch.core.TapCapture
 import com.hebi.dualtouch.core.ObservedWindow
 import com.hebi.dualtouch.core.SafetyAssessment
 import com.hebi.dualtouch.core.ScreenRect
+import com.hebi.dualtouch.core.SplitWorkArea
 import com.hebi.dualtouch.core.TapPoint
 import com.hebi.dualtouch.core.WindowLayer
 import com.hebi.dualtouch.core.WindowSafetyPolicy
@@ -30,7 +31,8 @@ internal class WindowInspection(
     private val safeTapInset: Float = Float.POSITIVE_INFINITY,
     private val controlBounds: () -> ScreenRect? = { null },
     val verifiedReplicaLayout: Boolean = false,
-    private val edgeTapArea: ScreenRect? = null,
+    private val workArea: SplitWorkArea? = null,
+    val confirmedFocusGap: Boolean = false,
 ) {
     // null indicates a discarded read. Only a completed snapshot may show zero windows.
     private val metadata = currentWindows.orEmpty()
@@ -39,8 +41,10 @@ internal class WindowInspection(
         require(!assessment.allowed || (currentWindows != null && safeTapInset.isFinite() && safeTapInset > 0f))
     }
 
-    fun tapCapture(read: (List<AccessibilityWindowInfo>) -> List<CaptureWindow>?): TapCapture? =
-        read(windows.map { it.native })?.let { TapCapture(assessment, it) }
+    fun tapCapture(read: (List<AccessibilityWindowInfo>) -> List<CaptureWindow>?): TapCapture? {
+        val area = workArea ?: return null
+        return read(windows.map { it.native })?.let { TapCapture(assessment, it, area) }
+    }
 
     fun windowFor(tap: WindowTap): AccessibilityWindowInfo? = windows.singleOrNull {
         it.metadata.layer == WindowLayer.APPLICATION &&
@@ -67,7 +71,7 @@ internal class WindowInspection(
     ) = unobstructed(tap, excludedAtCapture, control, safeTapInset)
 
     fun canReachShortTap(tap: WindowTap, excludedAtCapture: List<ScreenRect>): Boolean {
-        val inset = tap.shortTapInset(safeTapInset, edgeTapArea, metadata) ?: return false
+        val inset = tap.shortTapInset(safeTapInset, workArea?.edgeTapArea, metadata) ?: return false
         return unobstructed(tap, excludedAtCapture, controlBounds(), inset)
     }
 

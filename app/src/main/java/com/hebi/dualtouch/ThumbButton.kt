@@ -34,6 +34,7 @@ internal class ThumbButton(context: Context, appearance: TouchAppearance, initia
     private var ink = AppearanceRules.readableTextColor(fill)
     private var icon = initial.icon
     private var remaining: Float? = null
+    private var blockedLabel: String? = null
 
     init {
         scaleType = ScaleType.FIT_CENTER
@@ -50,6 +51,10 @@ internal class ThumbButton(context: Context, appearance: TouchAppearance, initia
     }
 
     fun showState(state: ThumbUiState) {
+        if (blockedLabel != state.blockedSide?.label) {
+            blockedLabel = state.blockedSide?.label
+            invalidate()
+        }
         if (stateDescription != state.label) stateDescription = state.label
         if (icon != state.status.icon) {
             icon = state.status.icon
@@ -81,6 +86,18 @@ internal class ThumbButton(context: Context, appearance: TouchAppearance, initia
             paint.alpha = 255
             canvas.drawArc(cx - rim, cy - rim, cx + rim, cy + rim, -90f, 360f * fraction, false, paint)
         }
-        super.onDraw(canvas)
+        val label = blockedLabel
+        if (label == null) {
+            super.onDraw(canvas)
+        } else {
+            // Keep the same footprint, hit target and countdown ring.
+            paint.alpha = 255
+            paint.style = Paint.Style.FILL
+            paint.textAlign = Paint.Align.CENTER
+            paint.textSize = radius * 0.44f
+            val baseline = cy - (paint.ascent() + paint.descent()) / 2f
+            canvas.drawText(label, cx, baseline - radius * 0.26f, paint)
+            canvas.drawText("차단", cx, baseline + radius * 0.26f, paint)
+        }
     }
 }

@@ -82,6 +82,17 @@ class TrialEvidence(unittest.TestCase):
             {"event": "idle_window_app_approved_focused", "at_ms": 7},
         ])
 
+    def test_temporary_hold_and_bottom_button_markers_are_fixed_labels(self):
+        from ci_coordinate_trial import probe_events
+        names = ("focus_gap_wait", "hold_idle", "hold_contact", "hold_pending", "hold_in_flight",
+                 "pair_retained", "pair_revoked", "contact_down", "both_clear", "direct_clear",
+                 "blocked_DIRECT", "blocked_REPLICA", "tap_submitted", "delivery_complete", "delivery_failed")
+        lines = [f"event={name} uptime_ms={i}" for i, name in enumerate(names)]
+        lines.extend(("event=blocked_PRIVATE uptime_ms=1", "event=pair_other uptime_ms=2",
+                      "event=contact_down uptime_ms=3 x=2", "event=delivery_failed uptime_ms=4 text=private"))
+        self.assertEqual(probe_events("\n".join(lines)),
+                         [{"event": name, "at_ms": i} for i, name in enumerate(names)])
+
     def test_drag_phase_markers_allow_only_fixed_names_and_guest_clock(self):
         from ci_coordinate_trial import probe_events
         phases = ["idle_pair_refresh","missing_empty","missing_recheck","drag_inspect","drag_source","drag_target","drag_queue","drag_prepare","drag_built"]
@@ -109,19 +120,26 @@ class TrialEvidence(unittest.TestCase):
     def test_each_menu_needs_one_button_click_per_pane_and_no_private_input(self):
         import local_drag_trial as drag
         menus = [dict(menu_case=case, resumed=True, menu_counts=[[1, 1, 1, 1]] * 2)
-                 for case in ("menu-edge", "menu-corner", "right-top", "right-bottom")]
+                 for case in ("menu-edge", "menu-corner", "left-bottom-left", "left-bottom-center",
+                              "left-bottom-right", "right-top", "right-bottom", "right-bottom-left",
+                              "right-bottom-center", "right-bottom-right")]
         def save(rows):
             return drag.safe_report({"observations": rows})["observations"]
+        self.assertEqual(save(menus), menus)
         drag.verify_menu_contacts(save(menus))
-        for bad in (dict(resumed=False), dict(menu_case="private"), dict(menu_counts=[[1, 1, 1, 0]] * 2),
-                    dict(menu_counts=[[1, 1, 1, 1], [2, 2, 2, 2]]), dict(menu_counts=[[1, 1, 1, True]] * 2),
-                    dict(menu_counts=[[1, 1, 1, "private"]] * 2)):
-            proof = save([menus[0], dict(menus[1], **bad), *menus[2:]])
-            self.assertNotIn("private", str(proof))
-            with self.assertRaises(RuntimeError):
-                drag.verify_menu_contacts(proof)
+        for i, menu in enumerate(menus):
+            for bad in (dict(resumed=False), dict(menu_case="private"), dict(menu_counts=[[1, 1, 1, 0]] * 2),
+                        dict(menu_counts=[[1, 1, 1, 1], [2, 2, 2, 2]]), dict(menu_counts=[[1, 1, 1, True]] * 2),
+                        dict(menu_counts=[[1, 1, 1, "private"]] * 2)):
+                proof = save([*menus[:i], dict(menu, **bad), *menus[i + 1:]])
+                self.assertNotIn("private", str(proof))
+                with self.subTest(case=menu["menu_case"], bad=bad), self.assertRaises(RuntimeError):
+                    drag.verify_menu_contacts(proof)
+            for broken in (menus[:i] + menus[i + 1:], menus[:i] + [menu] + menus[i:]):
+                with self.assertRaises(RuntimeError):
+                    drag.verify_menu_contacts(save(broken))
         with self.assertRaises(RuntimeError):
-            drag.verify_menu_contacts(save(menus[1:]))
+            drag.verify_menu_contacts(save(menus[::-1]))
 
     def test_burst_measurements_are_from_guest_contacts(self):
         import local_drag_trial as drag

@@ -204,6 +204,41 @@ internal fun TapProgress?.canRecheckCapture(issue: SafetyIssue, capturing: Boole
     this == TapProgress.PAIRED_SUBMITTED && issue == SafetyIssue.INPUT_INSPECTION_TIMEOUT &&
         !capturing && running
 
+// A missing focus flag can only suspend listening. An external or unresolved
+// global focus result must never take the same path as a confirmed empty lookup.
+internal fun SafetyIssue.canRecheckFocusGap(
+    pair: WindowPair?, windows: List<ObservedWindow>?, controller: String, confirmedAbsent: Boolean,
+): Boolean {
+    if (this != SafetyIssue.NO_FOCUSED_TARGET || !confirmedAbsent || pair == null || windows == null) return false
+    val apps = windows.filter { it.layer == WindowLayer.APPLICATION }
+    if (apps.size != 2 || listOf(pair.left, pair.right).any { pane ->
+            apps.singleOrNull { it.windowId == pane.windowId }?.let {
+                it.packageName == pane.packageName && it.displayId == pane.displayId &&
+                    it.bounds == pane.bounds && it.verifiedTouchableRegion != null
+            } != true
+        }) return false
+    return windows.all { window ->
+        !window.focused && !window.pictureInPicture && window.bounds.isValid &&
+            window.displayId == pair.left.displayId &&
+            window.inputInspection != InputInspection.SENSITIVE &&
+            window.inputInspection != InputInspection.TIME_BUDGET_EXCEEDED && when (window.layer) {
+                WindowLayer.APPLICATION, WindowLayer.SPLIT_DIVIDER -> true
+                WindowLayer.SYSTEM -> !window.blocksSystemInput(apps)
+                WindowLayer.ACCESSIBILITY -> window.packageName == controller
+                WindowLayer.WINDOW_CONTROL, WindowLayer.OTHER -> window.isOutsideOrBehind(apps)
+                WindowLayer.INPUT_METHOD -> false
+            }
+    }
+}
+
+// Even success returns a hold reason, never permission to resume a run.
+internal fun SafetyAssessment.afterFocusGap(expected: WindowPair?): SafetyIssue = when {
+    allowed && pair == expected -> SafetyIssue.TEMPORARY_INTERRUPTION
+    allowed -> SafetyIssue.PAIR_CHANGED
+    issue.canRetrySamePair() -> SafetyIssue.NO_FOCUSED_TARGET
+    else -> issue
+}
+
 // An inconsistent idle snapshot can request a new read with capture off. It
 // never authorizes a tap or a change to the approved pane identities.
 internal fun SafetyIssue.canRefreshIdlePair(

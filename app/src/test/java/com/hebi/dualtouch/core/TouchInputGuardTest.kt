@@ -6,6 +6,51 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TouchInputGuardTest {
+    @Test fun missingFocusCanOnlyRequestOneReadOfBothKnownUnfocusedPanes() {
+        val left = WindowSnapshot("notes", ScreenRect(0, 0, 490, 1000), windowId = 11)
+        val right = WindowSnapshot("reader", ScreenRect(510, 0, 1000, 1000), windowId = 12)
+        val pair = WindowPair(left, right)
+        val apps = listOf(left, right).map {
+            ObservedWindow(WindowLayer.APPLICATION, it.packageName, it.bounds, windowId = it.windowId,
+                touchableRegion = listOf(it.bounds), zOrder = 4)
+        }
+        val box = ScreenRect(0, 0, 1000, 100)
+        val bar = ObservedWindow(WindowLayer.SYSTEM, null, box, windowId = 77, zOrder = 8,
+            touchableRegion = listOf(box))
+        fun canWait(windows: List<ObservedWindow>, confirmed: Boolean = true) =
+            SafetyIssue.NO_FOCUSED_TARGET.canRecheckFocusGap(pair, windows, "controller", confirmed)
+        assertTrue(canWait(apps + bar))
+        assertTrue(canWait(apps))
+        assertFalse(canWait(apps, confirmed = false))
+        assertFalse(canWait(apps.take(1)))
+        assertFalse(canWait(apps + apps.first().copy(windowId = 13)))
+        for (blocker in listOf(bar.copy(focused = true), bar.copy(layer = WindowLayer.INPUT_METHOD),
+                bar.copy(layer = WindowLayer.ACCESSIBILITY, packageName = "other"),
+                bar.copy(bounds = box.copy(bottom = 500)), bar.copy(pictureInPicture = true))) {
+            assertFalse(canWait(apps + blocker))
+        }
+        val a = apps.first()
+        for (wrong in listOf(a.copy(inputInspection = InputInspection.SENSITIVE),
+                a.copy(packageName = "changed"), a.copy(windowId = 15), a.copy(focused = true),
+                a.copy(touchableRegion = null), a.copy(displayId = 2), a.copy(bounds = box))) {
+            assertFalse(canWait(listOf(wrong, apps.last())))
+        }
+        assertFalse(SafetyIssue.COVERED_BY_SYSTEM.canRecheckFocusGap(pair, apps, "controller", true))
+    }
+
+    @Test fun recheckedFocusOnlyPreservesManualStartForAFreshExactPair() {
+        val pair = WindowPair(WindowSnapshot("a", ScreenRect(0, 0, 490, 1000), windowId = 11),
+            WindowSnapshot("b", ScreenRect(510, 0, 1000, 1000), windowId = 12))
+        val clear = SafetyAssessment(pair, SafetyIssue.NONE)
+        assertEquals(SafetyIssue.TEMPORARY_INTERRUPTION, clear.afterFocusGap(pair))
+        assertFalse(clear.afterFocusGap(pair.copy(left = pair.left.copy(windowId = 15))).canRetrySamePair())
+        for (issue in listOf(SafetyIssue.NO_FOCUSED_TARGET, SafetyIssue.KEYBOARD, SafetyIssue.SENSITIVE_INPUT,
+                SafetyIssue.INPUT_INSPECTION_INCOMPLETE, SafetyIssue.INPUT_INSPECTION_TIMEOUT,
+                SafetyIssue.TEMPORARY_INTERRUPTION, SafetyIssue.PAIR_CHANGED)) {
+            assertFalse(SafetyAssessment(null, issue).afterFocusGap(pair).canRetrySamePair())
+        }
+    }
+
     @Test fun onlyAnIdleStaleDownCanBeDiscardedAfterTheEdgeMasksChange() {
         // The second touch started while the edge masks were being refreshed.
         fun checkDown(at: Long, sampledAt: Long = at, busy: Boolean = false, idleThumb: Boolean = true) =

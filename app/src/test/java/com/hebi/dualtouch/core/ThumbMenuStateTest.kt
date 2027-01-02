@@ -11,6 +11,20 @@ class ThumbMenuStateTest {
     private val ready = ThumbMenuState(pair, TouchSide.LEFT, pair.orientation, running = false,
         recovery = null, searching = false)
 
+    @Test fun recoveringAfterABannerKeepsDirectionAndRequiresANewStartClick() {
+        val actions = ThumbMenuActions()
+        val running = ready.copy(side = TouchSide.RIGHT, running = true)
+        val held = running.copy(running = false, recovery = InputRecovery.RETRY_SAME_PAIR)
+        assertTrue(actions.show(running))
+        assertTrue(actions.show(held))
+        assertEquals("연결 후 실행", held.label)
+        assertEquals("오른쪽 조작 → 왼쪽 전달", held.direction)
+        assertEquals(ThumbMenuAction.CONNECT, held.copy(pair = null).action)
+        assertFalse(actions.consume(running, held))
+        assertTrue(actions.consume(held, held))
+        assertFalse(actions.consume(held, held))
+    }
+
     @Test fun firstActionConnectsInTheKnownOrientationOnly() {
         val first = ready.copy(pair = null, orientation = null)
         for (layout in listOf(first, first.copy(orientation = SplitOrientation.HORIZONTAL))) {

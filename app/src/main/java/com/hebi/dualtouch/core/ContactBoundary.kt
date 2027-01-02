@@ -2,6 +2,15 @@ package com.hebi.dualtouch.core
 
 internal const val MAX_CONTACT_EXCLUSIONS = 128
 
+internal enum class TapBlock(val label: String) { DIRECT("누른 쪽"), REPLICA("반대쪽") }
+
+internal inline fun List<WindowTap>.firstBlockedBy(blocked: (WindowTap) -> Boolean): TapBlock? =
+    when (indexOfFirst(blocked)) {
+        -1 -> null
+        0 -> TapBlock.DIRECT
+        else -> TapBlock.REPLICA
+    }
+
 // Keep every covered pixel until the contact and any queued tap finish.
 // Excessive churn must never drop an old exclusion to make room for a new one.
 internal fun List<ScreenRect>.includingExclusions(latest: List<ScreenRect>): List<ScreenRect>? {
@@ -15,7 +24,7 @@ internal sealed class ContactBoundary {
         val origin get() = taps.first()
     }
     class Margin(val taps: List<WindowTap>) : ContactBoundary()
-    object Outside : ContactBoundary()
+    class Outside(val blocked: TapBlock) : ContactBoundary()
 }
 
 internal fun WindowTap.inside(padding: Float, area: ScreenRect = window.bounds): Boolean {
@@ -64,6 +73,12 @@ internal fun WindowPair.shortTapBoundary(
     }
     if (!nearPerimeter) return boundary
     val other = boundary.taps.getOrNull(1)
+    // On a 60:40 split the same bottom-row point 32dp from an end projects
+    // 21dp from that end. Both taps are already on the bottom perimeter.
+    // Keep the divider-only margin and all calibrated and interior checks.
+    if (other != null && orientation == SplitOrientation.HORIZONTAL && offset == CalibrationOffset.ZERO &&
+        direct.window.bounds.width > other.window.bounds.width && direct.nearBottom() && other.nearBottom() &&
+        !other.nearTop()) return ContactBoundary.Accept(boundary.taps, edgeTap = true)
     if (other != null && ((other.nearLeft() && !direct.nearLeft()) || (other.nearRight() && !direct.nearRight()) ||
             (other.nearTop() && !direct.nearTop()) || (other.nearBottom() && !direct.nearBottom()))) return boundary
     return ContactBoundary.Accept(boundary.taps, edgeTap = true)
@@ -73,15 +88,27 @@ internal fun WindowPair.shortTapBoundary(
 // touchable regions before submitting either pointer, including a queued tap.
 internal fun WindowPair.checkedShortTap(
     down: TapPoint, up: TapPoint, side: TouchSide, inset: Float, offset: CalibrationOffset,
-    excluded: List<ScreenRect>, reachable: (WindowTap) -> Boolean,
+    excluded: List<ScreenRect>, onBlocked: (TapBlock) -> Unit = {}, reachable: (WindowTap) -> Boolean,
 ): ContactBoundary.Accept? {
-    fun at(point: TapPoint) = shortTapBoundary(point, side, inset, offset, excluded) as? ContactBoundary.Accept
+    fun at(point: TapPoint) = when (val boundary = shortTapBoundary(point, side, inset, offset, excluded)) {
+        is ContactBoundary.Accept -> boundary
+        is ContactBoundary.Outside -> { onBlocked(boundary.blocked); null }
+        is ContactBoundary.Margin -> {
+            boundary.taps.firstBlockedBy { !it.inside(inset) }?.let(onBlocked)
+            null
+        }
+    }
+    fun clear(route: ContactBoundary.Accept): Boolean {
+        val block = route.taps.firstBlockedBy { !reachable(it) } ?: return true
+        onBlocked(block)
+        return false
+    }
     val end = at(up) ?: return null
     if (down != up) {
         val start = at(down) ?: return null
-        if (start.origin.window != end.origin.window || !start.taps.all(reachable)) return null
+        if (start.origin.window != end.origin.window || !clear(start)) return null
     }
-    return end.takeIf { it.taps.all(reachable) }
+    return end.takeIf(::clear)
 }
 
 internal fun WindowPair.contactBoundary(
@@ -89,17 +116,17 @@ internal fun WindowPair.contactBoundary(
     excluded: List<ScreenRect> = emptyList(),
 ): ContactBoundary {
     val selected = listOf(left, right).singleOrNull { it.bounds.contains(point.x, point.y) }
-        ?: return ContactBoundary.Outside
+        ?: return ContactBoundary.Outside(TapBlock.DIRECT)
     val origin = WindowTap(selected, point)
+    fun blocked(tap: WindowTap) = !tap.inside(0f) || tap.point.onExcludedEdge(excluded)
+    if (blocked(origin)) return ContactBoundary.Outside(TapBlock.DIRECT)
     val taps = if (selected == source(side)) {
         val opposite = target(side)
         val mapped = CoordinateMapper.map(selected.bounds, opposite.bounds, point.x, point.y, 0f, offset)
-            ?: return ContactBoundary.Outside
-        listOf(origin, WindowTap(opposite, mapped))
+            ?: return ContactBoundary.Outside(TapBlock.REPLICA)
+        val replica = WindowTap(opposite, mapped)
+        if (blocked(replica)) return ContactBoundary.Outside(TapBlock.REPLICA)
+        listOf(origin, replica)
     } else listOf(origin)
-    return when {
-        taps.any { !it.inside(0f) || it.point.onExcludedEdge(excluded) } -> ContactBoundary.Outside
-        taps.any { !it.inside(inset) } -> ContactBoundary.Margin(taps)
-        else -> ContactBoundary.Accept(taps)
-    }
+    return if (taps.any { !it.inside(inset) }) ContactBoundary.Margin(taps) else ContactBoundary.Accept(taps)
 }

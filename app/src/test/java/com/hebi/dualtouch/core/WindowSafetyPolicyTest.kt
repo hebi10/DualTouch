@@ -295,7 +295,8 @@ class WindowSafetyPolicyTest {
         val b = caption(rightBounds, 22)
         val controller = "com.hebi.dualtouch"
         val connected = listOf(a, b) + identifiedPanes
-        val initial = AppPairPolicy.discover(connected, controller, workArea)
+        val area = workArea.copy(edgeTapArea = workArea.usable)
+        val initial = AppPairPolicy.discover(connected, controller, area)
         assertTrue(initial.allowed)
         val pair = requireNotNull(initial.pair)
         val approval = AppPairApproval.fromPair(pair)
@@ -305,8 +306,8 @@ class WindowSafetyPolicyTest {
             CaptureWindow(window.windowId, window.displayId, if (app) 1 else 7,
                 window.bounds, requireNotNull(window.verifiedTouchableRegion), app, window.focused, false)
         }
-        val capture = TapCapture(initial, snapshot(connected))
-        assertEquals(initial.excludedEdges, capture.edgesForListening(pair, snapshot(connected)))
+        val capture = TapCapture(initial, snapshot(connected), area)
+        assertEquals(initial.excludedEdges, capture.edgesForListening(pair, snapshot(connected), area))
 
         // Opening the menu may expand a control without changing its window ID.
         val menu = ScreenRect(rightBounds.left + 50, b.bounds.bottom - 1, rightBounds.right - 50, 280)
@@ -319,7 +320,7 @@ class WindowSafetyPolicyTest {
         assertEquals(SafetyIssue.BLOCKING_WINDOW_CONTROL,
             AppPairPolicy.verify(opened, controller, workArea, approval).issue)
         assertFalse(WindowSafetyPolicy.isTapUnobstructed(destination, opened, 24f, initial.excludedEdges))
-        assertEquals(null, capture.edgesForListening(pair, snapshot(opened)))
+        assertEquals(null, capture.edgesForListening(pair, snapshot(opened), area))
     }
 
     @Test fun acceptsExactlyTwoFocusedTestApps() {

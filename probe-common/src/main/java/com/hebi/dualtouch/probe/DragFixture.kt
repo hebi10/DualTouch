@@ -117,10 +117,12 @@ internal class DragFixture(context: Context, side: String) : LinearLayout(contex
             } else control
             addView(slot, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        // These menu buttons occupy matching corners in both panes, unlike the staggered row.
+        // Separate hit targets in the same bottom row. Keep both corner buttons in place.
         addView(LinearLayout(context).apply {
             layoutDirection = LAYOUT_DIRECTION_LTR
             addView(menuButton("DT_EDGE"), LayoutParams(context.dp(48), LayoutParams.MATCH_PARENT))
+            addView(View(context), LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            addView(menuButton("DT_CENTER"), LayoutParams(context.dp(48), LayoutParams.MATCH_PARENT))
             addView(View(context), LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
             addView(menuButton("DT_MORE"), LayoutParams(context.dp(48), LayoutParams.MATCH_PARENT))
         }, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(48)))

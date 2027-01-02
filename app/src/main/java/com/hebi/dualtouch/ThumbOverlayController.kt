@@ -14,6 +14,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
 import com.hebi.dualtouch.core.InputRecovery
+import com.hebi.dualtouch.core.TapBlock
 import com.hebi.dualtouch.core.ThumbMenuAction
 import com.hebi.dualtouch.core.ThumbMenuActions
 import com.hebi.dualtouch.core.directionLabel
@@ -510,9 +511,9 @@ internal class ThumbOverlayController(
         updateThumbState()
     }
 
-    fun showInputHint(status: ThumbStatus, detail: String) {
+    fun showInputHint(status: ThumbStatus, detail: String, blockedSide: TapBlock? = null) {
         displayHandler.removeCallbacks(clearHint)
-        inputHint = ThumbUiState(status, detail)
+        inputHint = ThumbUiState(status, detail, blockedSide = blockedSide)
         updateThumbState()
         displayHandler.postDelayed(clearHint, 1200)
     }
