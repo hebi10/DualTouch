@@ -73,6 +73,9 @@ internal fun SafetyAssessment.withDiagnostics(
     val apps = windows.filter { it.layer == WindowLayer.APPLICATION }
     val overlays = windows.filter { it.layer == WindowLayer.ACCESSIBILITY }
     return copy(
+        // An approval read verifies a candidate. There is no installed pair to keep yet.
+        issue = if (stage == ConnectionStage.APPROVAL && issue == SafetyIssue.TEMPORARY_INTERRUPTION)
+            SafetyIssue.COVERED_BY_SYSTEM else issue,
         diagnostics = ConnectionDiagnostics(
             stage, elapsedMs, apps.size, apps.count { it.focused }, expired,
             unknownOverlayOwner = overlays.any { it.packageName.isNullOrBlank() },
@@ -127,6 +130,7 @@ internal fun mayAwaitMenuRemoval(
     controllerPackage: String,
     approval: AppPairApproval,
     workArea: SplitWorkArea,
+    confirmedFocusGap: Boolean = false,
 ): Boolean {
     val reported = windows.filter { it.layer == WindowLayer.APPLICATION }
     if (reported.any { it.pictureInPicture || it.inputInspection == InputInspection.SENSITIVE }) return false
@@ -158,7 +162,9 @@ internal fun mayAwaitMenuRemoval(
             else -> return false
         }
     }
-    return unknownOverlay || apps.none { it.focused }
+    // Missing window flags alone cannot distinguish a removed menu from a
+    // foreign or sensitive focus node, or a failed global focus query.
+    return if (apps.none { it.focused }) confirmedFocusGap else unknownOverlay
 }
 
 /**

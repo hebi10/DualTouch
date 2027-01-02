@@ -9,8 +9,14 @@ internal data class CaptureWindow(
 internal class TapCapture(
     private val approval: SafetyAssessment,
     private val checked: List<CaptureWindow>,
+    private val workArea: SplitWorkArea,
 ) {
-    fun edgesForListening(pair: WindowPair?, current: List<CaptureWindow>): List<ScreenRect>? {
+    fun edgesForListening(
+        pair: WindowPair?, current: List<CaptureWindow>, currentArea: SplitWorkArea,
+    ): List<ScreenRect>? {
+        // Bars and mandatory gestures may change without a window or region change.
+        // Only a new inspection can replace the exclusions for the next contact.
+        if (workArea.edgeTapArea == null || workArea != currentArea) return null
         if (!approval.allowed || pair == null || pair != approval.pair || current.size != checked.size) return null
         val apps = current.filter { it.app }
         if (apps.size != 2 || apps.none { it.focused } ||

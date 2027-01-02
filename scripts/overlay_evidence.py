@@ -69,6 +69,7 @@ def progress(events, contacts, bursts, routes, timeline=()):
     sent = ([f"drag-{e.get('id')}" for e in contacts] + [f"burst-{e.get('gap_ms')}" for e in bursts]
             + [e.get("case") for e in routes])
     stopped = sent.count("stopped") == 1 and stop_input_verified(events, timeline)
+    menus = []
     complete = []
     samples = []
     for event in events:
@@ -76,8 +77,12 @@ def progress(events, contacts, bursts, routes, timeline=()):
             complete.append(f"drag-{event.get('drag_id')}")
         if "burst_gap_ms" in event and event.get("direct_taps") == event.get("replica_taps") == 2:
             complete.append(f"burst-{event['burst_gap_ms']}")
+        if "menu_case" in event:
+            menus.append(drag.menu_contact_result(event))
         if "routing_verified" in event and (event["routing_verified"] != "stopped" or stopped):
-            complete.append(event["routing_verified"])
+            case = event["routing_verified"]
+            # Retain a failed stage in sequence so duplicate markers are never silently dropped.
+            complete.append(case if case not in drag.MENU_CASES or menus[-1:] == [case] else None)
         if "probe_counts" in event:
             samples.append({"stage": event.get("routing_step") or f"drag-{event.get('trial_step')}",
                             "left_right_down_up": [pane[:2] for pane in event["probe_counts"]]})
@@ -90,7 +95,7 @@ def progress(events, contacts, bursts, routes, timeline=()):
         "failed_stage": next((e["failed_stage"] for e in events if "failed_stage" in e), None),
         "not_sent": [name for name in expected if name not in sent],
         "stop_input_verified": stopped,
-        "all_stages_verified": complete == sent == expected,
+        "all_stages_verified": complete == sent == expected and tuple(menus) == drag.MENU_CASES,
         "probe_counts": samples,
     }
 

@@ -11,6 +11,30 @@ class ContactBoundaryTest {
                          offset: CalibrationOffset = CalibrationOffset.ZERO) =
         pair.contactBoundary(TapPoint(x, y), side, 24f, offset)
 
+    @Test fun bottomMenuDistinguishesPhysicalAndCalibratedBlocksWithoutMovingTheTap() {
+        for (side in TouchSide.entries) {
+            val x = pair.source(side).bounds.left + 150f
+            val p = TapPoint(x, 495.6f)
+            fun blocked(offset: Float = 0f, masks: List<ScreenRect> = emptyList(), denied: WindowSnapshot? = null): TapBlock? {
+                var block: TapBlock? = null
+                val result = pair.checkedShortTap(p, p, side, 24f, CalibrationOffset(0f, offset), masks,
+                    onBlocked = { block = it }) { it.window != denied }
+                assertNull(result)
+                return block
+            }
+            val direct = pair.source(side)
+            val other = pair.target(side)
+            fun bottomPixel(w: WindowSnapshot) = listOf(w.bounds.copy(top = 496))
+            assertEquals(TapBlock.DIRECT, blocked(masks = bottomPixel(direct)))
+            assertEquals(TapBlock.REPLICA, blocked(masks = bottomPixel(other)))
+            assertEquals(TapBlock.REPLICA, blocked(offset = 0.008f)) // rounds out of the other pane
+            assertEquals(TapBlock.REPLICA, blocked(offset = 0.02f)) // raw projection is out
+            assertEquals(TapBlock.DIRECT, blocked(denied = direct))
+            assertEquals(TapBlock.REPLICA, blocked(denied = other))
+            assertEquals(2, pair.checkedShortTap(p, p, side, 24f, CalibrationOffset.ZERO, emptyList()) { true }?.taps?.size)
+        }
+    }
+
     @Test fun shortMenuTapsReachBothPanesButReverseTapsStayOnTheTouchedSide() {
         val split = WindowPair(left.copy(bounds = ScreenRect(0, 0, 976, 2184)),
             right.copy(bounds = ScreenRect(992, 0, 1968, 2184)))
@@ -58,6 +82,47 @@ class ContactBoundaryTest {
         // Interior taps must not gain a new route into an edge due to different pane widths.
         assertTrue(pair.shortTapBoundary(TapPoint(28f, 200f), TouchSide.LEFT, 24f,
             CalibrationOffset.ZERO) is ContactBoundary.Margin)
+    }
+
+    @Test fun asymmetricBottomRowKeepsTheSameMenuWhenOnlyTheWidthChanges() {
+        for (side in TouchSide.entries) {
+            val split = if (side == TouchSide.LEFT) 600 else 400
+            val layout = WindowPair(left.copy(bounds = left.bounds.copy(right = split)),
+                right.copy(bounds = right.bounds.copy(left = split + 10)))
+            val display = ScreenRect(0, 0, 1010, 500)
+            val panes = listOf(layout.left, layout.right).map {
+                ObservedWindow(WindowLayer.APPLICATION, it.packageName, it.bounds, windowId = it.windowId,
+                    touchableRegion = listOf(it.bounds))
+            }
+            val source = layout.source(side).bounds
+            val peer = layout.target(side)
+            // A button 32dp from the end of the 60% pane maps 21.3dp from the same end in the 40% pane.
+            for (dx in listOf(32f, 300f, 568f)) {
+                val x = source.left + dx
+                fun route(y: Float, offset: CalibrationOffset = CalibrationOffset.ZERO,
+                          mask: List<ScreenRect> = emptyList(), windows: List<ObservedWindow> = panes) =
+                    layout.checkedShortTap(TapPoint(x, y), TapPoint(x, y), side, 24f, offset, mask) {
+                        val inset = it.shortTapInset(24f, display, windows)
+                        inset != null && WindowSafetyPolicy.isTapUnobstructed(it, windows, inset, mask)
+                    }
+                for (y in listOf(496f, 480f, 476f)) {
+                    val hit = requireNotNull(route(y))
+                    assertTrue(hit.edgeTap)
+                    assertEquals(2, hit.taps.size)
+                    val projected = requireNotNull(CoordinateMapper.map(source, peer.bounds, x, y, 0f))
+                    assertEquals(projected, hit.taps.last().point)
+                    val bar = peer.bounds.copy(top = y.toInt())
+                    assertNull(route(y, mask = listOf(bar)))
+                    assertNull(route(y, windows = panes.map {
+                        if (it.windowId == peer.windowId) it.copy(touchableRegion = null) else it
+                    }))
+                }
+                if (dx != 300f) {
+                    assertNull(route(472f)) // interior taps cannot opt into a different edge
+                    assertNull(route(496f, CalibrationOffset(if (dx < 300) -0.01f else 0.01f, 0f)))
+                }
+            }
+        }
     }
 
     @Test fun verifiedPerimeterAndCornerMenusReachBothPanesInEveryDirection() {

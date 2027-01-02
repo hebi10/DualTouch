@@ -62,6 +62,8 @@ import com.hebi.dualtouch.core.tapDuration
 import com.hebi.dualtouch.core.PostPairRefresh
 import com.hebi.dualtouch.core.canRecheckCapture
 import com.hebi.dualtouch.core.canRefreshIdlePair
+import com.hebi.dualtouch.core.canRecheckFocusGap
+import com.hebi.dualtouch.core.afterFocusGap
 import com.hebi.dualtouch.core.canSkipBlockedContact
 import com.hebi.dualtouch.core.checkContactStart
 import com.hebi.dualtouch.core.ContactStart
@@ -76,6 +78,9 @@ import com.hebi.dualtouch.core.ContactBoundary
 import com.hebi.dualtouch.core.checkedShortTap
 import com.hebi.dualtouch.core.contactBoundary
 import com.hebi.dualtouch.core.shortTapBoundary
+import com.hebi.dualtouch.core.TapBlock
+import com.hebi.dualtouch.core.firstBlockedBy
+import com.hebi.dualtouch.core.inside
 import com.hebi.dualtouch.core.includingExclusions
 import com.hebi.dualtouch.core.GestureTracker
 import com.hebi.dualtouch.core.onExcludedEdge
@@ -247,6 +252,7 @@ class TouchMirrorService : AccessibilityService() {
     private var pendingFirstRead: Runnable? = null
     private var pendingFollowRead: Runnable? = null
     private var pendingIdlePairRead: Runnable? = null
+    private var pendingFocusRead: Runnable? = null
     private var sourceReleasedAt = -1L
     private var sourceSubmittedAt = -1L
     private var afterRelease: (() -> Unit)? = null
@@ -321,6 +327,8 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun invalidateDispatch(keepIndicator: Boolean = false) {
+        pendingFocusRead?.let(handler::removeCallbacks)
+        pendingFocusRead = null
         pendingIdlePairRead?.let(handler::removeCallbacks)
         pendingIdlePairRead = null
         clearNextTap()
@@ -339,6 +347,7 @@ class TouchMirrorService : AccessibilityService() {
     }
 
     private fun expireInputSession() {
+        if (pendingFocusRead != null) return holdThumbInput(SafetyIssue.NO_FOCUSED_TARGET)
         if (mode != MirrorMode.THUMB) {
             stop("20초 실험 시간이 끝났습니다.")
             return
@@ -659,6 +668,7 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun setMenuVisible(visible: Boolean) {
         pendingApproval = null
+        if (visible && pendingFocusRead != null) holdThumbInput(SafetyIssue.NO_FOCUSED_TARGET)
         if (!visible && !menuPaused) return
         resetMenuSettle()
         if (armed && !thumbRunning && approvedAppPair != null) {
@@ -976,9 +986,20 @@ class TouchMirrorService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!armed) return
         val contentChange = event?.takeIf { it.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED }
-        if (mode == MirrorMode.THUMB && event?.isPassword == true && (thumbRunning || dispatching)) {
-            stopForInspection(SafetyIssue.SENSITIVE_INPUT)
-            return
+        if (mode == MirrorMode.THUMB && event?.isPassword == true) {
+            val issue = SafetyIssue.SENSITIVE_INPUT
+            if (thumbRunning || dispatching) {
+                stopForInspection(issue)
+                return
+            }
+            if (approvedAppPair != null) {
+                // Revoke without closing a picker the user is already using to
+                // reconnect. A later approval still requires a fresh full read.
+                holdThumbInput(issue)
+                overlay?.rejectPendingStart(SafetyAssessment(null, issue))
+                overlay?.updateThumbState()
+                return
+            }
         }
         if (contentChange?.packageName?.toString() == packageName) return
         if (listeningAfterTap && !dispatching && event != null) {
@@ -1095,6 +1116,17 @@ class TouchMirrorService : AccessibilityService() {
             // Events during the worker read already invalidated its revision.
             // Reject it or request a fresh full inspection on the service thread.
             if (replicaHandoff.reading) return
+            if (pendingFocusRead != null) {
+                // The timer owns the only recovery attempt. Intervening events can
+                // revoke it but cannot restore input or extend the wait.
+                val inspection = inspectWindows(InspectionUse.EVENT_INPUT)
+                if (!checkCaptureConditions(token)) return
+                if (activePairIssue(inspection.assessment) == null) return
+                if (!inspection.canWaitForFocus()) {
+                    holdThumbInput(inspection.assessment.afterFocusGap(activeWindowPair))
+                }
+                return
+            }
             if (pendingIdlePairRead != null) {
                 // Keep checking for a confirmed blocker while capture is disabled.
                 // Only the same incomplete split view may wait for the scheduled read.
@@ -1210,7 +1242,16 @@ class TouchMirrorService : AccessibilityService() {
     private fun holdThumbInput(issue: SafetyIssue) {
         // A post-UP refresh can hold the session without passing through stopForInspection.
         // Log the fixed reason on the two debug probes before releasing their pair.
-        if (BuildConfig.DEBUG) probeEvent("hold_" + issue.name)
+        if (BuildConfig.DEBUG && isProbePair()) {
+            probeEvent("hold_" + issue.name)
+            probeEvent(when {
+                gestureFlight.pending -> "hold_in_flight"
+                dispatching -> "hold_pending"
+                contact != null -> "hold_contact"
+                else -> "hold_idle"
+            })
+            probeEvent(if (issue.canRetrySamePair() && approvedAppPair != null) "pair_retained" else "pair_revoked")
+        }
         resetMenuSettle()
         val notify = thumbRunning || (approvedAppPair != null && lastThumbIssue != issue && !menuPaused)
         val interruption = tapProgress?.interruptionNotice
@@ -1304,6 +1345,7 @@ class TouchMirrorService : AccessibilityService() {
         }
         val down = event.actionMasked == MotionEvent.ACTION_DOWN
         if (down) {
+            if (BuildConfig.DEBUG) probeEvent("contact_down")
             postPairRefresh.clear()
             val start = checkContactStart(event.downTime, event.eventTime, captureStartedAt,
                 overlapping = tapStart != null || contact != null,
@@ -1322,7 +1364,7 @@ class TouchMirrorService : AccessibilityService() {
                 if (setCapture(false)) overlay?.openMenuFromCapturedTouch()
                 return
             }
-            CaptureTarget.OBSTRUCTED -> return skipBlockedContact()
+            CaptureTarget.OBSTRUCTED -> return skipBlockedContact(TapBlock.DIRECT)
             CaptureTarget.APP -> Unit
         }
         if (mode == MirrorMode.THUMB) {
@@ -1426,12 +1468,16 @@ class TouchMirrorService : AccessibilityService() {
                 } else {
                     pair.shortTapBoundary(p, sourceSide, safeTapInset, offset, captureEdges)
                 }
-                if (sample !is ContactBoundary.Accept || sample.origin.window != start.window ||
-                    sample.taps.any { underControl(it) }) {
+                val blocked = when (sample) {
+                    is ContactBoundary.Accept -> sample.taps.firstBlockedBy { underControl(it) }
+                    is ContactBoundary.Outside -> sample.blocked
+                    is ContactBoundary.Margin -> null
+                }
+                if (sample !is ContactBoundary.Accept || sample.origin.window != start.window || blocked != null) {
                     discard()
                     if (sample is ContactBoundary.Margin && sample.taps.first().window == start.window) {
                         skipMargin(sample)
-                    } else skipBlockedContact()
+                    } else skipBlockedContact(blocked)
                     return
                 }
                 // Remember the whole contact, even if a swipe moves back inwards.
@@ -1490,11 +1536,16 @@ class TouchMirrorService : AccessibilityService() {
         val alreadySkipped = nextTap.skippedMargin
         var margin: ContactBoundary.Margin? = null
         var blocked = false
+        var blockedSide: TapBlock? = null
         fun clear(p: TapPoint): Boolean {
             // As with a first DOWN, the opposite pane is a single-pane contact.
             // Classify every sample, including the rounded destination pixel.
             val taps = when (val boundary = pair.shortTapBoundary(p, sourceSide, safeTapInset, offset, captureEdges)) {
-                ContactBoundary.Outside -> emptyList()
+                is ContactBoundary.Outside -> {
+                    blockedSide = boundary.blocked
+                    blocked = true
+                    return false
+                }
                 is ContactBoundary.Accept -> {
                     nextTap.noteEdge(boundary)
                     boundary.taps
@@ -1504,10 +1555,11 @@ class TouchMirrorService : AccessibilityService() {
                     boundary.taps
                 }
             }
-            blocked = taps.isEmpty() || taps.any { (_, pos) ->
+            blockedSide = taps.firstBlockedBy { (_, pos) ->
                 val pixel = pos.gesturePixel()
                 control?.contains(pos.x, pos.y) == true || control?.contains(pixel.x, pixel.y) == true
             }
+            blocked = blockedSide != null
             return !blocked
         }
         val down = event.downTime
@@ -1525,7 +1577,7 @@ class TouchMirrorService : AccessibilityService() {
             else -> false
         }
         if (!valid) {
-            if (blocked) return skipBlockedContact()
+            if (blocked) return skipBlockedContact(blockedSide)
             return stop("입력이 겹쳐 전송을 중지했습니다. 두 창을 확인한 뒤 다시 연결하세요.")
         }
         if (!alreadySkipped) (margin ?: nextTap.skippedEdge)?.let {
@@ -1558,8 +1610,8 @@ class TouchMirrorService : AccessibilityService() {
         // A skipped second contact must not erase a cover seen over the pending first tap.
         if (dispatching && !pinEdges(inspection.assessment.excludedEdges)) return false
         val previous = if (dispatching) pendingEdges else captureEdges
-        if (margin.taps.any { !inspection.clearMargin(it, previous) }) {
-            skipBlockedContact()
+        margin.taps.firstBlockedBy { !inspection.clearMargin(it, previous) }?.let {
+            skipBlockedContact(it)
             return false
         }
         return true
@@ -1568,7 +1620,8 @@ class TouchMirrorService : AccessibilityService() {
     // A local hit-test failure is not a window verdict. Drop the entire unsent
     // contact (including queued taps) before checking whether we can keep listening.
     // Actual inspection failures must still go through the normal stop/pause path.
-    private fun skipBlockedContact() {
+    private fun skipBlockedContact(side: TapBlock? = null) {
+        if (BuildConfig.DEBUG && side != null) probeEvent("blocked_" + side.name)
         if (mode != MirrorMode.THUMB || !armed || !activeStarted || !thumbRunning || menuPaused ||
             approvedAppPair == null || activeWindowPair == null || overlay?.isCalibrating != false ||
             !tapProgress.canSkipBlockedContact(dispatching, gestureFlight.pending)) {
@@ -1586,17 +1639,24 @@ class TouchMirrorService : AccessibilityService() {
         val token = dispatchGeneration.current()
         refreshCapture(refreshLayout = true)
         if (dispatchGeneration.valid(token) && capturing && thumbRunning && !menuPaused) {
-            overlay?.showInputHint(ThumbStatus.MOVE_INWARD, "이번 터치를 건너뛰었습니다. 양쪽 창에서 가려지지 않은 곳을 눌러 주세요.")
+            val detail = when (side) {
+                TapBlock.DIRECT -> "누른 쪽의 입력 영역을 확인할 수 없습니다. 가려지지 않은 곳을 눌러 주세요."
+                TapBlock.REPLICA -> "반대쪽 입력 위치가 막혔습니다. 가려진 곳과 영점 조절을 확인해 주세요."
+                null -> "이번 터치를 건너뛰었습니다. 양쪽 창에서 가려지지 않은 곳을 눌러 주세요."
+            }
+            overlay?.showInputHint(ThumbStatus.MOVE_INWARD, detail, side)
         }
     }
 
     private fun skipMargin(margin: ContactBoundary.Margin) {
         indicator.clear()
-        if (marginIsClear(margin)) showMarginHint()
+        if (marginIsClear(margin)) showMarginHint(margin.taps.firstBlockedBy { !it.inside(safeTapInset) })
     }
 
-    private fun showMarginHint() {
-        overlay?.showInputHint(ThumbStatus.MOVE_INWARD, "가장자리 입력을 건너뛰었습니다. 창 안쪽을 눌러 주세요.")
+    private fun showMarginHint(side: TapBlock? = null) {
+        val detail = if (side == TapBlock.REPLICA) "반대쪽 창 가장자리입니다. 영점 조절을 확인해 주세요."
+            else "가장자리 입력을 건너뛰었습니다. 창 안쪽을 눌러 주세요."
+        overlay?.showInputHint(ThumbStatus.MOVE_INWARD, detail, side)
     }
 
     private fun trackThumb(event: MotionEvent, point: TapPoint) {
@@ -1606,7 +1666,7 @@ class TouchMirrorService : AccessibilityService() {
                 val start = pair.shortTapBoundary(point, sourceSide, safeTapInset,
                     calibration.offsetFor(pair, sourceSide), captureEdges)
                 when (start) {
-                    ContactBoundary.Outside -> skipBlockedContact()
+                    is ContactBoundary.Outside -> skipBlockedContact(start.blocked)
                     is ContactBoundary.Margin -> skipMargin(start)
                     is ContactBoundary.Accept -> {
                         indicator.begin()
@@ -1711,13 +1771,15 @@ class TouchMirrorService : AccessibilityService() {
         }
 
         if (mode == MirrorMode.THUMB && pendingDrag == null) {
+            var blocked: TapBlock? = null
             val route = pair.checkedShortTap(down, touch, sourceSide, safeTapInset,
-                calibration.offsetFor(pair, sourceSide), excludedAtCapture) {
+                calibration.offsetFor(pair, sourceSide), excludedAtCapture, onBlocked = { blocked = it }) {
                 inspection.canReachShortTap(it, excludedAtCapture)
             }
             if (!allowDispatch(token) { stop("입력 조건이 바뀌어 중지했습니다.") }) return
-            if (route == null) return skipBlockedContact()
+            if (route == null) return skipBlockedContact(blocked)
             val replica = route.taps.getOrNull(1)
+            if (BuildConfig.DEBUG) probeEvent(if (replica == null) "direct_clear" else "both_clear")
             val listen = if (replica != null) inspection.tapCapture(::captureLayout) else null
             replayGesture(route.origin, replica, snapshot, revalidate, listen = listen,
                 replicaFocused = replica != null && inspection.windowFor(replica)?.isFocused == true)
@@ -2284,6 +2346,7 @@ class TouchMirrorService : AccessibilityService() {
             false
         }
         if (accepted) {
+            if (BuildConfig.DEBUG && drag == null) probeEvent("tap_submitted")
             playback?.started()
             if (submitted == TapProgress.PAIRED_SUBMITTED && drag == null) sourceSubmittedAt = submitAt
             if (tapProgress != null) tapProgress = submitted
@@ -2317,7 +2380,8 @@ class TouchMirrorService : AccessibilityService() {
             !dispatchGeneration.valid(token) || !thumbRunning || menuPaused || approvedAppPair == null ||
             capturing || gestureFlight.pending || overlay?.isCalibrating != false) return
         val layout = runCatching { captureLayout(windows) }.getOrNull() ?: return
-        val edges = listen.edgesForListening(activeWindowPair, layout) ?: return
+        val area = runCatching { splitWorkArea() }.getOrNull() ?: return
+        val edges = listen.edgesForListening(activeWindowPair, layout, area) ?: return
         if (!setCapture(true, edges)) return
         // The app's UI thread may still be drawing the preceding tap. Only listen.
         // The next UP must pass a full input, identity, obstruction and session check.
@@ -2330,6 +2394,7 @@ class TouchMirrorService : AccessibilityService() {
 
     private fun completeDispatch(success: Boolean, token: Long, listen: TapCapture? = null) {
         if (!dispatchGeneration.valid(token)) return
+        if (BuildConfig.DEBUG) probeEvent(if (success) "delivery_complete" else "delivery_failed")
         val completed = tapProgress
         val pairedTap = completed == TapProgress.PAIRED_SUBMITTED && pendingDrag == null
         pendingDrag = null
@@ -2369,6 +2434,28 @@ class TouchMirrorService : AccessibilityService() {
                 overlay?.updateThumbState()
             }
         }
+    }
+
+    private fun WindowInspection.canWaitForFocus() = assessment.issue.canRecheckFocusGap(
+        activeWindowPair, currentWindows, packageName, confirmedFocusGap,
+    )
+
+    private fun pauseForFocusRead() {
+        invalidateDispatch()
+        if (!setCapture(false)) return
+        val token = dispatchGeneration.current()
+        dispatching = true
+        probeEvent("focus_gap_wait")
+        val read = Runnable {
+            if (!checkCaptureConditions(token) || pendingFocusRead == null) return@Runnable
+            val fresh = inspectWindows(InspectionUse.CAPTURE_RECHECK)
+            if (!checkCaptureConditions(token)) return@Runnable
+            // Finish in manual standby even if both windows immediately regain focus.
+            holdThumbInput(fresh.assessment.afterFocusGap(activeWindowPair))
+            overlay?.updateThumbState()
+        }
+        pendingFocusRead = read
+        handler.postDelayed(read, IDLE_IDENTITY_RECHECK_MS)
     }
 
     private fun refreshCapture(
@@ -2416,6 +2503,10 @@ class TouchMirrorService : AccessibilityService() {
             // Never reuse the old layout or keep the filter on during the new read.
             val idleCapture = !refreshLayout && activeStarted && thumbRunning && capturing && !menuPaused &&
                 approvedAppPair != null && completed == null && tapProgress == null && noPendingTouch
+            if (idleCapture && inspection?.canWaitForFocus() == true) {
+                pauseForFocusRead()
+                return
+            }
             val extraReason = assessment.extraAppWindows?.reason
             val recheckIdlePair = idleCapture && inspection != null &&
                 assessment.issue.canRefreshIdlePair(activeWindowPair, inspection.currentWindows, packageName, extraReason)
@@ -2500,6 +2591,7 @@ class TouchMirrorService : AccessibilityService() {
                     "실행 중: $direction · ${RunDurations.menuLabel(selectedSeconds)}"
                 }
                 thumbRunExpired -> thumbUiState().description
+                lastThumbIssue == SafetyIssue.TEMPORARY_INTERRUPTION -> thumbUiState().description
                 else -> "플로팅 버튼 대기 · 메뉴에서 실행·중지 / 앱 연결 / 영점"
             }
             return
@@ -2590,11 +2682,14 @@ class TouchMirrorService : AccessibilityService() {
         return try { block() } finally { add(phase, SystemClock.uptimeMillis() - start) }
     }
 
+    private data class WindowObservation(val rows: List<ReadWindow>, val confirmedFocusGap: Boolean)
+
     private data class ReadEnvironment(
         val windows: List<ReadWindow>,
         val workArea: SplitWorkArea,
         val expired: Boolean,
         val deniedLayout: SafetyAssessment?,
+        val confirmedFocusGap: Boolean,
     )
 
     private fun readWindowEnvironment(
@@ -2616,7 +2711,9 @@ class TouchMirrorService : AccessibilityService() {
         var outcome = "exception"
         return try {
             val workArea = timing.measure(InspectionPhase.WORK_AREA) { splitWorkArea() }
-            val observed = observeWindows(deadline, timing, checkInputs, refreshWindows, workArea, thumbMode, attached, active)
+            val (observed, confirmedFocusGap) = observeWindows(
+                deadline, timing, checkInputs, refreshWindows, workArea, thumbMode, attached, active,
+            )
             // Discovery, approval and manual start still verify the split. Once running,
             // unclassified windows contribute only their geometry, never an owner lookup.
             val layout = if (running) observed else {
@@ -2634,7 +2731,7 @@ class TouchMirrorService : AccessibilityService() {
             val expired = SystemClock.uptimeMillis() >= deadline ||
                 snapshot.any { it.metadata.inputInspection == InputInspection.TIME_BUDGET_EXCEEDED }
             outcome = if (expired) "timeout" else "complete"
-            ReadEnvironment(snapshot, workArea, expired, plan?.denied)
+            ReadEnvironment(snapshot, workArea, expired, plan?.denied, confirmedFocusGap)
         } catch (_: RuntimeException) {
             null
         } finally {
@@ -2701,7 +2798,7 @@ class TouchMirrorService : AccessibilityService() {
         thumbMode: Boolean,
         attached: List<AttachedOverlay>,
         active: () -> Boolean,
-    ): List<ReadWindow> {
+    ): WindowObservation {
         check(active())
         val clearedForSearch = refreshWindows && runCatching { clearCache() }.getOrDefault(false)
         check(active())
@@ -2715,13 +2812,15 @@ class TouchMirrorService : AccessibilityService() {
         } else initial
         // Query the platform before reading any app root, so a locally focused
         // view cached during tree inspection cannot stand in for global input focus.
-        val focusNode = if (active() && cacheCleared && current.needsInputFocusCheck() &&
+        val focusRead = if (active() && cacheCleared && current.needsInputFocusCheck() &&
             SystemClock.uptimeMillis() < deadline) {
             timing.measure(InspectionPhase.APP_ROOT) {
-                runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
-                    ?.takeIf { it.isFocused && it.isVisibleToUser && !it.isEditable && !it.isPassword }
+                runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
             }
         } else null
+        val focusNode = focusRead?.getOrNull()?.takeIf {
+            it.isFocused && it.isVisibleToUser && !it.isEditable && !it.isPassword
+        }
         // Read window identities and regions before querying input focus in any pane.
         val observed = current.map { window ->
             check(active())
@@ -2781,10 +2880,11 @@ class TouchMirrorService : AccessibilityService() {
                 observed.map { it.metadata }, focusNode.windowId, focusedPackage, workArea,
             )
         }
-        if (focused == null) return observed
-        return observed.map { read ->
+        if (focused == null) return WindowObservation(observed,
+            confirmedFocusGap = focusRead?.isSuccess == true && focusRead.getOrNull() == null)
+        return WindowObservation(observed.map { read ->
             if (read.metadata === focused) read.copy(metadata = focused.copy(focused = true)) else read
-        }
+        }, confirmedFocusGap = false)
     }
 
     private fun checkWindowInputs(
@@ -2921,7 +3021,7 @@ class TouchMirrorService : AccessibilityService() {
         if (expired) return WindowInspection(assessment, emptyList(), null)
         return WindowInspection(assessment, snapshots, visible, safeTapInset, { overlay?.controlBounds() },
             verifiedReplicaLayout = thumbMode && use == InspectionUse.REPLICA && environment.deniedLayout == null,
-            edgeTapArea = workArea.edgeTapArea)
+            workArea = workArea, confirmedFocusGap = environment.confirmedFocusGap)
     }
 
     private fun inspectApprovedLayout(use: InspectionUse = InspectionUse.OTHER): SafetyAssessment =
@@ -2961,7 +3061,7 @@ class TouchMirrorService : AccessibilityService() {
         if (passive && !thumbRunning && !dispatching && !environment.expired &&
             (starting || SystemClock.uptimeMillis() < menuSettleUntil) &&
             (assessment.issue == SafetyIssue.ACCESSIBILITY_OVERLAY || assessment.issue == SafetyIssue.NO_FOCUSED_TARGET) &&
-            mayAwaitMenuRemoval(visible, packageName, approval, environment.workArea)) {
+            mayAwaitMenuRemoval(visible, packageName, approval, environment.workArea, environment.confirmedFocusGap)) {
             // A pending manual start already performs a fresh, complete read after removal.
             if (!starting && !handler.hasCallbacks(menuLayoutCheck)) {
                 handler.postAtTime(menuLayoutCheck, menuSettleUntil)

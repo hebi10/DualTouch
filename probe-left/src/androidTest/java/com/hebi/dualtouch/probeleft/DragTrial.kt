@@ -19,9 +19,10 @@ private const val LIST = "DT_SCROLL"
 private const val PAD = "DT_PAD"
 private const val TAP = "DT_TAP"
 private const val EDGE = "DT_EDGE"
+private const val CENTER = "DT_CENTER"
 private const val TOP = "DT_TOP"
 private const val MORE = "DT_MORE"
-private val TARGETS = setOf(SLIDER, LIST, PAD, TAP, EDGE, TOP, MORE)
+private val TARGETS = setOf(SLIDER, LIST, PAD, TAP, EDGE, CENTER, TOP, MORE)
 
 private data class Widget(val bounds: Rect, val counts: Map<String, Long>, val changes: List<Long>) {
     fun firstAfter(before: Widget, target: String): Long {
@@ -476,7 +477,7 @@ private fun verifyRouting(
     return verifyMenuTaps(automation, observations, source, corner, send, fromRight = false)
 }
 
-/** Both actual menu buttons must click once per short contact, even at 4dp from the edges. */
+/** Check the original edge contacts and all three bottom buttons in each approved direction. */
 private fun verifyMenuTaps(
     automation: UiAutomation, observations: JSONArray, source: String, initial: Snapshot, send: (String) -> Unit,
     fromRight: Boolean,
@@ -484,12 +485,21 @@ private fun verifyMenuTaps(
     val (direct, replica) = if (fromRight) initial.panes.asReversed() else initial.panes
     val a = direct.bounds
     val b = replica.bounds
-    val cases = if (fromRight) listOf("right-top" to TOP, "right-bottom" to MORE)
-        else listOf("menu-edge" to EDGE, "menu-corner" to EDGE)
+    val edges = if (fromRight) mapOf("right-top" to TOP, "right-bottom" to MORE)
+        else mapOf("menu-edge" to EDGE, "menu-corner" to EDGE)
+    val origin = if (fromRight) "right" else "left"
+    val bottom = mapOf("$origin-bottom-left" to EDGE, "$origin-bottom-center" to CENTER, "$origin-bottom-right" to MORE)
     var previous = initial
-    for ((case, key) in cases) {
+    for ((case, key) in edges + bottom) {
         val button = direct.controls.getValue(key).bounds
-        val x = if (fromRight) button.right - 8 else a.left + 8
+        // At 320 dpi, the centers of the 48dp end buttons fall exactly on the
+        // 24dp divider margin. Sample 32dp in from each end, 4dp above the safe bottom.
+        val x = when {
+            case in edges -> if (fromRight) button.right - 8 else a.left + 8
+            key == EDGE -> button.left + 64
+            key == MORE -> button.right - 64
+            else -> button.centerX()
+        }
         val y = when (case) {
             "menu-edge" -> button.centerY()
             "right-top" -> button.top + 8
@@ -497,6 +507,9 @@ private fun verifyMenuTaps(
         }
         val mappedX = b.left + (x - a.left) * b.width() / a.width()
         val mappedY = b.top + (y - a.top) * b.height() / a.height()
+        if (case in bottom) {
+            check(x in (a.left + 48) until (a.right - 48) && mappedX in (b.left + 48) until (b.right - 48))
+        }
         check(a.contains(x, y) && b.contains(mappedX, mappedY) && button.contains(x, y))
         check(replica.controls.getValue(key).bounds.contains(mappedX, mappedY))
         check(!previous.thumb.contains(x, y) && !previous.thumb.contains(mappedX, mappedY))

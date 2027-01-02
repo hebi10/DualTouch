@@ -540,6 +540,7 @@ enum class SafetyIssue {
     KEYBOARD,
     ACCESSIBILITY_OVERLAY,
     COVERED_BY_SYSTEM,
+    TEMPORARY_INTERRUPTION,
     BLOCKING_WINDOW_CONTROL,
     WINDOW_CONTROL_AREA_UNAVAILABLE,
     UNKNOWN_WINDOW,
@@ -886,6 +887,8 @@ object WindowSafetyPolicy {
         SafetyIssue.KEYBOARD -> "키보드가 열려 있습니다. 닫은 뒤 다시 시도해 주세요."
         SafetyIssue.ACCESSIBILITY_OVERLAY -> "다른 접근성 오버레이가 있어 중지합니다."
         SafetyIssue.COVERED_BY_SYSTEM -> "시스템 팝업이 표시되어 입력을 중지합니다."
+        SafetyIssue.TEMPORARY_INTERRUPTION ->
+            "두 앱 연결 유지 중입니다. 화면을 확인한 뒤 ‘연결 후 실행’을 눌러 주세요."
         SafetyIssue.BLOCKING_WINDOW_CONTROL ->
             "시스템 창 조절 영역이 앱과 겹칩니다. 조절 메뉴가 열려 있으면 닫고 다시 검색해 주세요."
         SafetyIssue.WINDOW_CONTROL_AREA_UNAVAILABLE ->

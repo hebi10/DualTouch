@@ -17,6 +17,18 @@ class ThumbUiStateTest {
                       now: Long = 1000L, deadline: Long = 21000L, runExpired: Boolean = false) =
         ThumbUiState.resolve(connected, running, processing, paused, calibrating, issue, deadline, now, runExpired)
 
+    @Test fun temporaryInterruptionOffersManualResumeOnlyWithLiveApproval() {
+        val issue = SafetyIssue.TEMPORARY_INTERRUPTION
+        val held = state(running = false, issue = issue)
+        assertEquals(ThumbStatus.RETRY, held.status)
+        assertEquals(InputRecovery.RETRY_SAME_PAIR, held.recovery)
+        assertTrue(held.description.contains("두 앱 연결 유지 중"))
+        assertTrue(held.description.contains("연결 후 실행"))
+        val disconnected = state(false, false, issue = issue)
+        assertEquals(InputRecovery.RECONNECT_PAIR, disconnected.recovery)
+        assertFalse(disconnected.description.contains("연결 유지"))
+    }
+
     @Test fun iconsKeepReadyBlockedAndFinishingDistinctEvenWithTheSameShortLabel() {
         assertEquals(ThumbStatus.CONNECT, state(connected = false, running = false).status)
         assertEquals(ThumbStatus.READY, state(running = false).status)

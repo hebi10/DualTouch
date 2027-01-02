@@ -184,6 +184,28 @@ class PairedHandleTest {
         }
     }
 
+    @Test fun onlyANewDownMayUseTheReopenedBottomMenuInEitherDirection() {
+        val bars = area.copy(edgeTapArea = display.copy(bottom = 2124))
+        val open = area.copy(edgeTapArea = display)
+        fun edges(work: SplitWorkArea) = AppPairPolicy.verifyRunning(panes, controller, work, approval, false)
+            .also { assertTrue(it.allowed) }.excludedEdges
+        val initial = edges(bars)
+        val fresh = edges(open)
+        val held = requireNotNull(initial.includingExclusions(fresh))
+        for (side in TouchSide.entries) {
+            val pane = pair.source(side).bounds
+            for (x in listOf(pane.left + 85f, pane.left + 488f, pane.right - 85f)) {
+                val p = TapPoint(x, display.bottom - 10f)
+                fun tap(masks: List<ScreenRect>) = pair.checkedShortTap(p, p, side, 63f, CalibrationOffset.ZERO, masks) {
+                    it.shortTapInset(63f, open.edgeTapArea, panes) != null
+                }
+                assertNull(tap(initial))
+                assertNull(tap(held))
+                repeat(2) { assertEquals(2, tap(fresh)?.taps?.size) }
+            }
+        }
+    }
+
     @Test fun startAndRunningChecksPinSystemWindowsAndInsetsAcrossAnImmersiveTransition() {
         val bars = area.copy(edgeTapArea = display.copy(top = 60, bottom = 2124))
         val box = ScreenRect(0, 360, 60, 600)

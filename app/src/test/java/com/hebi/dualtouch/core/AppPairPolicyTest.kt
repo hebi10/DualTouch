@@ -35,6 +35,93 @@ class AppPairPolicyTest {
         assertEquals("com.example.browser", result.pair.right.packageName)
     }
 
+    @Test fun verifiedTopBannerPausesOnlyTheApprovedPairAndNeverPermitsInput() {
+        val area = SplitWorkArea(ScreenRect(0, 0, 1020, 1000), ScreenRect(0, 0, 1020, 1000), 24)
+            .withTapArea(ScreenRect(0, 0, 1020, 1000), emptyList())
+        val targets = pair().map {
+            val box = it.bounds.copy(top = 0, bottom = 1000)
+            it.copy(bounds = box, zOrder = 4, touchableRegion = listOf(box))
+        }
+        val original = requireNotNull(AppPairPolicy.select(targets, owner, area).pair)
+        val approval = AppPairApproval.fromPair(original)
+        fun system(box: ScreenRect) = ObservedWindow(WindowLayer.SYSTEM, null, box,
+            windowId = 38, zOrder = 7, touchableRegion = listOf(box))
+        val small = system(area.display.copy(bottom = 199))
+        val banner = system(area.display.copy(bottom = 200))
+        fun running(windows: List<ObservedWindow>) =
+            AppPairPolicy.verifyRunning(windows, owner, area, approval, layoutOnly = false)
+        val visible = running(targets + small)
+        assertTrue(visible.allowed)
+        assertTrue(TapPoint(250f, 198f).onExcludedEdge(visible.excludedEdges))
+        assertFalse(TapPoint(250f, 996f).onExcludedEdge(visible.excludedEdges))
+        val blocked = targets + banner
+        assertFalse(AppPairPolicy.select(blocked, owner, area).allowed)
+        for (read in listOf(running(blocked), AppPairPolicy.verifyLayout(blocked, owner, area, approval),
+                AppPairPolicy.verify(blocked, owner, area, approval),
+                AppPairPolicy.verifyRunning(blocked, owner, area, approval, layoutOnly = true))) {
+            assertFalse(read.allowed)
+            assertTrue("Same two apps should not require pairing again: ${read.issue}", read.issue.canRetrySamePair())
+            val ui = ThumbUiState.resolve(true, false, false, false, false, read.issue, 0, 100)
+            assertEquals(InputRecovery.RETRY_SAME_PAIR, ui.recovery)
+            assertEquals(ThumbMenuAction.START, ThumbMenuState(original, TouchSide.RIGHT,
+                original.orientation, false, ui.recovery, false).action)
+        }
+        assertTrue(AppPairPolicy.verify(targets, owner, area, approval).allowed)
+        for (unsafe in listOf(
+            targets + banner.copy(focused = true), targets + banner.copy(touchableRegion = null),
+            targets + banner.copy(zOrder = 4), targets + system(area.display),
+            targets + system(ScreenRect(0, 400, 1020, 650)),
+            blocked + banner.copy(windowId = 39),
+            blocked + banner.copy(layer = WindowLayer.ACCESSIBILITY, windowId = 39, packageName = "other"),
+            listOf(targets.first().copy(windowId = 18), targets.last(), banner),
+            listOf(targets.first().copy(packageName = "other.app"), targets.last(), banner),
+            listOf(targets.first().copy(inputInspection = InputInspection.SENSITIVE), targets.last(), banner),
+            targets.map { it.copy(focused = false) } + banner,
+        )) {
+            val read = running(unsafe)
+            assertFalse(read.allowed)
+            assertFalse(read.issue.canRetrySamePair())
+        }
+    }
+
+    @Test fun firstBottomCenterAfterABannerRequiresTheOriginalPairAndAClearInputTree() {
+        val area = workArea.copy(edgeTapArea = workArea.usable)
+        val panes = pair().map { it.copy(touchableRegion = listOf(it.bounds), zOrder = 2) }
+        val approved = requireNotNull(select(panes).pair)
+        val approval = AppPairApproval.fromPair(approved)
+        fun banner(bottom: Int): ObservedWindow {
+            val box = area.display.copy(bottom = bottom)
+            return ObservedWindow(WindowLayer.SYSTEM, null, box, windowId = 92, zOrder = 9, touchableRegion = listOf(box))
+        }
+        fun start(windows: List<ObservedWindow>) =
+            assessConnection(ConnectionStage.START, windows, owner, area, approval, 10, false)
+        val small = panes + banner(130)
+        val large = panes + banner(310)
+        val held = start(large)
+        assertEquals(SafetyIssue.TEMPORARY_INTERRUPTION, held.issue)
+        assertFalse(held.allowed)
+        for ((stage, expected) in listOf(
+            InputInspection.SENSITIVE to SafetyIssue.SENSITIVE_INPUT,
+            InputInspection.UNAVAILABLE to SafetyIssue.INPUT_INSPECTION_INCOMPLETE,
+        )) assertEquals(expected, start(listOf(panes.first(), panes.last().copy(inputInspection = stage))).issue)
+        assertEquals(SafetyIssue.PAIR_CHANGED, start(listOf(panes.first(), panes.last().copy(windowId = 93))).issue)
+        for (windows in listOf(small, panes)) {
+            val fresh = start(windows)
+            assertTrue(fresh.allowed)
+            for (side in TouchSide.entries) {
+                val x = approved.source(side).bounds.left + 250f
+                fun route(y: Float) = requireNotNull(fresh.pair).checkedShortTap(
+                    TapPoint(x, y), TapPoint(x, y), side, 24f, CalibrationOffset.ZERO, fresh.excludedEdges,
+                ) {
+                    val inset = it.shortTapInset(24f, area.edgeTapArea, windows)
+                    inset != null && WindowSafetyPolicy.isTapUnobstructed(it, windows, inset, fresh.excludedEdges)
+                }
+                assertEquals(2, route(1096f)?.taps?.size)
+                assertEquals(if (windows == small) null else 2, route(100f)?.taps?.size)
+            }
+        }
+    }
+
     @Test fun discoveryWithoutTreesCanOnlyOfferDirectionsForKnownSafeLayout() {
         val candidates = pair().map { it.copy(inputInspection = InputInspection.UNAVAILABLE) }
         val found = AppPairPolicy.discover(candidates, owner, workArea)
